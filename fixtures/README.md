@@ -39,14 +39,14 @@ a floor plan for each level and a long section.
 
 | Project | What to inspect |
 | --- | --- |
-| [Contour Walk](contour-walk.osb) | Four 14 m ramps switch direction between five landing slabs. The long section follows the last flight to the lookout. |
-| [Atlas Reading Rooms](atlas-reading-rooms.osb) | The separator divides three bays into six 35 m² rooms. Compare the ground plan with the reflected ceiling plan to see the 18 flat-file cabinets and the six lightwells in their room-linked ceilings. |
-| [Oculus Market](oculus-market.osb) | Each of four umbrella canopies consists of four pitched triangular roof panels. The folded canopy plan cuts through the slopes and displays all 16 triangular openings. |
+| [Oculus Market](oculus-market.osb) | Sixteen triangular glass panes sit on brass curbs above the original roof folds. Each tiled stall has two oak worktops, produce trays and a lower sales ledge. Open **Trading counter and glazed fold** to see the ledge beneath the canopy. [Portfolio board](../output/portfolio/public-spaces/oculus-market.jpg) |
+| [Atlas Reading Rooms](atlas-reading-rooms.osb) | Six north-facing lanterns bring daylight through the roof and ceiling to the flat files. Three ash desks line the north windows. **North light and window desk** cuts through the Contours room, its light shaft and desk. [Portfolio board](../output/portfolio/public-spaces/atlas-reading-rooms.jpg) |
+| [Contour Walk](contour-walk.osb) | A flush apron leads to four 14 m ramps lined with stepped glass panels in enamel channels. A side terrace opens off the halfway turn at +2.40 m. **Halfway seat and view** cuts through the limestone bench, its pedestal and a low-silled window. [Portfolio board](../output/portfolio/public-spaces/contour-walk.jpg) |
 
-![Desktop geometry and long sections for Contour Walk, Atlas Reading Rooms and Oculus Market](public-spaces-gallery.png)
+![Market stall, reading-room lantern and halfway terrace with measured sections](public-spaces-gallery.png)
 
 Contour Walk also has an [IFC4 exchange copy](contour-walk.ifc). The native project
-contains the saved floor plans and section. In the IFC file, each ramp flight has
+contains the saved floor plans and sections. In the IFC file, each ramp flight has
 a 14 m horizontal run, a 1.2 m rise and a solid volume of 7.392 m³.
 
 ### Portfolio studies

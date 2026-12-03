@@ -16,7 +16,11 @@ fn market(a: &mut Assembly, model: &Model, level: Id) -> Result<()> {
     let stone = material(model, "Chalk concrete")?;
     let glass = a.material("Market roof glass", 2500.0, [157, 201, 203]);
     let oak = a.material("Oiled market oak", 690.0, [177, 133, 82]);
-    for roof in model.roofs.values() {
+    for roof in model
+        .roofs
+        .values()
+        .filter(|r| r.parameters.name.starts_with("Canopy "))
+    {
         let q = &roof.parameters;
         let [hole] = q.holes.as_slice() else {
             return Err(Error::Invalid(
@@ -147,9 +151,14 @@ fn library(a: &mut Assembly, model: &Model, level: Id) -> Result<()> {
     let glazing = FramedGlass::new(a, material(model, "Reading room glass")?, bronze);
     let desk = joinery_type(a, "Window desk / ash worktop", [3.72, 0.74, 0.065], ash);
     let trestle = joinery_type(a, "Window desk / ash end", [0.12, 0.63, 0.695], ash);
-    for roof in model.roofs.values() {
+    for roof in model
+        .roofs
+        .values()
+        .filter(|r| r.parameters.name.starts_with("Roof over "))
+    {
         let q = &roof.parameters;
         for well in &q.holes {
+            ensure(well.len() == 4, "Expected a rectangular library lightwell")?;
             let ceiling = model
                 .ceilings
                 .values()
@@ -247,11 +256,143 @@ fn contour_rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Point2> {
     rectangle(x0, y0, x1, y1).into_iter().map(oblique).collect()
 }
 
+struct EdgePanel {
+    start: Point2,
+    end: Point2,
+    low: f64,
+    high: f64,
+}
+
+impl EdgePanel {
+    fn place(&self, a: &mut Assembly, level: Id, name: &str, glass: Id, enamel: Id) {
+        let dx = self.end.x - self.start.x;
+        let dy = self.end.y - self.start.y;
+        let length = dx.hypot(dy);
+        let point = |station: f64, across: f64| {
+            p(
+                self.start.x + (dx * station - dy * across) / length,
+                self.start.y + (dy * station + dx * across) / length,
+            )
+        };
+        let outline = |width: f64| {
+            vec![
+                point(0.006, -width / 2.0),
+                point(length - 0.006, -width / 2.0),
+                point(length - 0.006, width / 2.0),
+                point(0.006, width / 2.0),
+            ]
+        };
+        let sill = self.high + 0.085;
+        let head = self.high + 1.055;
+        a.layer(
+            &format!("{name} / channel"),
+            level,
+            outline(0.10),
+            vec![],
+            enamel,
+            (sill, sill - self.low + 0.09),
+        );
+        a.layer(
+            &format!("{name} / glass"),
+            level,
+            outline(0.032),
+            vec![],
+            glass,
+            (head, head - sill),
+        );
+        a.layer(
+            &format!("{name} / cap"),
+            level,
+            outline(0.065),
+            vec![],
+            enamel,
+            (head + 0.035, 0.035),
+        );
+    }
+}
+
+fn walk_edges(a: &mut Assembly, model: &Model, glass: Id, enamel: Id) {
+    for ramp in model.ramps.values() {
+        let q = &ramp.parameters;
+        let dx = q.end.x - q.start.x;
+        let dy = q.end.y - q.start.y;
+        let length = dx.hypot(dy);
+        let rise = model.levels[&q.upper_level].parameters.elevation
+            - model.levels[&q.lower_level].parameters.elevation;
+        let count = length.round() as usize;
+        for side in [-1.0, 1.0] {
+            let offset = side * q.width / 2.0;
+            let point = |t: f64| {
+                p(
+                    q.start.x + t * dx - offset * dy / length,
+                    q.start.y + t * dy + offset * dx / length,
+                )
+            };
+            for i in 0..count {
+                let t0 = i as f64 / count as f64;
+                let t1 = (i + 1) as f64 / count as f64;
+                EdgePanel {
+                    start: point(t0),
+                    end: point(t1),
+                    low: rise * t0,
+                    high: rise * t1,
+                }
+                .place(
+                    a,
+                    q.lower_level,
+                    &format!("{} edge {side:+} bay {}", q.name, i + 1),
+                    glass,
+                    enamel,
+                );
+            }
+        }
+    }
+    // Continue across the exposed inner edge of each landing, leaving each ramp mouth open.
+    for i in 0_i32..=4 {
+        let deck_name = format!("Turn deck {i}");
+        let Some(landing) = model
+            .floors
+            .values()
+            .find(|f| f.parameters.name == deck_name)
+        else {
+            continue;
+        };
+        let x = if i % 2 == 0 { -7.0 } else { 7.0 };
+        let first = -5.4 + 3.6 * f64::from((i - 1).max(0));
+        let last = -5.4 + 3.6 * f64::from(i.min(3));
+        for (n, (y0, y1)) in [
+            (first - 1.58, first - 1.20),
+            (first + 1.20, last - 1.20),
+            (last + 1.20, last + 1.58),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if y1 > y0 {
+                EdgePanel {
+                    start: oblique(p(x, y0)),
+                    end: oblique(p(x, y1)),
+                    low: 0.0,
+                    high: 0.0,
+                }
+                .place(
+                    a,
+                    landing.parameters.level,
+                    &format!("Turn {i} edge {}", n + 1),
+                    glass,
+                    enamel,
+                );
+            }
+        }
+    }
+}
+
 fn walk(a: &mut Assembly, model: &Model, ground: Id) -> Result<()> {
     let deck = material(model, "Limestone aggregate")?;
     let red = material(model, "Oxide red concrete")?;
     let enamel = material(model, "Petrol blue enamel")?;
     let glass = material(model, "Lookout glass")?;
+    walk_edges(a, model, glass, enamel);
     let level = model
         .levels
         .values()
@@ -391,10 +532,10 @@ pub(super) fn refine(editor: &mut Editor) -> Result<()> {
     let (name, start, end, lo, hi) = match model.project.parameters.name.as_str() {
         "Oculus Market" => (
             "Trading counter and glazed fold",
-            p(-5.65, -6.05),
-            p(-5.65, -2.16),
+            p(-8.12, -4.09),
+            p(-0.03, -4.09),
             -0.32,
-            5.15,
+            5.50,
         ),
         "Atlas Reading Rooms" => (
             "North light and window desk",
@@ -405,8 +546,8 @@ pub(super) fn refine(editor: &mut Editor) -> Result<()> {
         ),
         "Contour Walk" => (
             "Halfway seat and view",
-            oblique(p(-13.85, -1.17)),
-            oblique(p(-9.59, -1.17)),
+            oblique(p(-13.85, -1.72)),
+            oblique(p(-9.59, -1.72)),
             1.90,
             5.34,
         ),
