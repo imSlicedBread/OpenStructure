@@ -79,10 +79,12 @@ impl PlanDrawing {
                     end: line.end,
                 };
                 if let Some((start, end)) = grids::clip(line.start, line.end, self.context.crop)? {
+                    if line.role != PlanRole::Overhead {
+                        self.line_segments.push(raw);
+                    }
                     line.start = start;
                     line.end = end;
                     self.lines.push(line);
-                    self.line_segments.push(raw);
                 }
             }
             self.unavailable.retain(|id| *id != entity);

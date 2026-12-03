@@ -1,3 +1,5 @@
+mod common;
+
 use os_document::{Command, Document};
 use os_model::*;
 use os_storage::{StorageBackend, ZipJsonStorage, migrate};
@@ -15,6 +17,7 @@ fn material_patterns_schema69_migration_roundtrip_and_atomic_ambiguity_rejection
     old.as_object_mut().unwrap().remove("sheet_sets");
     old.as_object_mut().unwrap().remove("drawing_issues");
     old.as_object_mut().unwrap().remove("material_patterns");
+    common::remove_opening_marks(&mut old);
     old["schema_version"] = 69.into();
     for (name, value) in old.as_object_mut().unwrap() {
         if name == "project" {

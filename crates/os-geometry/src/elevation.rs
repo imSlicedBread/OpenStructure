@@ -358,13 +358,25 @@ impl Work {
     }
 }
 
+enum TriangleBudget {
+    Source,
+    CandidateFaces,
+}
+
 fn project(
     meshes: &[(Id, Mesh)],
     origin: Point2,
     direction: Point2,
     left: bool,
 ) -> Result<Vec<ElevationSegment>> {
-    project_window(meshes, origin, direction, left, None)
+    project_window(
+        meshes,
+        origin,
+        direction,
+        left,
+        None,
+        TriangleBudget::Source,
+    )
 }
 
 /// A world-oriented view volume. Depth is distance looking away from the
@@ -432,6 +444,34 @@ pub fn project_facade(
     meshes: &[(Id, Mesh)],
     volume: FacadeVolume,
 ) -> Result<Vec<ElevationSegment>> {
+    project_facade_window(meshes, volume, TriangleBudget::Source)
+}
+
+/// Sections can receive complete solids that only partly overlap their view
+/// volume. Use the section input limits for preparation and charge the elevation
+/// triangle limit to faces retained for the shared visibility solve.
+pub fn project_section(
+    meshes: &[(Id, Mesh)],
+    volume: FacadeVolume,
+) -> Result<Vec<ElevationSegment>> {
+    ensure(
+        meshes.iter().map(|(_, m)| m.vertices.len()).sum::<usize>()
+            <= crate::section::MAX_SECTION_INPUT_VERTICES,
+        "Section incomplete: projection vertex budget exceeded",
+    )?;
+    ensure(
+        meshes.iter().map(|(_, m)| m.triangles.len()).sum::<usize>()
+            <= crate::section::MAX_SECTION_INPUT_TRIANGLES,
+        "Section incomplete: projection triangle budget exceeded",
+    )?;
+    project_facade_window(meshes, volume, TriangleBudget::CandidateFaces)
+}
+
+fn project_facade_window(
+    meshes: &[(Id, Mesh)],
+    volume: FacadeVolume,
+    triangle_budget: TriangleBudget,
+) -> Result<Vec<ElevationSegment>> {
     volume.validate()?;
     let mut lines = project_window(
         meshes,
@@ -439,6 +479,7 @@ pub fn project_facade(
         volume.axis,
         volume.left_side,
         Some(volume),
+        triangle_budget,
     )?;
     // The solve accepts boundary values within T. Canonicalize that numerical
     // fringe before strict downstream crop/picking so rotated boundary edges
@@ -460,11 +501,14 @@ fn project_window(
     direction: Point2,
     left: bool,
     window: Option<FacadeVolume>,
+    triangle_budget: TriangleBudget,
 ) -> Result<Vec<ElevationSegment>> {
-    ensure(
-        meshes.iter().map(|(_, m)| m.triangles.len()).sum::<usize>() <= MAX_ELEVATION_TRIANGLES,
-        "elevation triangle limit exceeded",
-    )?;
+    if let TriangleBudget::Source = triangle_budget {
+        ensure(
+            meshes.iter().map(|(_, m)| m.triangles.len()).sum::<usize>() <= MAX_ELEVATION_TRIANGLES,
+            "elevation triangle limit exceeded",
+        )?;
+    }
     let sign = if left { 1. } else { -1. };
     let mut faces = Vec::new();
     let mut edges = Vec::new();
@@ -518,6 +562,10 @@ fn project_window(
             if area.abs() <= T * longest {
                 continue;
             }
+            ensure(
+                faces.len() < MAX_ELEVATION_TRIANGLES,
+                "Section incomplete: projection triangle budget exceeded",
+            )?;
             if area < 0. {
                 v.swap(1, 2);
             }

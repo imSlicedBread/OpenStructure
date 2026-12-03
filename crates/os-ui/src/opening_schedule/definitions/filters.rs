@@ -64,6 +64,7 @@ pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams) {
                                     field,
                                     &[
                                         (ScheduleTextField::Name, "Name"),
+                                        (ScheduleTextField::Mark, "Mark"),
                                         (ScheduleTextField::Type, "Type"),
                                         (ScheduleTextField::Level, "Level"),
                                         (ScheduleTextField::Host, "Host"),
@@ -80,10 +81,20 @@ pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams) {
                                         (ScheduleTextOperator::StartsWith, "Starts with"),
                                     ],
                                 );
+                                let hint = if *field == ScheduleTextField::Mark
+                                    && matches!(
+                                        operator,
+                                        ScheduleTextOperator::Equals
+                                            | ScheduleTextOperator::NotEquals
+                                    ) {
+                                    "Blank means unmarked"
+                                } else {
+                                    "Filter text"
+                                };
                                 ui.add(
                                     egui::TextEdit::singleline(value)
                                         .desired_width(140.0)
-                                        .hint_text("Filter text"),
+                                        .hint_text(hint),
                                 );
                             }
                             ScheduleFilter::Numeric {

@@ -35,10 +35,18 @@ fn schema80_groups_initialize_maps_and_preserve_payloads() {
     let mut wire = schema80_fixture();
     let mut expected = wire.clone();
     set_native_versions(&mut expected, SCHEMA_VERSION);
+    for ty in expected["opening_types"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        ty["parameters"]["family"]["version"] = 11.into();
+    }
     expected["group_definitions"] = json!({});
     expected["group_instances"] = json!({});
     expected["plan_element_graphics_overrides"] = json!({});
     expected["plan_graphics_rules"] = json!({});
+    expected["opening_marks"] = json!({});
     migrate(&mut wire, 80).unwrap();
     assert_eq!(wire, expected);
     let model: os_model::Model = serde_json::from_value(wire.clone()).unwrap();

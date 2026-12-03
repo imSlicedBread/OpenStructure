@@ -19,6 +19,9 @@ previews only the boundary. A valid release produces one UpdateView/history step
 collapse, containment failure, pointer leaving the canvas, Escape, changed view,
 document session, revision, provider, drawing, camera or canvas cancels the drag.
 An owned handle press blocks panning until release; other canvas drags still pan.
+On entry to crop editing, the plan frames the boundary if its handles need
+more room. If the crop already fits with a margin, the current camera is kept.
+The framing applies once and creates no history entry.
 
 Model geometry, model picks/snaps and semantic anchor/source eligibility retain
 the model crop. Eligible dimensions (including witness lines and label text),

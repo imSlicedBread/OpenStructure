@@ -11,8 +11,10 @@ for the typed contract and boundaries. Native UI drawing/snapping integration is
 still pending; this is not a complete grid authoring workflow.
 
 Sources: `os-model/src/grids.rs`, model graph validation and memory accounting,
-document grid commands, constraint invalidation, storage migration 3→4 and IFC
-loss reporting. No dependency or independent plugin protocol change is required.
+document grid commands, constraint invalidation and storage migration 3→4.
+Bounded IFC4 now round-trips axis IDs, labels, endpoints and building ownership.
+It uses standard grid families where they fit and labeled IFC annotations for
+standalone or more complex straight datum layouts. See the [IFC contract](ifc-roadmap.md#architectural-grids).
 
 ## Regression evidence
 
@@ -27,8 +29,9 @@ loss reporting. No dependency or independent plugin protocol change is required.
   versions and the new empty map, then adds a grid and saves/reopens an actual
   archive with identical model/auxiliary bytes and untouched original archive.
   Ambiguous or malformed old input rejects without partially changing input.
-- `os-ifc/tests/grids.rs`: a grid alone triggers explicit loss reporting and
-  rejection by the non-acknowledging export adapter; native source remains unchanged.
+- `os-ifc/tests/grids.rs` and `os-ifc/tests/exchange.rs`: standalone and grouped
+  grids preserve directed extents and identity; invalid containment and geometry
+  reject without changing the source.
 
 `fixtures/schema-3-pointer-walls.json` is the model JSON captured from
 `outputs/native-pointer-walls.osb`, the previously verified two-wall native

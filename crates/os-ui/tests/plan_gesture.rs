@@ -454,3 +454,160 @@ fn invalid_edit_hidden_target_and_noop_leave_history_intact() {
         .unwrap();
     assert!(WallGesture::begin_edit(&editor, view, id, WallEdit::Move).is_err());
 }
+
+#[test]
+fn circular_offset_copy_uses_signed_radial_distance_in_rotated_plan_and_one_undo() {
+    use os_model::{
+        LayerFunction, Material, MaterialParams, Wall, WallLayer, WallPath, WallType,
+        WallTypeAssignment, WallTypeParams,
+    };
+    use os_ui::plan_gesture::WallEdit;
+    for sweep in [-1.5 * std::f64::consts::PI, 1.5 * std::f64::consts::PI] {
+        let (mut editor, view, mut p) = setup();
+        let center = Point2::new(14., -9.);
+        let radius = 3.;
+        let start_angle_rad = 0.375;
+        let arc = |radius| WallPath::CircularArc {
+            center,
+            radius,
+            start_angle_rad,
+            signed_sweep_rad: sweep,
+        };
+        p.path = arc(radius);
+        p.height = 3.875;
+        let material = Material::new(
+            "core.material",
+            MaterialParams {
+                name: "Arc masonry".into(),
+                color: [125, 116, 111],
+                density_kg_m3: 1800.,
+                cut_pattern: None,
+            },
+        );
+        let material_id = material.id();
+        let typed = sweep > 0.;
+        if !typed {
+            p.material = Some(material_id);
+        }
+        let wall = Wall::new(os_walls::WALL_TYPE, p.clone());
+        let source = wall.id();
+        let mut commands = vec![Command::AddMaterial(material), Command::AddWall(wall)];
+        if typed {
+            let ty = WallType::new(
+                "core.wall_type",
+                WallTypeParams {
+                    name: "Arc core".into(),
+                    layers: vec![WallLayer {
+                        id: os_core::Id::new(),
+                        name: "Core".into(),
+                        thickness: 0.4,
+                        function: LayerFunction::Structure,
+                        material: Some(material_id),
+                    }],
+                },
+            );
+            let assignment = WallTypeAssignment {
+                type_id: ty.id(),
+                flipped: true,
+            };
+            commands.extend([
+                Command::AddWallType(ty),
+                Command::AssignWallType {
+                    wall: source,
+                    assignment: Some(assignment),
+                },
+            ]);
+        }
+        editor.document.execute("Arc fixture", commands).unwrap();
+        editor.regenerate().unwrap();
+        let mut settings = editor.document.model().views[&view]
+            .parameters
+            .plan
+            .unwrap();
+        settings.basis.origin = Point2::new(-3., 7.);
+        settings.basis.rotation = 0.63;
+        editor
+            .update_floor_plan(view, "Rotated", p.level, settings)
+            .unwrap();
+        let before = editor.document.model().clone();
+        let history = editor.document.history_stats();
+        let scene = editor.scene.clone();
+        let resolved = before.resolve_wall(source).unwrap().parameters;
+        let mut gesture =
+            WallGesture::begin_edit(&editor, view, source, WallEdit::OffsetCopy).unwrap();
+
+        // An off-axis pick lies on the radial line through an interior point of the arc.
+        let angle = start_angle_rad + sweep * 0.6;
+        let basis = editor.native_plan_context(view).unwrap().basis;
+        let pick = |r: f64| {
+            basis
+                .world_to_plane(Point2::new(
+                    center.x + r * angle.cos(),
+                    center.y + r * angle.sin(),
+                ))
+                .unwrap()
+        };
+        for distance in [-0.625, 0.625] {
+            let expected_radius = radius - distance * sweep.signum();
+            gesture.length.clear();
+            let radial = gesture.parameters(pick(expected_radius)).unwrap();
+            let WallPath::CircularArc {
+                radius: measured, ..
+            } = radial.path
+            else {
+                panic!("offset preview lost its circular arc");
+            };
+            assert!((measured - expected_radius).abs() < 1e-10);
+            let mut expected = resolved.clone();
+            expected.path = arc(measured);
+            assert_eq!(radial, expected);
+            gesture.length = distance.to_string();
+            expected.path = arc(expected_radius);
+            assert_eq!(gesture.parameters(pick(radius + 1.)).unwrap(), expected);
+        }
+        // A positive centerline radius still fails when the inner face meets the center.
+        gesture.length = ((radius - resolved.thickness * 0.25) * sweep.signum()).to_string();
+        assert!(gesture.parameters(pick(radius)).is_err());
+        assert!(
+            gesture
+                .commit(&mut editor, Some(view), pick(radius))
+                .is_err()
+        );
+        assert_eq!(editor.document.model(), &before);
+        assert_eq!(editor.document.history_stats(), history);
+        assert_eq!(editor.scene, scene);
+
+        let expected_radius = radius - 0.625 * sweep.signum();
+        let pointer = if typed {
+            gesture.length = "0.625".into();
+            pick(radius + 1.)
+        } else {
+            gesture.length.clear();
+            pick(expected_radius)
+        };
+        let preview = gesture.parameters(pointer).unwrap();
+        gesture.commit(&mut editor, Some(view), pointer).unwrap();
+        let after = editor.document.model().clone();
+        assert_eq!(after.walls.len(), before.walls.len() + 1);
+        assert_eq!(after.walls[&source], before.walls[&source]);
+        let copy = *after
+            .walls
+            .keys()
+            .find(|id| !before.walls.contains_key(id))
+            .unwrap();
+        assert_eq!(after.resolve_wall(copy).unwrap().parameters, preview);
+        assert_eq!(
+            after.wall_type_assignments.get(&copy),
+            before.wall_type_assignments.get(&source)
+        );
+        let committed_history = editor.document.history_stats();
+        assert_eq!(committed_history.undo_entries, history.undo_entries + 1);
+        assert!(!gesture.current(&editor, Some(view)));
+        assert!(gesture.commit(&mut editor, Some(view), pointer).is_err());
+        assert_eq!(editor.document.model(), &after);
+        assert_eq!(editor.document.history_stats(), committed_history);
+        editor.undo().unwrap();
+        assert_eq!(editor.document.model(), &before);
+        assert_eq!(editor.scene, scene);
+    }
+}

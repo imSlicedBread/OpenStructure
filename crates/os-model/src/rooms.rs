@@ -1,5 +1,5 @@
 //! Persistent room intent. Boundaries and areas are always derived, never stored.
-use crate::{Entity, Model};
+use crate::{Entity, Model, WallPath};
 use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,7 @@ pub struct RoomParams {
     pub boundary_signature: Vec<(Id, bool)>,
 }
 pub type Room = Entity<RoomParams>;
+pub type RoomBoundaryPath = (Id, WallPath);
 
 impl RoomParams {
     /// Validate intent only. Loss of enclosure must never prevent a wall edit.
@@ -81,50 +82,80 @@ impl Model {
         level: Id,
         target: Id,
     ) -> Result<Vec<(Id, Point2, Point2)>> {
+        Ok(straight_segments(
+            self.room_boundary_paths_at_phase(level, target)?,
+        ))
+    }
+
+    pub fn room_boundary_paths_at_phase(
+        &self,
+        level: Id,
+        target: Id,
+    ) -> Result<Vec<RoomBoundaryPath>> {
         self.validate_phases()?;
         ensure(
             self.phases.contains_key(&target),
             "room boundary phase reference is missing",
         )?;
-        let mut segments = Vec::new();
-        for segment in self.room_boundary_segments(level)? {
+        let mut paths = Vec::new();
+        for path in self.room_boundary_paths(level)? {
             if matches!(
-                self.phase_status(segment.0, target)?,
+                self.phase_status(path.0, target)?,
                 crate::PhaseStatus::Existing
                     | crate::PhaseStatus::New
                     | crate::PhaseStatus::Temporary
             ) {
-                segments.push(segment);
+                paths.push(path);
             }
         }
-        Ok(segments)
+        Ok(paths)
     }
 
-    /// Native same-level wall centerlines and room-separation lines, sorted by UUID. Pass directly to
-    /// `os_geometry::rooms::derive_faces`. Crop, visibility, elevation, thickness
-    /// and hosted apertures are deliberately absent from this derivation input.
-    /// Extension/plugin entities are not native room boundary sources.
+    /// Straight-only inputs for existing segment consumers.
     pub fn room_boundary_segments(&self, level: Id) -> Result<Vec<(Id, Point2, Point2)>> {
+        Ok(straight_segments(self.room_boundary_paths(level)?))
+    }
+
+    /// Native same-level centerline paths sorted by source UUID. Thickness,
+    /// openings, crop and view visibility do not change the room boundary.
+    pub fn room_boundary_paths(&self, level: Id) -> Result<Vec<RoomBoundaryPath>> {
         ensure(
             self.levels.contains_key(&level),
             "room boundary level missing",
         )?;
-        let mut segments: Vec<_> = self
+        let mut paths: Vec<_> = self
             .walls
             .values()
             .filter(|w| w.parameters.level == level)
-            .filter(|w| w.parameters.path.is_straight())
-            .map(|w| (w.id(), w.parameters.start(), w.parameters.end()))
+            .map(|w| (w.id(), w.parameters.path))
             .chain(
                 self.room_separation_lines
                     .values()
                     .filter(|line| line.parameters.level == level)
-                    .map(|line| (line.id(), line.parameters.start, line.parameters.end)),
+                    .map(|line| {
+                        (
+                            line.id(),
+                            WallPath::Straight {
+                                start: line.parameters.start,
+                                end: line.parameters.end,
+                            },
+                        )
+                    }),
             )
             .collect();
-        segments.sort_by_key(|segment| segment.0);
-        Ok(segments)
+        paths.sort_by_key(|path| path.0);
+        Ok(paths)
     }
+}
+
+fn straight_segments(paths: Vec<RoomBoundaryPath>) -> Vec<(Id, Point2, Point2)> {
+    paths
+        .into_iter()
+        .filter_map(|(id, path)| match path {
+            WallPath::Straight { start, end } => Some((id, start, end)),
+            WallPath::CircularArc { .. } => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

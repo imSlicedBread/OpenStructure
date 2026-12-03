@@ -111,6 +111,77 @@ fn acknowledge(p: &mut Pending) {
 }
 
 #[test]
+fn title_only_and_schedule_only_sheets_publish_without_view_references() {
+    let mut app = DesktopApp::new().unwrap();
+    app.plans.poll(&app.editor);
+    app.create_blank_sheet();
+    let cover = app.plans.active_sheet.unwrap();
+    app.create_blank_sheet();
+    let tables = app.plans.active_sheet.unwrap();
+    let schedule = os_model::Schedule::new(
+        "core.schedule",
+        os_model::ScheduleParams::new("Door index", os_model::ScheduleCategory::Door),
+    );
+    let mut parameters = app.editor.document.model().sheets[&tables]
+        .parameters
+        .clone();
+    parameters
+        .schedule_placements
+        .push(os_model::SheetSchedulePlacement {
+            id: Id::new(),
+            schedule: schedule.id(),
+            paper_rect_mm: os_model::SheetPaperRect {
+                min_mm: Point2::new(18., 20.),
+                max_mm: Point2::new(402., 100.),
+            },
+        });
+    let set = Id::new();
+    app.editor
+        .commands(
+            "Create cover and table set",
+            vec![
+                Command::AddSchedule(schedule),
+                Command::UpdateSheet {
+                    id: tables,
+                    parameters,
+                },
+                Command::PutSheetSet(SheetSet {
+                    id: set,
+                    name: "Cover and tables".into(),
+                    sheets: vec![cover, tables],
+                }),
+            ],
+        )
+        .unwrap();
+    let issue = draft(&mut app, set, None);
+    let mut pending = app.preflight_drawing_issue(issue).unwrap();
+    assert_eq!(
+        pending
+            .manifest
+            .sheets
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        [cover, tables]
+    );
+    assert!(pending.manifest.sheets.iter().all(|s| s.views.is_empty()));
+    let pdf = String::from_utf8(pending.pdf.clone()).unwrap();
+    assert!(pdf.contains("/Count 2"));
+    assert!(pdf.contains("<446F6F7220696E646578> Tj")); // Door index
+    acknowledge(&mut pending);
+    app.review_issue_pending(&mut pending).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("cover-and-tables.osissue");
+    app.publish_issue_pending(&pending, path.to_str().unwrap())
+        .unwrap();
+    let bundle = IssueBundle::read(&path).unwrap();
+    bundle
+        .verify_record(&app.editor.document.model().drawing_issues[&issue])
+        .unwrap();
+    assert_eq!(bundle.pdf(), pending.pdf);
+}
+
+#[test]
 fn standalone_drafting_ordered_issue_pdf_reopen_and_manifest_view_deletion_guard() {
     let mut app = DesktopApp::new().unwrap();
     let first_view = app.editor.create_drafting_view("Draft A").unwrap();
@@ -494,7 +565,7 @@ impl UiHarness {
         self.time += 0.1;
         self.ctx
             .run(raw_input(self.size, self.scale, self.time, events), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| self.app.drawing_issues_ui(ui));
+                egui::CentralPanel::default().show(ctx, |ui| self.app.drawing_issues_ui(ui, false));
             })
     }
     fn click(&mut self, label: &str) {
@@ -604,4 +675,114 @@ fn drawing_issue_real_egui_issue_and_typed_set_name_at_both_display_profiles() {
             "A202"
         );
     }
+}
+
+#[test]
+fn drawing_set_pdf_replacement_requires_visible_confirmation_at_both_dpis() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, set, issue) = fixture();
+        let _ = settle(&mut app, issue);
+        let before = app.editor.document.model().clone();
+        let history = app.editor.document.history_stats();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("set.pdf");
+        let mut h = UiHarness {
+            app,
+            ctx: egui::Context::default(),
+            size,
+            scale,
+            time: 0.,
+        };
+        theme::apply(&h.ctx);
+        h.click("Drawing sets and issues");
+        h.app.plans.issues.set = Some(set);
+        h.frame(vec![]);
+        let input = egui::Id::new("drawing_set_pdf_path");
+        assert!(h.ctx.read_response(input).is_some());
+        h.ctx.memory_mut(|memory| memory.request_focus(input));
+        h.frame(vec![egui::Event::Text(path.to_str().unwrap().into())]);
+        h.click("Prepare drawing set PDF");
+        let pending = h.app.plans.issues.set_pdf.as_ref().unwrap();
+        let bytes = pending.bytes.clone();
+        assert!(!pending.replace);
+        assert!(!path.exists());
+        // A newly occupied destination requires a second, explicit confirmation.
+        std::fs::write(&path, b"keep until explicitly replaced").unwrap();
+        h.click("Export drawing set PDF");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"keep until explicitly replaced"
+        );
+        assert!(h.app.plans.issues.set_pdf.as_ref().unwrap().replace);
+        h.click("Replace drawing set PDF");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+    }
+}
+
+#[test]
+fn drawing_set_pdf_confirms_ordered_pages_and_rejects_dirty_or_stale_exports() {
+    let (mut app, set, issue) = fixture();
+    let _ = settle(&mut app, issue);
+    let before = app.editor.document.model().clone();
+    let history = app.editor.document.history_stats();
+    let revision = app.editor.document.revision();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ordered-set.pdf");
+    let destination = path.to_str().unwrap();
+    assert!(app.prepare_drawing_set_pdf(set, destination, true).is_err());
+
+    let pending = app
+        .prepare_drawing_set_pdf(set, destination, false)
+        .unwrap();
+    assert_eq!(pending.path, path);
+    assert!(!pending.replace);
+    assert_eq!(pending.pages, 2);
+    assert!(pending.current(&app, set, false));
+    assert!(!pending.current(&app, set, true));
+    assert!(app.export_drawing_set_pdf(&pending, set, true).is_err());
+    assert!(!path.exists());
+    let pdf = std::str::from_utf8(&pending.bytes).unwrap();
+    assert!(pdf.starts_with("%PDF-"));
+    assert!(pdf.contains("/Kids [4 0 R 6 0 R] /Count 2"));
+    // The sheet numbers appear as vector text in the respective page streams.
+    let first = pdf.find("<41323032> Tj").expect("A202 title block");
+    let second = pdf.find("<41313031> Tj").expect("A101 title block");
+    assert!(first < second, "set order must survive PDF export");
+
+    app.export_drawing_set_pdf(&pending, set, false).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), pending.bytes);
+    assert_eq!(app.editor.document.model(), &before);
+    assert_eq!(app.editor.document.history_stats(), history);
+    assert_eq!(app.editor.document.revision(), revision);
+
+    let stale_path = directory.path().join("existing.pdf");
+    std::fs::write(&stale_path, b"previous export").unwrap();
+    let replacement = app
+        .prepare_drawing_set_pdf(set, stale_path.to_str().unwrap(), false)
+        .unwrap();
+    assert!(replacement.replace);
+    assert_eq!(std::fs::read(&stale_path).unwrap(), b"previous export");
+    app.editor
+        .command(
+            "Invalidate set PDF preview",
+            Command::RenameProject("Updated project".into()),
+        )
+        .unwrap();
+    let changed = app.editor.document.model().clone();
+    let history = app.editor.document.history_stats();
+    let revision = app.editor.document.revision();
+    assert!(!replacement.current(&app, set, false));
+    assert!(
+        app.export_drawing_set_pdf(&replacement, set, false)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&stale_path).unwrap(), b"previous export");
+    assert_eq!(app.editor.document.model(), &changed);
+    assert_eq!(app.editor.document.history_stats(), history);
+    assert_eq!(app.editor.document.revision(), revision);
 }

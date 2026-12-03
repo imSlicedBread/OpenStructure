@@ -388,3 +388,210 @@ fn opening_filtered_rows_are_visible_in_schedule_window() {
         assert!(!has(&frame(&mut app), "Schedule door"));
     }
 }
+
+#[test]
+fn mark_filters_and_raw_mark_order_follow_live_edits_and_history() {
+    let (mut app, door, _) = fixture();
+    let window = *app
+        .editor
+        .document
+        .model()
+        .openings
+        .keys()
+        .find(|&&id| id != door)
+        .unwrap();
+    let base = app.editor.document.model().openings[&door]
+        .parameters
+        .clone();
+    let mut extra = Vec::new();
+    for offset in [2.5, 7., 8.5] {
+        let mut p = base.clone();
+        p.offset = offset;
+        let opening = os_model::Opening::new("core.opening", p);
+        extra.push(opening.id());
+        app.editor
+            .command("Add opening", Command::AddOpening(opening))
+            .unwrap();
+    }
+    let set_mark = |id, value: &str| Command::SetOpeningMark {
+        id,
+        mark: Some(value.into()),
+    };
+    app.editor
+        .document
+        .execute(
+            "Mark three openings",
+            vec![
+                set_mark(door, "Z-2"),
+                set_mark(window, "Z-2"),
+                set_mark(extra[0], "a-10"),
+            ],
+        )
+        .unwrap();
+    let mut schedule = ScheduleParams::new("Marks", ScheduleCategory::All);
+    schedule.sort = ScheduleSort::Mark;
+    let row_ids = |app: &DesktopApp, p: &ScheduleParams| {
+        defined_rows(app.editor.document.model(), Some(p))
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    let mut tied = vec![door, window];
+    tied.sort();
+    let mut blank = extra[1..].to_vec();
+    blank.sort();
+    let marked = [tied.as_slice(), &[extra[0]]].concat();
+    assert_eq!(
+        row_ids(&app, &schedule),
+        [marked.as_slice(), blank.as_slice()].concat()
+    );
+    for (operator, value, expected) in [
+        (T::Equals, "z-2", tied.clone()),
+        (T::Contains, "A-1", vec![extra[0]]),
+        (T::StartsWith, "z-", tied.clone()),
+        (
+            T::NotEquals,
+            "Z-2",
+            [&[extra[0]][..], blank.as_slice()].concat(),
+        ),
+        (T::Equals, "", blank.clone()),
+        (T::NotEquals, "", marked.clone()),
+    ] {
+        schedule.filters = vec![text(ScheduleTextField::Mark, operator, value)];
+        assert_eq!(row_ids(&app, &schedule), expected);
+    }
+    for operator in [T::Contains, T::StartsWith] {
+        assert!(
+            text(ScheduleTextField::Mark, operator, "")
+                .validate()
+                .is_err()
+        );
+    }
+    for operator in [T::Equals, T::NotEquals] {
+        assert!(
+            text(ScheduleTextField::Name, operator, "")
+                .validate()
+                .is_err()
+        );
+    }
+
+    // Keep the nonblank filter and Mark sort on the saved definition while source marks change.
+    let saved = Schedule::new("core.schedule", schedule);
+    let id = saved.id();
+    app.editor
+        .command("Save marked schedule", Command::AddSchedule(saved))
+        .unwrap();
+    let saved_ids =
+        |app: &DesktopApp| row_ids(app, &app.editor.document.model().schedules[&id].parameters);
+    app.editor
+        .document
+        .execute(
+            "Clear and reassign marks",
+            vec![
+                Command::SetOpeningMark {
+                    id: door,
+                    mark: None,
+                },
+                set_mark(extra[1], "A-1"),
+            ],
+        )
+        .unwrap();
+    let edited = vec![extra[1], window, extra[0]];
+    assert_eq!(saved_ids(&app), edited);
+    app.editor.undo().unwrap();
+    assert_eq!(saved_ids(&app), marked);
+    app.editor.redo().unwrap();
+    assert_eq!(saved_ids(&app), edited);
+}
+
+#[test]
+fn mark_filter_and_sort_can_be_chosen_in_definition_controls_both_dpis() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, _) = fixture();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let before = app.editor.document.model().clone();
+        click(&mut app, &ctx, size, scale, "New Door schedule");
+        // Column checkboxes also use "Name" and "Mark". Match the filter field
+        // on its own row and pick the topmost visible option in each combo.
+        let frame = |app: &mut DesktopApp, events| {
+            let mut input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            ctx.run(input, |ctx| app.opening_schedule_window(ctx))
+        };
+        let click_control = |app: &mut DesktopApp, label: &str, row: Option<&str>| {
+            frame(app, vec![]);
+            let out = frame(app, vec![]);
+            let visible: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let egui::Shape::Text(t) = &shape.shape else {
+                        return None;
+                    };
+                    let pos = egui::Rect::from_min_size(t.pos, t.galley.size()).center();
+                    shape
+                        .clip_rect
+                        .contains(pos)
+                        .then_some((t.galley.job.text.as_str(), pos))
+                })
+                .collect();
+            let pos = visible
+                .iter()
+                .rev()
+                .find(|&&(s, pos)| {
+                    s == label
+                        && row.is_none_or(|anchor| {
+                            visible
+                                .iter()
+                                .any(|&(s, p)| s == anchor && (p.y - pos.y).abs() < 4.)
+                        })
+                })
+                .unwrap_or_else(|| panic!("missing {label} on row {row:?} at scale {scale}"))
+                .1;
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+        };
+        click_control(&mut app, "Sort: LevelKindName", None);
+        click_control(&mut app, "Mark", None);
+        click(&mut app, &ctx, size, scale, "Add filter");
+        click_control(&mut app, "Name", Some("Text"));
+        click_control(&mut app, "Mark", None);
+        click_control(&mut app, "Contains", Some("Text"));
+        click_control(&mut app, "Equals", None);
+        assert_eq!(app.editor.document.model(), &before);
+        click(&mut app, &ctx, size, scale, "Save definition");
+        assert!(app.opening_schedule.definition_draft.is_none());
+        let saved = &app.editor.document.model().schedules[&app.opening_schedule.selected.unwrap()]
+            .parameters;
+        assert_eq!(saved.sort, ScheduleSort::Mark);
+        assert_eq!(
+            saved.filters,
+            vec![text(ScheduleTextField::Mark, T::Equals, "")]
+        );
+    }
+}

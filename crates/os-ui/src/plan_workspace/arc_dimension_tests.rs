@@ -69,6 +69,147 @@ fn create(h: &mut Harness) -> Id {
 }
 
 #[test]
+fn single_curved_move_keeps_arc_length_anchor_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        let mut h = fixture(size, scale, -1.5 * PI);
+        h.app.plans.split = true;
+        h.settle();
+        let dimension = create(&mut h);
+        h.app.select(Some(h.wall));
+        h.app.plans.snaps.enabled = false;
+        h.frame(vec![]);
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let old = before.dimensions[&dimension]
+            .parameters
+            .resolve_arc_length(&before)
+            .unwrap();
+        h.click_text_in_band("Move wall", 0.0, size.y);
+        let base = h.point(Point2::default());
+        h.click(base);
+        let draft = h.app.plans.wall_set_move.as_mut().unwrap();
+        draft.gesture.length = "0.75".into();
+        draft.gesture.angle_degrees = "0".into();
+        let pointer = h.point(Point2::new(0., 0.3));
+        h.frame(vec![egui::Event::PointerMoved(pointer)]);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        h.click(pointer);
+        h.settle();
+        assert!(!h.app.status_error, "{}", h.app.status);
+        let after = h.app.editor.document.model();
+        assert_eq!(h.app.selected, Some(h.wall));
+        assert_eq!(after.walls.len(), before.walls.len());
+        assert_eq!(after.dimensions[&dimension], before.dimensions[&dimension]);
+        let moved = after.dimensions[&dimension]
+            .parameters
+            .resolve_arc_length(after)
+            .unwrap();
+        assert!(
+            moved
+                .center
+                .distance(Point2::new(old.center.x + 0.75, old.center.y))
+                < 1e-9
+        );
+        assert_eq!(moved.length_metres, old.length_metres);
+        assert_eq!(moved.radius, old.radius);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &before);
+    }
+}
+
+#[test]
+fn curved_rotate_and_mirror_keep_arc_length_dimension_at_both_dpis() {
+    use crate::plan_workspace::transforms::Mode;
+    for (size, scale) in PROFILES {
+        let mut h = fixture(size, scale, 1.5 * PI);
+        h.app.plans.split = true;
+        h.settle();
+        let dimension = create(&mut h);
+        h.app.select(Some(h.wall));
+        h.app.plans.snaps.enabled = false;
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let arc = before.walls[&h.wall].parameters.path;
+        let pivot = Point2::new(0.5, 0.5);
+        let point = Point2::new(0.5, -0.5);
+        h.app.begin_wall_transform(Mode::Rotate);
+        h.frame(vec![]);
+        h.click(h.point(pivot));
+        let basis = h.app.editor.native_plan_context(h.view).unwrap().basis;
+        let pointer_preview = h
+            .app
+            .plans
+            .transform
+            .as_ref()
+            .unwrap()
+            .candidate(basis.world_to_plane(point).unwrap())
+            .unwrap();
+        // The stored start tangent is +Y. A pointer due south of the pivot
+        // rotates it 180 degrees, mapping the original start (1, 0) to (0, 1).
+        assert!(
+            pointer_preview.model.walls[&h.wall]
+                .parameters
+                .start()
+                .distance(Point2::new(0., 1.))
+                < 1e-5
+        );
+        h.app.plans.transform.as_mut().unwrap().degrees = "90".into();
+        h.frame(vec![egui::Event::PointerMoved(h.point(point))]);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        h.click(h.point(point));
+        h.settle();
+        assert!(!h.app.status_error, "{}", h.app.status);
+        let rotated_model = h.app.editor.document.model().clone();
+        let rotated = rotated_model.walls[&h.wall].parameters.path;
+        assert_eq!(
+            rotated_model.dimensions[&dimension],
+            before.dimensions[&dimension]
+        );
+        let stations = [0., arc.length() * 0.4, arc.length()];
+        for station in stations {
+            let p = arc.point(station);
+            assert!(rotated.point(station).distance(Point2::new(1. - p.y, p.x)) < 1e-5);
+        }
+        h.app.begin_wall_transform(Mode::Mirror);
+        h.frame(vec![]);
+        h.click(h.point(Point2::new(-1., 0.)));
+        h.click(h.point(Point2::new(1., 0.)));
+        h.settle();
+        assert!(!h.app.status_error, "{}", h.app.status);
+        let mirrored = h.app.editor.document.model();
+        assert_eq!(
+            mirrored.dimensions[&dimension],
+            before.dimensions[&dimension]
+        );
+        let reflected = mirrored.walls[&h.wall].parameters.path;
+        for station in stations {
+            let p = rotated.point(station);
+            assert!(reflected.point(station).distance(Point2::new(p.x, -p.y)) < 1e-5);
+        }
+        let measured = mirrored.dimensions[&dimension]
+            .parameters
+            .resolve_arc_length(mirrored)
+            .unwrap();
+        assert_eq!(measured.length_metres, arc.length());
+        assert!(measured.sweep_radians < 0.0);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 2
+        );
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &rotated_model);
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &before);
+    }
+}
+
+#[test]
 fn arc_length_real_egui_authoring_preview_history_properties_and_split_refresh() {
     for (size, scale) in PROFILES {
         for sweep in [PI / 2.0, -PI / 2.0, 1.5 * PI, -1.5 * PI] {

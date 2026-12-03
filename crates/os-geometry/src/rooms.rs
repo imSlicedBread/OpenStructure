@@ -1,13 +1,16 @@
-//! Pure room faces from straight native boundary segments; all coordinates are metres.
+//! Pure room faces from native boundary paths; all coordinates are metres.
 //!
 //! Coordinates and intersections round to a 1 micrometre lattice (halfway ties
 //! away from zero). There is no nearest-face fallback. Overlaps and unsupported
 //! topology fail explicitly. Input order and endpoint reversal are immaterial.
 use os_core::{Id, Point2};
+use os_model::{WALL_DISPLAY_SAGITTA, WallPath};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const ROOM_TOLERANCE: f64 = 1e-6;
 pub const MAX_ROOM_SEGMENTS: usize = 1024;
+const MAX_EXPANDED_SEGMENTS: usize = 4096;
+const MAX_FACE_VERTICES: usize = 4096;
 const MAX_SPLITS: usize = 16384;
 type Vertex = (i64, i64);
 pub type BoundarySegment = (Id, Point2, Point2);
@@ -56,6 +59,8 @@ pub struct RoomFace {
     /// Counterclockwise, without repeating the first vertex.
     pub boundary: Vec<Point2>,
     pub area_m2: f64,
+    /// Original chord-polygon area when area_m2 uses complete analytic paths.
+    pub polygon_area_m2: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +68,7 @@ pub struct RoomFaces {
     pub faces: Vec<RoomFace>,
     pub diagnostics: Vec<BoundaryDiagnostic>,
     segments: Vec<BoundarySegment>,
+    arcs: Vec<WallPath>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +90,9 @@ impl RoomFaces {
             .segments
             .iter()
             .any(|(_, a, b)| distance(seed, *a, *b) <= ROOM_TOLERANCE)
+            || self.arcs.iter().any(|arc| {
+                seed.distance(arc.point(arc.project(seed))) <= WALL_DISPLAY_SAGITTA + ROOM_TOLERANCE
+            })
         {
             return Err(SeedDiagnostic::OnBoundary);
         }
@@ -167,33 +176,162 @@ fn cycle_key(mut sides: Vec<(Id, bool)>) -> FaceKey {
     FaceKey(sides)
 }
 
+/// Integrate complete source paths in walk order. At each change of logical
+/// side both exact endpoints must snap to the vertex actually used by the walk.
+fn complete_path_area(
+    ring: &[Point2],
+    sides: &[(Id, bool)],
+    paths: &BTreeMap<Id, WallPath>,
+) -> Option<f64> {
+    let mut twice_area = 0.;
+    let mut first_start = None;
+    let mut previous_end = None;
+    let mut has_arc = false;
+    for (i, &(id, canonical_forward)) in sides.iter().enumerate() {
+        let previous = if i == 0 { sides.len() - 1 } else { i - 1 };
+        if sides[previous] == sides[i] {
+            continue;
+        }
+        let path = paths[&id];
+        let (a, b) = (path.start(), path.end());
+        let stored_forward = canonical_forward == (quantize(a)? < quantize(b)?);
+        let (start, end) = if stored_forward { (a, b) } else { (b, a) };
+        let junction = quantize(ring[i])?;
+        if quantize(start)? != junction {
+            return None;
+        }
+        let origin = *first_start.get_or_insert(start);
+        if let Some(prev) = previous_end {
+            if quantize(prev)? != junction {
+                return None;
+            }
+            // Include the micro-gap between distinct endpoints in one lattice cell.
+            twice_area += cross(sub(prev, origin), sub(start, origin));
+        }
+        twice_area += cross(sub(start, origin), sub(end, origin));
+        if let WallPath::CircularArc {
+            radius,
+            signed_sweep_rad,
+            ..
+        } = path
+        {
+            has_arc = true;
+            let theta = if stored_forward {
+                signed_sweep_rad
+            } else {
+                -signed_sweep_rad
+            };
+            twice_area += if theta.abs() < 0.01 {
+                // r^2 (theta - sin(theta)), avoiding cancellation for shallow arcs.
+                let length = radius * theta;
+                let t2 = theta * theta;
+                length * length * theta / 6. * (1. - t2 / 20. + t2 * t2 / 840.)
+            } else {
+                radius * radius * (theta - theta.sin())
+            };
+        }
+        previous_end = Some(end);
+    }
+    // The final seam runs back to the local origin, contributing zero signed area.
+    if !has_arc || quantize(previous_end?)? != quantize(first_start?)? {
+        return None;
+    }
+    let area = twice_area * 0.5;
+    (area.is_finite() && area > ROOM_TOLERANCE * ROOM_TOLERANCE).then_some(area)
+}
+
+// Plan fills consume the expanded polygon and one UUID per logical boundary.
+fn check_curved_face(key: &FaceKey, vertices: usize) -> Result<(), BoundaryDiagnostic> {
+    if vertices > MAX_FACE_VERTICES {
+        return Err(BoundaryDiagnostic::ResourceLimit);
+    }
+    let sides = key.as_signature();
+    if sides.len() >= 3 {
+        let mut ids = BTreeSet::new();
+        if sides.len() > MAX_ROOM_SEGMENTS
+            || sides
+                .iter()
+                .any(|(id, _)| id.0.is_nil() || !ids.insert(*id))
+        {
+            return Err(BoundaryDiagnostic::AmbiguousTopology);
+        }
+    }
+    Ok(())
+}
+
 /// Derive bounded simple faces from any supported native boundary segments.
 /// Splits crossings/T-junctions and removes dangling
 /// chains. Rejects collinear overlap, nested loops and non-simple bounded walks.
 /// Fatal errors return no partial faces. Work is bounded by 1024 input segments,
 /// 16384 split entries and coordinates within +/- 1,000,000 metres.
 pub fn derive_faces(input: &[BoundarySegment]) -> Result<RoomFaces, BoundaryDiagnostic> {
+    derive_paths(
+        input
+            .iter()
+            .map(|&(id, start, end)| (id, WallPath::Straight { start, end })),
+    )
+}
+
+/// Derive faces on the micrometre lattice using display chords for circular paths.
+/// Face signatures refer to logical paths, and complete curved faces use analytic area.
+pub fn derive_path_faces(input: &[(Id, WallPath)]) -> Result<RoomFaces, BoundaryDiagnostic> {
+    derive_paths(input.iter().copied())
+}
+
+fn derive_paths(
+    input: impl ExactSizeIterator<Item = (Id, WallPath)>,
+) -> Result<RoomFaces, BoundaryDiagnostic> {
     if input.len() > MAX_ROOM_SEGMENTS {
         return Err(BoundaryDiagnostic::ResourceLimit);
     }
-    let mut segments = BTreeMap::new();
-    for (id, a, b) in input {
-        let a = quantize(*a).ok_or(BoundaryDiagnostic::InvalidSegment(*id))?;
-        let b = quantize(*b).ok_or(BoundaryDiagnostic::InvalidSegment(*id))?;
-        if a == b {
-            return Err(BoundaryDiagnostic::InvalidSegment(*id));
+    let mut segments = Vec::with_capacity(input.len());
+    let mut paths = BTreeMap::new();
+    let mut arcs = BTreeMap::new();
+    for (id, path) in input {
+        let vertex = |p| quantize(p).ok_or(BoundaryDiagnostic::InvalidSegment(id));
+        let start = vertex(path.start())?;
+        let end = vertex(path.end())?;
+        if start == end {
+            return Err(BoundaryDiagnostic::InvalidSegment(id));
         }
-        if segments.insert(*id, (a.min(b), a.max(b))).is_some() {
-            return Err(BoundaryDiagnostic::DuplicateBoundary(*id));
+        if paths.insert(id, path).is_some() {
+            return Err(BoundaryDiagnostic::DuplicateBoundary(id));
+        }
+        let count = if path.is_straight() {
+            1
+        } else {
+            let count = path
+                .display_segments(0.0)
+                .map_err(|_| BoundaryDiagnostic::ResourceLimit)?;
+            path.validate(0.0)
+                .map_err(|_| BoundaryDiagnostic::InvalidSegment(id))?;
+            arcs.insert(id, path);
+            count
+        };
+        if segments.len() + count > MAX_EXPANDED_SEGMENTS {
+            return Err(BoundaryDiagnostic::ResourceLimit);
+        }
+        let mut a = start;
+        for i in 1..=count {
+            let b = if i == count {
+                end
+            } else {
+                vertex(path.point(path.length() * i as f64 / count as f64))?
+            };
+            if a == b {
+                return Err(BoundaryDiagnostic::InvalidSegment(id));
+            }
+            // Lattice intersections need sorted chord ends. A walk from low to high
+            // follows the logical path's canonical direction only when both agree.
+            let forward = (a < b) == (start < end);
+            segments.push((id, a.min(b), a.max(b), forward));
+            a = b;
         }
     }
-    let segments: Vec<_> = segments
-        .into_iter()
-        .map(|(id, (a, b))| (id, a, b))
-        .collect();
+    segments.sort_unstable();
     let mut splits: Vec<BTreeSet<Vertex>> = segments
         .iter()
-        .map(|(_, a, b)| BTreeSet::from([*a, *b]))
+        .map(|(_, a, b, _)| BTreeSet::from([*a, *b]))
         .collect();
     let mut split_count = segments.len() * 2;
     // Exact i128 orientation on lattice coordinates avoids unstable parallel tests.
@@ -202,10 +340,14 @@ pub fn derive_faces(input: &[BoundarySegment]) -> Result<RoomFaces, BoundaryDiag
     };
     let difference = |a: Vertex, b: Vertex| (a.0 - b.0, a.1 - b.1);
     for i in 0..segments.len() {
-        let (id, a, b) = segments[i];
+        let (id, a, b, _) = segments[i];
         let d = difference(b, a);
         for j in i + 1..segments.len() {
-            let (other, c, e) = segments[j];
+            let (other, c, e, _) = segments[j];
+            if b.0 < c.0 || e.0 < a.0 || a.1.max(b.1) < c.1.min(e.1) || c.1.max(e.1) < a.1.min(b.1)
+            {
+                continue;
+            }
             let v = difference(e, c);
             let delta = difference(c, a);
             let denom = determinant(d, v);
@@ -252,7 +394,10 @@ pub fn derive_faces(input: &[BoundarySegment]) -> Result<RoomFaces, BoundaryDiag
         let vertices: Vec<_> = split.iter().copied().collect();
         for pair in vertices.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            if edges.insert((a, b), segments[i].0).is_some() {
+            if edges
+                .insert((a, b), (segments[i].0, segments[i].3))
+                .is_some()
+            {
                 return Err(BoundaryDiagnostic::AmbiguousTopology);
             }
             adjacency.entry(a).or_default().insert(b);
@@ -272,7 +417,7 @@ pub fn derive_faces(input: &[BoundarySegment]) -> Result<RoomFaces, BoundaryDiag
         let b = *adjacency[&a].first().unwrap();
         adjacency.get_mut(&a).unwrap().clear();
         adjacency.get_mut(&b).unwrap().remove(&a);
-        open.insert(edges[&(a.min(b), a.max(b))]);
+        open.insert(edges[&(a.min(b), a.max(b))].0);
         if adjacency[&b].len() == 1 {
             pending.push(b);
         }
@@ -312,7 +457,8 @@ pub fn derive_faces(input: &[BoundarySegment]) -> Result<RoomFaces, BoundaryDiag
                 let (u, v) = current;
                 simple &= seen.insert(u);
                 ring.push(point(u));
-                sides.push((edges[&(u.min(v), u.max(v))], u < v));
+                let (id, forward) = edges[&(u.min(v), u.max(v))];
+                sides.push((id, (u < v) == forward));
                 let neighbors = &ordered[&v];
                 let incoming = neighbors.iter().position(|p| *p == u).unwrap();
                 current = (
@@ -332,10 +478,20 @@ pub fn derive_faces(input: &[BoundarySegment]) -> Result<RoomFaces, BoundaryDiag
                 if !simple {
                     return Err(BoundaryDiagnostic::AmbiguousTopology);
                 }
+                let analytic_area = if arcs.is_empty() {
+                    None
+                } else {
+                    complete_path_area(&ring, &sides, &paths)
+                };
+                let key = cycle_key(sides);
+                if !arcs.is_empty() {
+                    check_curved_face(&key, ring.len())?;
+                }
                 faces.push(RoomFace {
-                    key: cycle_key(sides),
+                    key,
                     boundary: ring,
-                    area_m2,
+                    area_m2: analytic_area.unwrap_or(area_m2),
+                    polygon_area_m2: analytic_area.map(|_| area_m2),
                 });
             }
         }
@@ -364,8 +520,17 @@ pub fn derive_faces(input: &[BoundarySegment]) -> Result<RoomFaces, BoundaryDiag
             }
         }
     }
+    if !arcs.is_empty() {
+        // Tessellated arcs can enclose a polygon with only two logical sides.
+        // Keep it in the nesting check above, but never offer it for assignment.
+        faces.retain(|face| face.key.as_signature().len() >= 3);
+    }
     faces.sort_by(|a, b| a.key.cmp(&b.key));
+    if !arcs.is_empty() && faces.windows(2).any(|pair| pair[0].key == pair[1].key) {
+        return Err(BoundaryDiagnostic::AmbiguousTopology);
+    }
     Ok(RoomFaces {
+        arcs: arcs.into_values().collect(),
         faces,
         diagnostics: if open.is_empty() {
             vec![]
@@ -374,7 +539,29 @@ pub fn derive_faces(input: &[BoundarySegment]) -> Result<RoomFaces, BoundaryDiag
         },
         segments: segments
             .into_iter()
-            .map(|(id, a, b)| (id, point(a), point(b)))
+            .map(|(id, a, b, _)| (id, point(a), point(b)))
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curved_render_limits_count_vertices_and_ignore_direction_for_id_uniqueness() {
+        let id = Id::new();
+        let other = Id::new();
+        let repeat = FaceKey(vec![(id, true), (other, true), (id, false)]);
+        assert_eq!(
+            check_curved_face(&repeat, 4),
+            Err(BoundaryDiagnostic::AmbiguousTopology)
+        );
+        let valid = FaceKey(vec![(id, true), (other, false), (Id::new(), true)]);
+        assert_eq!(check_curved_face(&valid, 4096), Ok(()));
+        assert_eq!(
+            check_curved_face(&valid, 4097),
+            Err(BoundaryDiagnostic::ResourceLimit)
+        );
+    }
 }

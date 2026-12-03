@@ -87,6 +87,7 @@ fn schema_59_without_railings() -> Value {
     object.remove("group_definitions");
     object.remove("group_instances");
     object.remove("plan_graphics_rules");
+    object.remove("opening_marks");
     if let Some(sheets) = object.get_mut("sheets").and_then(Value::as_object_mut) {
         for sheet in sheets.values_mut() {
             if let Some(viewports) = sheet["parameters"]["viewports"].as_array_mut() {

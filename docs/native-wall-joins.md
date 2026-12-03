@@ -8,6 +8,22 @@ compatible join/unjoin actions. Corner joins carry an owner wall. Tee joins
 store a host UUID and a station measured from the host's authored start, plus
 the branch endpoint.
 
+In a floor plan, **Snaps → Wall transforms → Trim/Extend to Corner** creates a
+corner join as part of the endpoint edits when the two walls are perpendicular
+and have matching resolved heights and thicknesses. The first picked wall owns
+the corner. Existing joins at unchanged endpoints can stay in place.
+
+**Snaps → Wall transforms → Trim/Extend and Join** creates one or more native
+Tee joins against a continuous straight boundary wall. Each accepted branch
+shares an exact host station. The candidate drawing shows the cut branch and
+host contact before Apply commits the joins together.
+
+Use **Select joined walls** for one wall or **Include joined walls** for a
+selection in Properties. The command follows stored Butt, Corner, and Tee
+joins, including hidden members. This is useful before changing the height or
+type of a joined set together. Walls that merely touch are outside the join
+network. Selection leaves the model and undo history unchanged.
+
 All joined members must have exactly matching level, height and thickness.
 Butts require exact collinear opposing endpoints. Corners and tees require
 exactly perpendicular axes and exact centerline contact; corner ownership

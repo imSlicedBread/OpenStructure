@@ -1,3 +1,5 @@
+mod common;
+
 use os_model::*;
 use os_storage::{
     StorageBackend, ZipJsonStorage, export_opening_type_package, migrate,
@@ -14,15 +16,16 @@ fn legacy() -> Value {
 fn schema_83_and_package_10_upgrade_strictly_and_atomically() {
     let current = legacy();
     let mut old = current.clone();
+    common::remove_opening_marks(&mut old);
     old["schema_version"] = 83.into();
     for (key, data) in old.as_object_mut().unwrap() {
         if key == "project" {
             data["header"]["schema_version"] = 83.into();
-        } else if key != "extensions" {
-            if let Some(map) = data.as_object_mut() {
-                for entity in map.values_mut().filter(|v| v.get("header").is_some()) {
-                    entity["header"]["schema_version"] = 83.into();
-                }
+        } else if key != "extensions"
+            && let Some(map) = data.as_object_mut()
+        {
+            for entity in map.values_mut().filter(|v| v.get("header").is_some()) {
+                entity["header"]["schema_version"] = 83.into();
             }
         }
     }

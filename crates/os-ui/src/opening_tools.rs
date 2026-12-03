@@ -133,6 +133,7 @@ pub(super) struct OpeningRehost {
     drawing: Id,
     pub id: Id,
     original: OpeningParams,
+    pub exact_position: Option<crate::plan_workspace::placement_position::ExactPosition>,
 }
 
 impl OpeningRehost {
@@ -178,6 +179,7 @@ impl OpeningRehost {
             drawing: drawing.identity(),
             id,
             original: opening.parameters.clone(),
+            exact_position: None,
         })
     }
 
@@ -210,8 +212,9 @@ impl OpeningRehost {
         viewport: [f64; 2],
         pointer: Point2,
     ) -> Result<(OpeningParams, os_render::plan::PlanDrawing)> {
+        let current = editor.document.model();
         let (host, station) = crate::plan_workspace::opening_host_hit(
-            editor.document.model(),
+            current,
             drawing,
             self.context,
             camera,
@@ -222,20 +225,29 @@ impl OpeningRehost {
         ensure(host != self.original.host, "Choose a different host wall")?;
         let mut parameters = self.original.clone();
         parameters.host = host;
-        parameters.offset = station
-            - editor
-                .document
-                .model()
-                .resolve_opening(&self.original)?
-                .width
-                * 0.5;
-        let mut model = editor.document.model().clone();
+        let width = current.resolve_opening(&self.original)?.width;
+        parameters.offset = if let Some(position) = &self.exact_position {
+            let path = current.walls[&host].parameters.path;
+            let offset = position.clearance()?.offset(path.length(), width)?;
+            let center = self
+                .context
+                .basis
+                .world_to_plane(path.point(offset + width * 0.5))?;
+            ensure(
+                crate::plan_workspace::point_in_plan_crop(self.context, center),
+                "Exact opening position is outside the plan crop",
+            )?;
+            offset
+        } else {
+            station - width * 0.5
+        };
+        let mut model = current.clone();
         model
             .openings
             .get_mut(&self.id)
             .ok_or_else(|| Error::Invalid("Opening no longer exists".into()))?
             .parameters = parameters.clone();
-        model.settle_opening_clearances(editor.document.model())?;
+        model.settle_opening_clearances(current)?;
         model.validate()?;
         let preview =
             opening_edit_preview(&model, self.id, &[self.original.host, host], self.context)?;
@@ -1015,7 +1027,10 @@ pub(super) fn opening_axis_snap(
     }
     segments.extend(drawing.provider_lines(context)?.iter().filter_map(|line| {
         let opening = model.openings.get(&line.entity)?;
-        (Some(line.entity) != exclude && opening.parameters.host == host && line.feature < 2)
+        (Some(line.entity) != exclude
+            && opening.parameters.host == host
+            && line.feature < 2
+            && line.role != os_geometry::plan::PlanRole::Overhead)
             .then_some(SnapSegment {
                 entity: line.entity,
                 feature: line.feature,
@@ -1273,20 +1288,37 @@ pub(super) fn plan_symbol(
     context.basis.validate()?;
     let base = elevation + p.sill;
     let top = base + p.height;
-    let tolerance = os_geometry::plan::PLAN_TOLERANCE;
-    let role = if top <= context.range.depth + tolerance || base >= context.range.top - tolerance {
-        None
-    } else if base <= context.range.cut + tolerance && top > context.range.cut + tolerance {
-        Some(os_geometry::plan::PlanRole::Cut)
-    } else if top <= context.range.cut + tolerance && top > context.range.bottom + tolerance {
-        Some(os_geometry::plan::PlanRole::Projected)
-    } else if top <= context.range.bottom + tolerance && top > context.range.depth + tolerance {
-        Some(os_geometry::plan::PlanRole::Depth)
-    } else {
-        None
-    };
-    let Some(role) = role else {
+    use os_geometry::plan::{PlanRole, vertical_span_role};
+    let Some(role) = vertical_span_role(base, top, context.range)? else {
         return Ok(vec![]);
+    };
+    let overhead = role == PlanRole::Overhead;
+    let visible_spans = |opening: &ResolvedOpening| {
+        if overhead {
+            os_geometry::openings::projected_plan_spans(
+                opening,
+                elevation,
+                context.range.cut,
+                context.range.top,
+            )
+        } else {
+            os_geometry::openings::plan_spans(
+                opening,
+                elevation,
+                context.range.cut,
+                context.range.depth,
+            )
+        }
+    };
+    let aperture = if overhead {
+        os_geometry::openings::projected_cut_plan_spans(
+            p,
+            elevation,
+            context.range.cut,
+            context.range.top,
+        )?
+    } else {
+        os_geometry::openings::cut_plan_spans(p, elevation, context.range.cut, context.range.depth)?
     };
     let half = wall.thickness / 2.0;
     let bays = p.family.bays(p.width)?;
@@ -1294,13 +1326,10 @@ pub(super) fn plan_symbol(
     let posed_sash = p.supports_open_state(wall)
         && matches!(p.open_state,
         os_model::OpeningState::SlidingFraction(v) | os_model::OpeningState::CasementAngle(v) if v != 0.);
-    let spans =
-        os_geometry::openings::plan_spans(p, elevation, context.range.cut, context.range.depth)?;
+    let spans = visible_spans(p)?;
     let mut pairs = Vec::new();
     let mut rigid_pairs = std::collections::BTreeMap::<usize, (Point2, Point2)>::new();
-    for (a, b) in
-        os_geometry::openings::cut_plan_spans(p, elevation, context.range.cut, context.range.depth)?
-    {
+    for (a, b) in aperture {
         for u in [a, b] {
             let x = p.offset + u * p.width;
             pairs.push((Point2::new(x, -half), Point2::new(x, half)));
@@ -1422,12 +1451,7 @@ pub(super) fn plan_symbol(
         OpeningKind::Door => {
             let p = &primary;
             let spans = if bays.is_some() {
-                os_geometry::openings::plan_spans(
-                    p,
-                    elevation,
-                    context.range.cut,
-                    context.range.depth,
-                )?
+                visible_spans(p)?
             } else {
                 spans
             };
@@ -1517,7 +1541,12 @@ pub(super) fn plan_symbol(
                 0.
             };
         let top = elevation + p.sill + p.height - p.family.frame_width;
-        if context.range.cut >= bottom && context.range.depth <= top {
+        let visible = if overhead {
+            context.range.top > bottom && context.range.cut < top
+        } else {
+            context.range.cut >= bottom && context.range.depth <= top
+        };
+        if visible {
             if p.kind == OpeningKind::Door {
                 pairs.push((
                     Point2::new(p.offset + bays.lite.0, pane_offset(p, wall)),
@@ -1553,17 +1582,22 @@ pub(super) fn plan_symbol(
                 (Point2::new(x0, frame_y[1]), Point2::new(x0, frame_y[0])),
             ]);
         }
+        // In overhead projection the visible sill or head rail spans both jambs,
+        // even when the top clip intersects only the frame.
+        if overhead && (p.kind == OpeningKind::Window || context.range.top > top - frame_width) {
+            for y in frame_y {
+                pairs.push((
+                    Point2::new(p.offset + frame_width, y),
+                    Point2::new(p.offset + p.width - frame_width, y),
+                ));
+            }
+        }
     }
     // Append marks so existing frame, lite and pane feature identities stay stable.
     // These are plan symbols only; the primary bay's visible spans bound every mark.
     if p.kind == OpeningKind::Window {
         use os_model::WindowOperation;
-        for (a, b) in os_geometry::openings::plan_spans(
-            &primary,
-            elevation,
-            context.range.cut,
-            context.range.depth,
-        )? {
+        for (a, b) in visible_spans(&primary)? {
             let x0 = primary.offset + a * primary.width;
             let x1 = primary.offset + b * primary.width;
             let at = |t: f64, y: f64| Point2::new(x0 + t * (x1 - x0), y * half);
@@ -2203,6 +2237,29 @@ impl DesktopApp {
                     if ui.button("Edit selected openings…").clicked() {
                         self.begin_opening_batch_edit();
                     }
+                    if ui
+                        .add_enabled(
+                            self.selected_ids.len() == 1
+                                && self.selected.is_some_and(|id| {
+                                    self.editor.document.model().openings.contains_key(&id)
+                                }),
+                            egui::Button::new("Array along wall"),
+                        )
+                        .clicked()
+                    {
+                        self.begin_opening_array();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.selected.is_some_and(|id| {
+                                self.editor.document.model().openings.contains_key(&id)
+                            }),
+                            egui::Button::new("Opening Tag"),
+                        )
+                        .clicked()
+                    {
+                        self.begin_opening_tag();
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.menu_button("Exact new…", |ui| {
@@ -2254,18 +2311,6 @@ impl DesktopApp {
                     }
                     if ui.button("Edit opening").clicked() {
                         self.begin_opening(None);
-                    }
-                    if ui
-                        .add_enabled(
-                            self.selected_ids.len() == 1
-                                && self.selected.is_some_and(|id| {
-                                    self.editor.document.model().openings.contains_key(&id)
-                                }),
-                            egui::Button::new("Array along wall"),
-                        )
-                        .clicked()
-                    {
-                        self.begin_opening_array();
                     }
                     if ui
                         .add_enabled(
@@ -2603,6 +2648,22 @@ mod tests {
             .unwrap();
         let wall = before.resolve_wall(host).unwrap().parameters;
         let context = e.native_plan_context(view).unwrap();
+        let mut overhead_context = context;
+        overhead_context.range.bottom = -0.4;
+        overhead_context.range.cut = -0.2;
+        let lite = p.family.bays(p.width).unwrap().unwrap().lite;
+        let lite_points = [lite.0, lite.1].map(|station| {
+            overhead_context
+                .basis
+                .world_to_plane(world(&wall, p.offset + station, pane_offset(&p, &wall)))
+                .unwrap()
+        });
+        let overhead_lines = plan_symbol(id, &p, &wall, 0., overhead_context).unwrap();
+        assert!(overhead_lines.iter().any(|line| {
+            line.role == os_geometry::plan::PlanRole::Overhead
+                && line.start.distance(lite_points[0]) < 1e-9
+                && line.end.distance(lite_points[1]) < 1e-9
+        }));
         let mesh = os_geometry::openings::component_mesh(&p, &wall, 0.).unwrap();
         for leaf in os_geometry::openings::door_pair(&p).unwrap().unwrap() {
             let ends = [0., 1.].map(|u| {

@@ -66,7 +66,7 @@ fn joined(model: &Model, id: Id, grip: Grip) -> Result<Option<(Id, WallJoinParam
             WallJoinParams::Tee { host, .. } if host == id && join.id() == join_id),
         })
         .ok_or_else(|| Error::Unsupported(UNAVAILABLE.into()))?;
-    let (members, _) = component(model, id);
+    let (members, _) = component(model, [id]);
     validate_component_size(members.len())?;
     os_core::ensure(
         members.iter().all(|id| {
@@ -80,16 +80,19 @@ fn joined(model: &Model, id: Id, grip: Grip) -> Result<Option<(Id, WallJoinParam
     Ok(Some((join.id(), join.parameters.clone())))
 }
 
-fn component(model: &Model, seed: Id) -> (BTreeSet<Id>, BTreeSet<Id>) {
+pub(super) fn component(
+    model: &Model,
+    seeds: impl IntoIterator<Item = Id>,
+) -> (BTreeSet<Id>, BTreeSet<Id>) {
     let mut adjacency: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
     for (id, join) in &model.wall_joins {
         for member in join.parameters.members() {
             adjacency.entry(member).or_default().push(*id);
         }
     }
-    let mut walls = BTreeSet::from([seed]);
+    let mut walls: BTreeSet<_> = seeds.into_iter().collect();
     let mut joins = BTreeSet::new();
-    let mut pending = vec![seed];
+    let mut pending: Vec<_> = walls.iter().copied().collect();
     while let Some(wall) = pending.pop() {
         for id in adjacency.get(&wall).into_iter().flatten() {
             if joins.insert(*id) {
@@ -263,7 +266,7 @@ impl JunctionDrag {
             point_in_plan_crop(context, context.basis.world_to_plane(node)?),
             "Junction is outside the plan crop",
         )?;
-        let (members, joins) = component(model, selected);
+        let (members, joins) = component(model, [selected]);
         Ok(Self {
             context,
             selected,

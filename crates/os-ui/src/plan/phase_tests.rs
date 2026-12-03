@@ -530,15 +530,15 @@ fn phase_every_native_category_room_tags_and_stair_paper_strokes_follow_status()
             if matches!(index, 0 | 1 | 3) {
                 physical_boundary_ids.insert(ids[5]);
             }
-            let expected_room_segments = model
-                .room_boundary_segments_at_phase(level, phases[1])
+            let expected_room_paths = model
+                .room_boundary_paths_at_phase(level, phases[1])
                 .unwrap();
             assert_eq!(
-                s.room_segments, expected_room_segments,
+                s.room_paths, expected_room_paths,
                 "physical room topology is independent of {filter:?} graphics"
             );
             assert_eq!(
-                s.room_segments
+                s.room_paths
                     .iter()
                     .map(|segment| segment.0)
                     .collect::<std::collections::BTreeSet<_>>(),

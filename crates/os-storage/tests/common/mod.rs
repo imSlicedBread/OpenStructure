@@ -1,11 +1,23 @@
 use serde_json::Value;
 
-/// Advance only native document/entity headers and additive schema-80/81/82 maps.
-/// Never recurse into parameters, properties, or extension-owned payloads.
+/// Advance native headers, recent additive maps, and opening family v10.
+/// Leave opaque properties and extension payloads intact.
 #[allow(dead_code)]
 pub fn current_native_headers(value: &mut Value) {
+    value["opening_marks"] = serde_json::json!({});
     value["plan_graphics_rules"] = serde_json::json!({});
     value["schema_version"] = os_model::SCHEMA_VERSION.into();
+    if let Some(types) = value
+        .get_mut("opening_types")
+        .and_then(Value::as_object_mut)
+    {
+        for ty in types.values_mut() {
+            let family = &mut ty["parameters"]["family"];
+            if family["version"] == 10 {
+                family["version"] = 11.into();
+            }
+        }
+    }
     for (key, data) in value.as_object_mut().unwrap() {
         if key == "project" {
             data["header"]["schema_version"] = os_model::SCHEMA_VERSION.into();
@@ -47,7 +59,7 @@ pub fn apply_schema_77_defaults(value: &mut Value) {
         for ty in types.values_mut() {
             let family = &mut ty["parameters"]["family"];
             assert_eq!(family["version"], 9);
-            family["version"] = 10.into();
+            family["version"] = 11.into();
             for solid in family["extrusions"].as_array_mut().unwrap() {
                 assert!(solid.get("bindings").is_none());
                 solid["bindings"] = serde_json::json!({
@@ -69,6 +81,7 @@ pub fn apply_schema_77_defaults(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_curtains(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     for key in [
         "curtain_systems",
@@ -87,6 +100,7 @@ pub fn remove_curtains(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_railings(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     remove_extrusions(value);
     for key in ["group_definitions", "group_instances"] {
@@ -113,6 +127,7 @@ pub fn remove_railings(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_extrusions(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     if let Some(hidden) = value
         .as_object_mut()
@@ -134,7 +149,7 @@ pub fn remove_extrusions(value: &mut Value) {
             if let Some(extrusions) = family.as_object_mut().unwrap().remove("extrusions") {
                 assert_eq!(extrusions, serde_json::json!([]));
             }
-            if matches!(family["version"].as_u64(), Some(7..=10)) {
+            if matches!(family["version"].as_u64(), Some(7..=11)) {
                 family["version"] = 6.into();
             }
         }
@@ -143,6 +158,7 @@ pub fn remove_extrusions(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_casework(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     if let Some(patterns) = value.as_object_mut().unwrap().remove("material_patterns") {
         assert_eq!(patterns, serde_json::json!({}));
@@ -160,6 +176,7 @@ pub fn remove_casework(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_ramps(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     if let Some(removed) = value.as_object_mut().unwrap().remove("ramps") {
         assert_eq!(
@@ -172,6 +189,7 @@ pub fn remove_ramps(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_door_leaves(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     remove_railings(value);
     remove_curtains(value);
@@ -193,6 +211,7 @@ pub fn remove_door_leaves(value: &mut Value) {
 /// Assert Straight: a legacy fixture must never silently chord-convert an arc.
 #[allow(dead_code)]
 pub fn reverse_wall_paths(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     remove_railings(value);
     remove_door_leaves(value);
@@ -248,6 +267,7 @@ pub fn reverse_wall_paths(value: &mut Value) {
 }
 #[allow(dead_code)]
 pub fn apply_wall_paths(value: &mut Value) {
+    value["opening_marks"] = serde_json::json!({});
     value["plan_hidden_openings"] = serde_json::json!({});
     value["group_definitions"] = serde_json::json!({});
     value["group_instances"] = serde_json::json!({});
@@ -275,7 +295,7 @@ pub fn apply_wall_paths(value: &mut Value) {
         .and_then(Value::as_object_mut)
     {
         for ty in types.values_mut() {
-            ty["parameters"]["family"]["version"] = 10.into();
+            ty["parameters"]["family"]["version"] = 11.into();
             ty["parameters"]["family"]["extrusions"] = serde_json::json!([]);
             ty["parameters"]["family"]["door_leaves"] = "Single".into();
         }
@@ -307,6 +327,7 @@ pub fn apply_wall_paths(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_phase_fields(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     reverse_wall_paths(value);
     remove_grouping(value);
@@ -346,6 +367,7 @@ pub fn remove_phase_fields(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_window_operation(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     if let Some(types) = value
         .get_mut("opening_types")
@@ -423,6 +445,7 @@ pub fn apply_schema_38_defaults(model: &mut Value) {
 
 #[allow(dead_code)]
 pub fn reverse_schema_38_migration(model: &mut Value, original: &Value) {
+    remove_opening_marks(model);
     model.as_object_mut().unwrap().remove("plan_graphics_rules");
     if original.get("material_patterns").is_none() {
         model.as_object_mut().unwrap().remove("material_patterns");
@@ -534,6 +557,7 @@ pub fn reverse_schema_38_migration(model: &mut Value, original: &Value) {
 
 #[allow(dead_code)]
 pub fn remove_grouping(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     remove_schedule_phase(value);
     if let Some(schedules) = value.get_mut("schedules").and_then(Value::as_object_mut) {
@@ -548,6 +572,7 @@ pub fn remove_grouping(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_schedule_phase(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     remove_opening_visibility(value);
     if let Some(schedules) = value.get_mut("schedules").and_then(Value::as_object_mut) {
@@ -562,6 +587,7 @@ pub fn remove_schedule_phase(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_opening_visibility(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     remove_door_leaves(value);
     remove_window_operation(value);
@@ -610,7 +636,7 @@ pub fn apply_opening_visibility(value: &mut Value) {
         .and_then(Value::as_object_mut)
     {
         for ty in types.values_mut() {
-            ty["parameters"]["family"]["version"] = 10.into();
+            ty["parameters"]["family"]["version"] = 11.into();
             ty["parameters"]["family"]["extrusions"] = serde_json::json!([]);
             ty["parameters"]["family"]["door_leaves"] = "Single".into();
             ty["parameters"]["family"]["side_lite"] = Value::Null;
@@ -628,6 +654,7 @@ pub fn apply_opening_visibility(value: &mut Value) {
 
 #[allow(dead_code)]
 pub fn remove_lite_override(value: &mut Value) {
+    remove_opening_marks(value);
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
     if let Some(openings) = value.get_mut("openings").and_then(Value::as_object_mut) {
         for opening in openings.values_mut() {
@@ -645,5 +672,17 @@ pub fn apply_lite_override(value: &mut Value) {
         for opening in openings.values_mut() {
             opening["parameters"]["lite_side_override"] = Value::Null;
         }
+    }
+}
+
+/// Legacy wire fixtures cannot silently discard authored opening marks.
+#[allow(dead_code)]
+pub fn remove_opening_marks(value: &mut Value) {
+    if let Some(marks) = value.as_object_mut().unwrap().remove("opening_marks") {
+        assert_eq!(
+            marks,
+            serde_json::json!({}),
+            "legacy fixture cannot discard opening marks"
+        );
     }
 }

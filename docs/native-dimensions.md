@@ -125,9 +125,11 @@ updates the dimension. Reversing Start/End intentionally changes side/station
 meaning. Angular dimensions still accept only endpoint references.
 
 Placement and Properties reference replacement use the same 12 logical-pixel
-picker. Endpoint and opening-jamb candidates take priority. Face candidates must
-lie on a displayed clipped wall body, so hidden/cropped faces and opening voids
-cannot be acquired. Foreground objects block picking through their geometry.
+picker. Endpoint and opening-jamb candidates take priority. When the cut plane
+intersects a wall, the face picker uses its cut footprint. Headers and sills
+can still appear in the drawing while the opening stays clear for picking.
+Entirely projected walls remain eligible. Hidden and cropped faces, and faces
+blocked by foreground objects, are excluded.
 Distance, wall UUID and Left-before-Right break face ties deterministically.
 Preview leaves model, history and scene unchanged; creation or replacement is
 one transaction. Existing Escape and stale-context cancellation applies.

@@ -6,8 +6,9 @@ and the existing 1e-9 m geometry tolerance. Geometry that crosses the cut remain
 cut geometry; overhead applies to the above-cut portion. View range, crop,
 visibility, ownership, phase, and model revision checks remain in force.
 
-The current coverage includes straight and profiled walls, columns, casework,
-curtain components, railings, sloped roofs, stairs, ramps, and horizontal slabs.
+The current coverage includes straight and profiled walls, hosted doors and
+windows, columns, casework, curtain components, railings, sloped roofs, stairs,
+ramps, and horizontal slabs.
 Upper roof, stair, and ramp fragments carry the overhead role through the shared
 plan drawing. Overhead polygon and floor graphics have no fill. Their boundaries
 remain visible and selectable; screen hits and area selection use the clipped
@@ -19,16 +20,26 @@ Without a resolved category or element style, overhead uses a 0.18 mm gray dashe
 stroke with a 3 mm dash and 1.5 mm gap. Existing projected category/template
 styles provide color and weight when configured. Phase styles, graphics rules,
 and per-element overrides retain their established precedence; projected rules
-also style overhead, so an explicit solid override is honored. Canvas and sheet
-output use the same resolved appearance.
+also style overhead, so an explicit solid override is honored. Above-cut door
+and window symbols keep the default overhead dash under ordinary phase coloring.
+Canvas and sheet output use the same resolved appearance.
 
-This is projected overhead graphics, not full occlusion-based hidden-line
-removal. Reflected ceiling plans remain outside this work. Doors and windows
-above the cut plane are omitted because their current native symbols are cut
-specific; above-cut symbol generation remains future work. Independently
-editable overhead style libraries are also not included.
+Door and window symbols wholly above the cut and below or crossing the top
+clip use the overhead stroke. Authored aperture and component profiles project
+within the visible height band. Side lites and accessory extrusions also follow
+the range. Clipped symbol outlines remain selectable and do not create semantic
+snaps or jamb dimension targets. The host wall's cut and apertures continue to
+use its own range calculation.
 
-Focused evidence covers vertical range boundaries at nonzero levels, default and
-explicit overhead styles, outline-only wall/floor acquisition, and no floor fill
-in sheet output. Remaining validation should include rotated crops and mixed
-roof/stair/ramp transitions as those geometry families evolve.
+Occlusion-based hidden-line removal and independently editable overhead style
+libraries remain open.
+
+Focused evidence covers vertical range boundaries at nonzero levels, default
+and explicit overhead styles, and outline-only wall, floor, and ramp
+acquisition. For a door in a compound wall, the cut area excludes the
+aperture and the overhead lintel retains both material layers. The ramp
+desktop test checks area selection below the cut and outline selection above
+it at both display profiles. Opening tests cover dashed door and window strokes,
+outline picking, snap exclusion, the top clip, a paired-door side lite, clipped
+profile spans, and moving accessory surface identity. Mixed roof, stair, and
+ramp scenes still need combined validation with rotated crops.

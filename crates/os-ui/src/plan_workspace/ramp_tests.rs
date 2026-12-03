@@ -183,18 +183,47 @@ fn two_click_preview_commit_scene_plan_pick_and_history_at_both_profiles() {
         h.settle();
         let context = h.app.editor.native_plan_context(h.view).unwrap();
         let drawing = h.app.plans.drawing.as_ref().unwrap();
-        assert_eq!(drawing.ramps(context).unwrap().len(), 1);
+        let ramps = drawing.ramps(context).unwrap();
+        assert_eq!(ramps.len(), 1);
+        // The lower run is selectable by area. The upper run is shown as
+        // overhead geometry, so only its displayed outline is selectable.
+        let lower = context
+            .basis
+            .world_to_plane(Point2::new(-1.0, 0.25))
+            .unwrap();
+        assert_eq!(drawing.pick(context, lower).unwrap(), Some(ramp_id));
+        assert_eq!(drawing.pick_ramp(context, lower).unwrap(), Some(ramp_id));
+        let upper = context
+            .basis
+            .world_to_plane(Point2::new(1.0, 0.75))
+            .unwrap();
+        assert_eq!(drawing.pick(context, upper).unwrap(), None);
+        assert_eq!(drawing.pick_ramp(context, upper).unwrap(), None);
+        let edge = ramps[0]
+            .visible_boundary_lines
+            .iter()
+            .find(|line| {
+                line.role == os_geometry::plan::PlanRole::Overhead
+                    && line.start.distance(line.end) > 0.1
+            })
+            .unwrap();
+        let midpoint = Point2::new(
+            (edge.start.x + edge.end.x) * 0.5,
+            (edge.start.y + edge.end.y) * 0.5,
+        );
+        let canvas = h.app.plans.canvas_rect.unwrap();
+        let camera = h.app.plans.cameras[&h.view];
+        let size = [f64::from(canvas.width()), f64::from(canvas.height())];
         assert_eq!(
             drawing
-                .pick(
+                .pick_screen(
                     context,
-                    context.basis.world_to_plane(Point2::new(0.0, 0.5)).unwrap()
+                    camera,
+                    size,
+                    camera.project(midpoint, size).unwrap(),
+                    3.0
                 )
                 .unwrap(),
-            Some(ramp_id)
-        );
-        assert_eq!(
-            drawing.pick_ramp(context, Point2::new(0.0, 0.5)).unwrap(),
             Some(ramp_id)
         );
 
@@ -251,8 +280,8 @@ fn invalid_release_escape_stale_edit_and_ordinary_pan_do_not_leak_drafts() {
         h.frame(vec![]);
         assert!(h.app.plans.ramp_placement.is_none());
         assert!(h.app.editor.document.model().ramps.is_empty());
-        // The cancellation status can wrap and shift the canvas at high DPI.
-        h.frame(vec![]);
+        // Wait for the drawing of the new revision before sending canvas input.
+        h.settle();
 
         let point = h.point(Point2::new(-1.0, -1.0));
         let before_camera = h.app.plans.cameras[&h.view];

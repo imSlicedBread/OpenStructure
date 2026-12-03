@@ -22,7 +22,7 @@ fn schema_42_dimension_anchors_frozen_migration_and_roundtrip() {
         .values_mut()
     {
         ty["parameters"]["window_operation"] = json!("Fixed");
-        ty["parameters"]["family"]["version"] = 10.into();
+        ty["parameters"]["family"]["version"] = 11.into();
         ty["parameters"]["family"]["extrusions"] = json!([]);
         ty["parameters"]["family"]["side_lite"] = Value::Null;
     }

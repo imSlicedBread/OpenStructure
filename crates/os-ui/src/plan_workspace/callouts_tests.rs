@@ -58,6 +58,7 @@ impl Harness {
     }
 
     fn open_draw(&mut self, reference: Option<Id>) {
+        self.settle();
         self.click("Plan callouts");
         self.app.plans.callouts.reference = reference;
         self.click("Draw rectangular callout");
@@ -85,6 +86,7 @@ impl Harness {
         loop {
             self.frame(vec![]);
             if self.app.plans.ready() {
+                self.frame(vec![]);
                 return;
             }
             assert!(Instant::now() < deadline, "plan worker did not settle");
@@ -198,6 +200,10 @@ fn reference_only_callout_moves_and_navigates_without_owning_target() {
     h.app.focus_plan(Some(h.view));
     h.settle();
     let views_before = h.app.editor.document.model().views.clone();
+    let checked_drawing = h.app.plans.drawing.take();
+    h.app.begin_callout(None);
+    assert!(h.app.plans.callouts.draft.is_none());
+    h.app.plans.drawing = checked_drawing;
     h.open_draw(Some(target));
     let canvas = h.canvas_rect();
     let start = canvas.center() + egui::vec2(-48.0, 38.0);
@@ -223,9 +229,12 @@ fn reference_only_callout_moves_and_navigates_without_owning_target() {
     assert_eq!(h.app.plans.active, Some(target));
 
     h.app.focus_plan(Some(h.view));
+    h.settle();
     h.click("Plan callouts");
     h.click("Existing detail: Unplaced");
     h.click("Drag marker");
+    assert!(h.app.plans.callouts.draft.is_some());
+    h.settle();
     let canvas = h.canvas_rect();
     let camera = h.app.plans.cameras[&h.view];
     let center = Point2::new(
@@ -243,6 +252,7 @@ fn reference_only_callout_moves_and_navigates_without_owning_target() {
     let before_move = h.app.editor.document.model().clone();
     let history = h.app.editor.document.history_stats();
     h.frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+    assert!(h.app.plans.callouts.claimed);
     h.frame(vec![egui::Event::PointerMoved(end)]);
     assert_eq!(h.app.editor.document.model(), &before_move);
     h.frame(vec![button(end, false)]);
@@ -265,6 +275,12 @@ fn reference_only_callout_moves_and_navigates_without_owning_target() {
     h.click("Edit target crop");
     assert_eq!(h.app.plans.active, Some(target));
     assert_eq!(h.app.plans.crop.mode, Some(target));
+    assert!(!h.app.plans.crop.annotation);
+    h.settle();
+    let viewport = h.canvas_rect().shrink(20.0);
+    for point in [Point2::new(-5.0, -5.0), Point2::new(5.0, 5.0)] {
+        assert!(viewport.contains(h.app.plans.test_screen_point(target, point).unwrap()));
+    }
 }
 
 #[test]

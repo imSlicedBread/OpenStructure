@@ -79,6 +79,7 @@ impl Harness {
     }
 
     fn open_draw(&mut self, reference: Option<Id>) {
+        self.settle();
         self.click("Section callouts");
         self.app.plans.section_callouts.reference = reference;
         self.click("Draw rectangular callout");
@@ -106,6 +107,7 @@ impl Harness {
         loop {
             self.frame(vec![]);
             if self.app.plans.ready() {
+                self.frame(vec![]);
                 return;
             }
             assert!(Instant::now() < deadline, "plan worker did not settle");
@@ -211,6 +213,10 @@ fn reference_only_callout_moves_and_navigates_without_owning_target() {
     h.app.focus_plan(Some(h.view));
     h.settle();
     let views_before = h.app.editor.document.model().views.clone();
+    let checked_drawing = h.app.plans.drawing.take();
+    h.app.begin_section_callout(None);
+    assert!(h.app.plans.section_callouts.draft.is_none());
+    h.app.plans.drawing = checked_drawing;
     h.open_draw(Some(target));
     let canvas = h.canvas_rect();
     let start = canvas.center() + egui::vec2(-48.0, 38.0);
@@ -236,9 +242,12 @@ fn reference_only_callout_moves_and_navigates_without_owning_target() {
     assert_eq!(h.app.plans.active, Some(target));
 
     h.app.focus_plan(Some(h.view));
+    h.settle();
     h.click("Section callouts");
     h.click("Existing detail: Unplaced");
     h.click("Drag marker");
+    assert!(h.app.plans.section_callouts.draft.is_some());
+    h.settle();
     let canvas = h.canvas_rect();
     let camera = h.app.plans.cameras[&h.view];
     let center = Point2::new(

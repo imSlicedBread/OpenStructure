@@ -83,6 +83,74 @@ fn assert_atomic_rejection(doc: &mut Document, commands: Vec<Command>) {
 }
 
 #[test]
+fn opening_mark_is_independent_of_name_and_updates_live_tags() {
+    let (mut doc, mut tag) = setup();
+    let id = tag.parameters.opening;
+    tag.parameters.label_preset = OpeningTagLabelPreset::Mark;
+    assert_eq!(tag.parameters.label(doc.model()).0, "Unmarked");
+    assert_eq!(
+        doc.model().next_opening_mark(OpeningKind::Door).unwrap(),
+        "D-001"
+    );
+    assert_atomic_rejection(
+        &mut doc,
+        vec![
+            Command::AddOpeningTag(tag.clone()),
+            Command::SetOpeningMark {
+                id,
+                mark: Some(" D-027".into()),
+            },
+        ],
+    );
+    let before = doc.model().clone();
+    doc.execute(
+        "Mark and tag",
+        vec![
+            Command::SetOpeningMark {
+                id,
+                mark: Some("d-027".into()),
+            },
+            Command::AddOpeningTag(tag.clone()),
+        ],
+    )
+    .unwrap();
+    let marked = doc.model().clone();
+    assert_eq!(marked.openings, before.openings);
+    assert_eq!(marked.opening_mark(id), Some("d-027"));
+    assert_eq!(tag.parameters.label(&marked).0, "d-027");
+    assert_eq!(
+        marked.next_opening_mark(OpeningKind::Door).unwrap(),
+        "D-028"
+    );
+    assert_eq!(
+        marked.next_opening_mark(OpeningKind::Window).unwrap(),
+        "W-001"
+    );
+    let event = doc.drain_events().pop().unwrap();
+    assert!(event.invalidated.contains(&tag.id()));
+    assert!(event.invalidated.contains(&tag.parameters.view));
+    assert!(doc.undo());
+    assert_eq!(doc.model(), &before);
+    assert!(doc.redo());
+    assert_eq!(doc.model(), &marked);
+
+    doc.execute(
+        "Clear mark",
+        vec![Command::SetOpeningMark { id, mark: None }],
+    )
+    .unwrap();
+    assert_eq!(doc.model().opening_mark(id), None);
+    assert_eq!(tag.parameters.label(doc.model()).0, "Unmarked");
+    assert!(doc.undo());
+    doc.execute("Delete opening", vec![Command::RemoveOpening(id)])
+        .unwrap();
+    assert_eq!(doc.model().opening_mark(id), None);
+    assert!(doc.model().opening_tags.contains_key(&tag.id()));
+    assert!(doc.undo());
+    assert_eq!(doc.model(), &marked);
+}
+
+#[test]
 fn opening_tag_commands_are_atomic_invalidate_view_and_preserve_identity_in_history() {
     let (mut doc, tag) = setup();
     let mut invalid = tag.clone();

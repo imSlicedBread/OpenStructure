@@ -33,7 +33,7 @@ fn arc_length_schema_62_migration_only_advances_headers_and_preserves_opaque_dat
         .unwrap()
         .values_mut()
     {
-        ty["parameters"]["family"]["version"] = 10.into();
+        ty["parameters"]["family"]["version"] = 11.into();
         ty["parameters"]["family"]["extrusions"] = serde_json::json!([]);
     }
     migrate(&mut value, 62).unwrap();

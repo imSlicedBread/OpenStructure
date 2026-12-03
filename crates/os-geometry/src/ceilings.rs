@@ -60,15 +60,13 @@ impl CeilingResolver {
         let faces = match self.faces_by_level.entry((parameters.level, target)) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let segments = match target {
+                let paths = match target {
                     Some(target) => {
-                        Some(model.room_boundary_segments_at_phase(parameters.level, target)?)
+                        Some(model.room_boundary_paths_at_phase(parameters.level, target)?)
                     }
-                    None => model.room_boundary_segments(parameters.level).ok(),
+                    None => model.room_boundary_paths(parameters.level).ok(),
                 };
-                entry.insert(
-                    segments.and_then(|segments| crate::rooms::derive_faces(&segments).ok()),
-                )
+                entry.insert(paths.and_then(|paths| crate::rooms::derive_path_faces(&paths).ok()))
             }
         };
         let Some(faces) = faces else {

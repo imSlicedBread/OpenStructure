@@ -418,8 +418,8 @@ fn paired_and_moving_sash_accessory_hidden_invalid_instance_blocks_draft_and_typ
 }
 
 #[test]
-fn paired_and_moving_sash_accessory_owner_material_cross_view_native_package_roundtrip_and_ifc_rejection()
- {
+fn paired_and_moving_sash_accessory_owner_material_cross_view_package_and_ifc_roundtrip() {
+    use os_ifc::IfcAdapter;
     for (operation, selected_attachment) in [
         (WindowOperation::Fixed, OpeningAttachment::ActiveLeaf),
         (WindowOperation::Fixed, OpeningAttachment::InactiveLeaf),
@@ -565,14 +565,12 @@ fn paired_and_moving_sash_accessory_owner_material_cross_view_native_package_rou
             selected_attachment
         );
         assert_package_import(&e, ty, sid, mid);
-        assert!(
-            os_ifc::WallIfc
-                .export_report(e.document.model())
-                .unwrap_err()
-                .to_string()
-                .contains("authored opening extrusions")
-        );
         let original = e.document.model().clone();
+        let ifc = os_ifc::WallIfc.export_report(&original).unwrap();
+        let imported = os_ifc::WallIfc.import(&ifc.value).unwrap();
+        assert_eq!(imported.opening_types[&ty], original.opening_types[&ty]);
+        assert_eq!(imported.openings[&id], original.openings[&id]);
+        assert_eq!(imported.materials[&mid], original.materials[&mid]);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("moving-sash.osb");
         e.save(&path).unwrap();

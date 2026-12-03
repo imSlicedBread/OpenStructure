@@ -24,6 +24,9 @@ mod palettes;
 mod phase_tools;
 pub mod plan;
 pub mod plan_gesture;
+#[cfg(test)]
+#[path = "../../os-model/tests/support/plan_graphics_rules.rs"]
+mod plan_graphics_rules_test_support;
 #[cfg(feature = "external-plugins")]
 pub mod plan_providers;
 mod plan_settings;
@@ -520,6 +523,7 @@ pub struct DesktopApp {
     room_material_draft: [Option<Id>; 3],
     room_draft_context: Option<(Id, u64)>,
     room_tag_position: Point2,
+    opening_mark_draft: String,
     opening_tag_position: Point2,
     opening_tag_label_preset: os_model::OpeningTagLabelPreset,
     dimension_offset_draft: f64,
@@ -527,6 +531,7 @@ pub struct DesktopApp {
     wall_gesture: Option<plan_gesture::WallGesture>,
     selected: Option<Id>,
     selected_ids: std::collections::BTreeSet<Id>,
+    project_opening_selection: bool,
     active_level: Id,
     draft: WallParams,
     draft_length: f64,
@@ -588,6 +593,7 @@ impl DesktopApp {
             room_material_draft: [None; 3],
             room_draft_context: None,
             room_tag_position: Point2::new(0.0, 0.0),
+            opening_mark_draft: String::new(),
             opening_tag_position: Point2::new(0.0, 0.0),
             opening_tag_label_preset: Default::default(),
             dimension_offset_draft: 0.0,
@@ -595,6 +601,7 @@ impl DesktopApp {
             wall_gesture: None,
             selected: None,
             selected_ids: Default::default(),
+            project_opening_selection: false,
             active_level,
             draft_length: draft.length(),
             draft,
@@ -642,6 +649,7 @@ impl DesktopApp {
         };
     }
     fn select(&mut self, id: Option<Id>) {
+        self.project_opening_selection = false;
         let id = id.map(|id| {
             self.editor
                 .document
@@ -688,6 +696,10 @@ impl DesktopApp {
             self.editor.cancel_plugin_tool();
             self.plugin_form = plugin_forms::FormState::default();
         }
+        self.opening_mark_draft = selected
+            .and_then(|id| self.editor.document.model().opening_mark(id))
+            .unwrap_or_default()
+            .to_owned();
         self.selected = selected;
         self.selected_ids = selected.into_iter().collect();
         self.ribbon_tab = if self
@@ -771,6 +783,7 @@ impl DesktopApp {
         self.cancel_plan_wall();
         self.cancel_aligned_dimension();
         self.cancel_opening_placement();
+        self.plans.room_repair = None;
         self.plans.room_placement_active = true;
         self.report(
             Ok(()),
@@ -1054,13 +1067,19 @@ impl DesktopApp {
         }
     }
     fn history(&mut self, redo: bool) {
-        // Refreshing the single property target must not discard an opening batch.
-        let opening_selection = (self.selected_ids.len() > 1
+        let project_opening_selection = self.project_opening_selection;
+        let model = self.editor.document.model();
+        let opening_set = (self.selected_ids.len() > 1 || project_opening_selection)
             && self
                 .selected_ids
                 .iter()
-                .all(|id| self.editor.document.model().openings.contains_key(id)))
-        .then(|| self.selected_ids.clone());
+                .all(|id| model.openings.contains_key(id));
+        let wall_set = self.selected_ids.len() > 1
+            && self
+                .selected_ids
+                .iter()
+                .all(|id| model.walls.contains_key(id));
+        let selection = (opening_set || wall_set).then(|| self.selected_ids.clone());
         let result = if redo {
             self.editor.redo()
         } else {
@@ -1068,12 +1087,21 @@ impl DesktopApp {
         };
         self.report(result, if redo { "Edit redone." } else { "Edit undone." });
         self.refresh_document();
-        if let Some(ids) = opening_selection {
+        if let Some(ids) = selection {
             let ids: std::collections::BTreeSet<_> = ids
                 .into_iter()
-                .filter(|id| self.editor.document.model().openings.contains_key(id))
+                .filter(|id| {
+                    let model = self.editor.document.model();
+                    if wall_set {
+                        model.walls.contains_key(id)
+                            && model.group_instance_for_member(*id).is_none()
+                    } else {
+                        model.openings.contains_key(id)
+                    }
+                })
                 .collect();
             self.select((ids.len() == 1).then(|| *ids.first().unwrap()));
+            self.project_opening_selection = project_opening_selection && !ids.is_empty();
             self.selected_ids = ids;
         }
     }
@@ -1212,6 +1240,9 @@ impl DesktopApp {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        let initial_focus = ctx.memory(|m| m.focused());
+        self.plans.clipboard_canvas = None;
+        let curtain_modal = self.plans.curtain_properties.is_some();
         let duplicate_modal = self.plans.plan_duplicate.is_some();
         let hidden_openings_modal = self.plans.hidden_openings.is_some();
         let plan_modal = duplicate_modal || hidden_openings_modal;
@@ -1297,7 +1328,7 @@ impl DesktopApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Modal actions must not let global shortcuts modify the document underneath.
-        if self.pending.is_none()
+        let shortcuts_allowed = self.pending.is_none()
             && !plan_modal
             && !phase_modal
             && !floor_modal
@@ -1312,9 +1343,8 @@ impl DesktopApp {
             && self.opening_type_package_dialog.is_none()
             && self.opening_type_library_dialog.is_none()
             && self.wall_type_draft.is_none()
-            && self.save_destination.is_none()
-            && !ctx.wants_keyboard_input()
-        {
+            && self.save_destination.is_none();
+        if shortcuts_allowed && !ctx.wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
                 self.history(false);
             }
@@ -1347,6 +1377,11 @@ impl DesktopApp {
         self.exchange_confirmation(ctx);
         #[cfg(feature = "external-plugins")]
         self.desktop_open_dialog(ctx);
+        self.assembly_clipboard_keys(
+            ctx,
+            initial_focus,
+            shortcuts_allowed && !curtain_modal && self.material_graphics_draft.is_none(),
+        );
         // Commands in the ribbon/shortcuts run after the early worker poll. They
         // can queue geometry this frame even when that poll reported idle.
         #[cfg(feature = "external-plugins")]
@@ -2376,6 +2411,7 @@ mod desktop_tests {
         let label = h.text_rect("Offset (m)");
         h.click_at(egui::pos2(label.right() + 35.0, label.center().y));
         h.replace_focused("2");
+        assert_eq!(h.app.wall_gesture.as_ref().unwrap().length, "2");
         let center = h.app.plans.canvas_rect.unwrap().center();
         h.frame(vec![egui::Event::PointerMoved(center)]);
         h.text_rect("Offset +2.000 m");
@@ -2503,6 +2539,7 @@ mod desktop_tests {
             let label = h.text_rect("Offset (m)");
             h.click_at(egui::pos2(label.right() + 35.0, label.center().y));
             h.replace_focused("-2");
+            assert_eq!(h.app.wall_gesture.as_ref().unwrap().length, "-2");
             let center = h.app.plans.canvas_rect.unwrap().center();
             h.frame(vec![egui::Event::PointerMoved(
                 center - egui::vec2(0.0, 65.0),

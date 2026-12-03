@@ -42,6 +42,7 @@ pub struct IssueSheet {
     pub id: Id,
     pub number: String,
     pub name: String,
+    /// Source view IDs and revisions. Title-only and schedule-only sheets have none.
     pub views: Vec<(Id, u64)>,
 }
 
@@ -179,9 +180,7 @@ impl IssueManifest {
                 "invalid or duplicate issued sheet number",
             )?;
             ensure(
-                !s.views.is_empty()
-                    && s.views.len() <= 64
-                    && s.views.iter().all(|(id, _)| !id.0.is_nil()),
+                s.views.len() <= 64 && s.views.iter().all(|(id, _)| !id.0.is_nil()),
                 "invalid issued views",
             )?;
         }

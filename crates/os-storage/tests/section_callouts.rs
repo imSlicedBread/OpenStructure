@@ -66,6 +66,7 @@ fn section_callout_strict_schema74_migration_and_current_wire() {
     old.as_object_mut().unwrap().remove("plan_hidden_openings");
     old.as_object_mut().unwrap().remove("group_definitions");
     old.as_object_mut().unwrap().remove("group_instances");
+    common::remove_opening_marks(&mut old);
     old["schema_version"] = 74.into();
     for (key, map) in old.as_object_mut().unwrap() {
         if key == "project" {

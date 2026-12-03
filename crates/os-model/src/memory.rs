@@ -224,6 +224,7 @@ impl Model {
             casework_types,
             casework,
             openings,
+            opening_marks,
             opening_clearances,
             opening_types,
             length_parameters,
@@ -292,6 +293,10 @@ impl Model {
             estimate.header(&c.header);
         }
         estimate.tree::<Id, OpeningClearance>(opening_clearances.len());
+        estimate.tree::<Id, String>(opening_marks.len());
+        for mark in opening_marks.values() {
+            estimate.add(mark.capacity());
+        }
         estimate.tree::<Id, OpeningTypeLengthBindings>(opening_type_length_bindings.len());
         estimate.tree::<Id, LengthParameter>(length_parameters.len());
         for parameter in length_parameters.values() {

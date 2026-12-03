@@ -4,6 +4,7 @@ fn opening_tag_preset_name(preset: os_model::OpeningTagLabelPreset) -> &'static 
     use os_model::OpeningTagLabelPreset::*;
     match preset {
         Full => "Full",
+        Mark => "Mark",
         InstanceName => "Instance name",
         TypeAndDimensions => "Type and dimensions",
         DimensionsOnly => "Dimensions only",
@@ -128,6 +129,26 @@ impl DesktopApp {
             ));
             return;
         }
+        if self.project_opening_selection
+            && !self.selected_ids.is_empty()
+            && ui.button("Renumber marks across project…").clicked()
+        {
+            self.begin_renumber_openings();
+        }
+        self.joined_wall_selection_control(ui);
+        if self.wall_batch_properties(ui) {
+            return;
+        }
+        if let Some(type_id) = self.selected.and_then(|id| {
+            let model = self.editor.document.model();
+            model
+                .walls
+                .get(&id)
+                .filter(|w| w.header.type_id == os_walls::WALL_TYPE)?;
+            model.wall_type_assignments.get(&id).map(|a| a.type_id)
+        }) {
+            self.wall_instance_selection_menu(ui, type_id);
+        }
         if self.opening_batch_properties(ui) {
             return;
         }
@@ -174,6 +195,7 @@ impl DesktopApp {
                 .filter(|opening| opening.parameters.type_id() == Some(id))
                 .count();
             ui.label(format!("{:?} type: {}", p.kind, p.name));
+            self.opening_instance_selection_menu(ui, id);
             ui.label(format!(
                 "Width: {:.3} m · Height: {:.3} m · Sill: {:.3} m",
                 p.width, p.height, p.sill
@@ -251,6 +273,46 @@ impl DesktopApp {
                 }
             };
             ui.label(format!("{:?}: {}", resolved.kind, p.name));
+            if self.project_opening_selection
+                && ui.button("Edit instances across project…").clicked()
+            {
+                self.begin_opening_batch_edit();
+            }
+            if let Some(type_id) = resolved.type_id {
+                self.opening_instance_selection_menu(ui, type_id);
+            }
+            if self.project_opening_selection && ui.button("Change type across project…").clicked()
+            {
+                self.begin_opening_type_assignment();
+            }
+            ui.horizontal(|ui| {
+                let label = ui.label("Mark");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.opening_mark_draft)
+                        .id_salt(("opening_mark", opening.id()))
+                        .desired_width(90.0)
+                        .char_limit(64),
+                )
+                .labelled_by(label.id);
+                let mark = (!self.opening_mark_draft.is_empty())
+                    .then_some(self.opening_mark_draft.as_str());
+                if ui
+                    .add_enabled(
+                        mark != self.editor.document.model().opening_mark(opening.id()),
+                        egui::Button::new("Apply mark"),
+                    )
+                    .clicked()
+                {
+                    let result = self.editor.command(
+                        "Set opening mark",
+                        Command::SetOpeningMark {
+                            id: opening.id(),
+                            mark: mark.map(str::to_owned),
+                        },
+                    );
+                    self.report(result, "Opening mark updated.");
+                }
+            });
             ui.label(format!(
                 "Host: {}",
                 self.editor.document.model().walls[&p.host].parameters.name
@@ -281,11 +343,13 @@ impl DesktopApp {
                 resolved.height,
                 resolved.sill
             ));
-            if ui.button("Copy opening").clicked() {
-                self.begin_opening_copy(opening.id());
-            } else if ui.button("Edit opening properties").clicked() {
-                self.begin_opening(None);
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Copy opening").clicked() {
+                    self.begin_opening_copy(opening.id());
+                } else if ui.button("Edit opening properties").clicked() {
+                    self.begin_opening(None);
+                }
+            });
             if let Some(type_id) = resolved.type_id {
                 if ui.button("Edit assigned type").clicked() {
                     self.begin_edit_opening_type(type_id);
@@ -529,22 +593,29 @@ impl DesktopApp {
                     ui.label("Opening tag · live instance, type and dimensions");
                     ui.label(format!("Opening: {}", tag.parameters.opening));
                     use os_model::OpeningTagLabelPreset;
-                    egui::ComboBox::from_id_salt("opening_tag_label_preset")
-                        .selected_text(opening_tag_preset_name(self.opening_tag_label_preset))
-                        .show_ui(ui, |ui| {
-                            for preset in [
-                                OpeningTagLabelPreset::Full,
-                                OpeningTagLabelPreset::InstanceName,
-                                OpeningTagLabelPreset::TypeAndDimensions,
-                                OpeningTagLabelPreset::DimensionsOnly,
-                            ] {
-                                ui.selectable_value(
-                                    &mut self.opening_tag_label_preset,
-                                    preset,
-                                    opening_tag_preset_name(preset),
-                                );
-                            }
-                        });
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("opening_tag_label_preset")
+                            .selected_text(opening_tag_preset_name(self.opening_tag_label_preset))
+                            .show_ui(ui, |ui| {
+                                for preset in [
+                                    OpeningTagLabelPreset::Full,
+                                    OpeningTagLabelPreset::Mark,
+                                    OpeningTagLabelPreset::InstanceName,
+                                    OpeningTagLabelPreset::TypeAndDimensions,
+                                    OpeningTagLabelPreset::DimensionsOnly,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.opening_tag_label_preset,
+                                        preset,
+                                        opening_tag_preset_name(preset),
+                                    );
+                                }
+                            });
+                        if self.can_tag_by_example(&tag) && ui.button("Tag by Example…").clicked()
+                        {
+                            self.begin_tag_by_example(&tag);
+                        }
+                    });
                     let mut preview = tag.parameters.clone();
                     preview.label_preset = self.opening_tag_label_preset;
                     let (label, diagnostic) = preview.label(self.editor.document.model());
@@ -673,6 +744,11 @@ impl DesktopApp {
                                         .as_deref()
                                         .unwrap_or("Room boundary unavailable"),
                                 );
+                                if self.editor.document.model().is_native_floor_plan(view)
+                                    && ui.button("Repair room boundary").clicked()
+                                {
+                                    self.begin_room_repair();
+                                }
                             }
                             None => {
                                 ui.label("Room area is updating in the floor plan…");

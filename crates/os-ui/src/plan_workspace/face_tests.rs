@@ -215,10 +215,29 @@ fn wall_face_hits_obey_logical_radius_crop_visibility_voids_and_old_target_prior
             matches!(pick(&h, h.point(Point2::new(-0.7, 0.0))).unwrap().reference,
             DimensionReference::OpeningJamb { opening: actual, .. } if actual == opening)
         );
+        let in_aperture =
+            pick(&h, h.point(Point2::new(-0.4, 0.135))).map(|anchor| anchor.reference);
         assert!(
-            pick(&h, h.point(Point2::new(-0.4, 0.135))).is_err(),
-            "wall face is absent in aperture"
+            in_aperture.is_err(),
+            "wall face is absent in aperture: {in_aperture:?}"
         );
+        let mut projected = h.app.editor.document.model().clone();
+        let range = &mut projected
+            .views
+            .get_mut(&h.view)
+            .unwrap()
+            .parameters
+            .plan
+            .as_mut()
+            .unwrap()
+            .range;
+        range.top = 5.0;
+        range.cut = 4.0;
+        reload(&mut h, projected);
+        assert!(matches!(
+            pick(&h, h.point(Point2::new(-0.4, 0.135))).unwrap().reference,
+            DimensionReference::WallFace { wall, .. } if wall == h.wall
+        ));
     }
 }
 

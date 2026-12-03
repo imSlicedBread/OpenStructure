@@ -58,7 +58,7 @@ pub struct PreparedProviderPlan {
 }
 
 pub(crate) enum NativeViewSnapshot {
-    Drafting(drafting::Snapshot),
+    Drafting(Box<drafting::Snapshot>),
     Plan(Box<PlanSnapshot>),
     Section(Box<PreparedSectionSnapshot>),
     Elevation(Box<elevations::Snapshot>),
@@ -67,7 +67,7 @@ pub(crate) enum NativeViewSnapshot {
 impl NativeViewSnapshot {
     pub(crate) fn derive(self) -> Result<PlanDrawing> {
         match self {
-            Self::Drafting(snapshot) => snapshot.derive(),
+            Self::Drafting(snapshot) => (*snapshot).derive(),
             Self::Plan(snapshot) => (*snapshot).derive(),
             Self::Section(snapshot) => (*snapshot).derive(),
             Self::Elevation(snapshot) => (*snapshot).derive(),
@@ -322,7 +322,7 @@ impl Editor {
         match parameters.kind {
             ViewKind::Drafting => self
                 .drafting_snapshot(view)
-                .map(NativeViewSnapshot::Drafting),
+                .map(|snapshot| NativeViewSnapshot::Drafting(Box::new(snapshot))),
             ViewKind::Plan => self
                 .plan_snapshot(view)
                 .map(Box::new)
@@ -1077,7 +1077,7 @@ impl Editor {
             // Room enclosure is physical at the view's target phase. Keep it
             // independent of the graphic phase filter so hidden geometry does
             // not alter areas or room-bound ceilings.
-            room_segments: model.room_boundary_segments_at_phase(plan_level, target)?,
+            room_paths: model.room_boundary_paths_at_phase(plan_level, target)?,
             rooms: model
                 .rooms
                 .values()
@@ -1447,7 +1447,7 @@ pub(crate) struct PlanSnapshot {
     opening_tags: Vec<os_render::plan::PlanOpeningTag>,
     walls: Vec<os_geometry::walls::NativeWall>,
     openings: Vec<(Id, os_model::ResolvedOpening)>,
-    room_segments: Vec<os_geometry::rooms::BoundarySegment>,
+    room_paths: Vec<os_model::RoomBoundaryPath>,
     rooms: Vec<(Id, os_model::RoomParams)>,
     dimensions: Vec<(Id, DimensionParams)>,
     dimension_walls: Vec<(Id, Id, os_model::WallPath, f64)>,
@@ -1478,7 +1478,7 @@ impl PlanSnapshot {
     ) -> Result<PlanDrawing> {
         lines.retain(|id, _| !self.excluded.contains(id));
         let (room_faces, room_items, room_diagnostic) =
-            derive_room_graphics(self.context, &self.room_segments, &self.rooms)?;
+            derive_room_graphics(self.context, &self.room_paths, &self.rooms)?;
         let mut dimension_items = derive_dimension_graphics(
             self.context,
             self.plan_level,
@@ -1996,6 +1996,11 @@ impl PlanSnapshot {
                     &mut entry.projected
                 }
             };
+            // Hosted openings keep their overhead pattern under ordinary phase coloring.
+            let dashed = dashed
+                || (role == os_geometry::plan::PlanRole::Overhead
+                    && self.opening_kinds.contains_key(&id)
+                    && stroke.is_none_or(|value| value.dashed));
             *stroke = Some(os_render::plan::PlanStroke {
                 color,
                 dashed,
@@ -2099,20 +2104,14 @@ impl PlanSnapshot {
             let appearance = appearances
                 .entry(element)
                 .or_insert_with(os_render::plan::PlanElementAppearance::default);
-            if has_cut {
-                if let Some(style) = override_style.cut {
-                    appearance.cut = Some(convert_override(style));
-                }
+            if has_cut && let Some(style) = override_style.cut {
+                appearance.cut = Some(convert_override(style));
             }
-            if has_projected {
-                if let Some(style) = override_style.projected {
-                    appearance.projected = Some(convert_override(style));
-                }
+            if has_projected && let Some(style) = override_style.projected {
+                appearance.projected = Some(convert_override(style));
             }
-            if has_overhead {
-                if let Some(style) = override_style.projected {
-                    appearance.overhead = Some(convert_override(style));
-                }
+            if has_overhead && let Some(style) = override_style.projected {
+                appearance.overhead = Some(convert_override(style));
             }
         }
         drawing = drawing.with_appearances(appearances)?;
@@ -2316,7 +2315,7 @@ impl SectionSnapshot {
         let mut layer_lines: BTreeMap<Id, Vec<PlanLine>> = BTreeMap::new();
         let mut line_surfaces = BTreeMap::new();
         let mut raw_segment_count = 0usize;
-        let mut fills = SectionFills::new(projection);
+        let mut fills = SectionFills::new(projection).with_cut_crop(self.context.crop);
         for (entity, mesh) in additional {
             add_section_contours(
                 segments.entry(entity).or_default(),
@@ -3209,7 +3208,6 @@ fn derive_dimension_graphics(
         ) {
             continue;
         }
-        let orphan_hint = context.basis.world_to_plane(parameters.orphan_hint)?;
         let resolved = parameters.resolve_anchors_with(|reference| {
             reference.resolve_with(
                 plan_level,
@@ -3222,66 +3220,7 @@ fn derive_dimension_graphics(
                 },
             )
         });
-        let mut item = PlanDimensionItem {
-            spans: Vec::new(),
-            shared_start_witness: false,
-            entity: *entity,
-            witness_start: orphan_hint,
-            witness_end: orphan_hint,
-            line_start: orphan_hint,
-            line_end: orphan_hint,
-            value_m: None,
-            orphan_hint,
-            diagnostic: None,
-        };
-        match resolved {
-            Err(reason) => item.diagnostic = Some(format!("{reason:?}")),
-            Ok(points) => {
-                let length = points[0].distance(points[1]);
-                let normal = Point2::new(
-                    (points[0].y - points[1].y) / length,
-                    (points[1].x - points[0].x) / length,
-                );
-                let mut spans = Vec::new();
-                for i in 1..points.len() {
-                    let first = if parameters.layout == os_model::DimensionLayout::Chain {
-                        points[i - 1]
-                    } else {
-                        points[0]
-                    };
-                    let second = points[i];
-                    let offset = parameters.offset_m
-                        + if parameters.layout == os_model::DimensionLayout::Baseline {
-                            (if parameters.offset_m < 0.0 { -1.0 } else { 1.0 })
-                                * (i - 1) as f64
-                                * parameters.baseline_spacing_m
-                        } else {
-                            0.0
-                        };
-                    spans.push(PlanDimensionItem {
-                        spans: Vec::new(),
-                        shared_start_witness: parameters.layout == os_model::DimensionLayout::Chain
-                            && i > 1,
-                        entity: *entity,
-                        witness_start: context.basis.world_to_plane(first)?,
-                        witness_end: context.basis.world_to_plane(second)?,
-                        line_start: context.basis.world_to_plane(Point2::new(
-                            first.x + normal.x * offset,
-                            first.y + normal.y * offset,
-                        ))?,
-                        line_end: context.basis.world_to_plane(Point2::new(
-                            second.x + normal.x * offset,
-                            second.y + normal.y * offset,
-                        ))?,
-                        value_m: Some(first.distance(second)),
-                        orphan_hint,
-                        diagnostic: None,
-                    });
-                }
-                item = spans.remove(0);
-                item.spans = spans;
-            }
-        }
+        let item = linear_dimension_graphic(context, *entity, parameters, resolved)?;
         count = count.saturating_add(item.graphic_count());
         os_core::ensure(
             count <= MAX_PLAN_ELEMENTS,
@@ -3290,6 +3229,149 @@ fn derive_dimension_graphics(
         output.push(item);
     }
     Ok(output)
+}
+
+fn linear_dimension_graphic(
+    context: PlanContext,
+    entity: Id,
+    parameters: &DimensionParams,
+    resolved: std::result::Result<Vec<Point2>, os_model::DimensionDiagnostic>,
+) -> Result<PlanDimensionItem> {
+    let orphan_hint = context.basis.world_to_plane(parameters.orphan_hint)?;
+    let mut item = PlanDimensionItem {
+        spans: Vec::new(),
+        shared_start_witness: false,
+        entity,
+        witness_start: orphan_hint,
+        witness_end: orphan_hint,
+        line_start: orphan_hint,
+        line_end: orphan_hint,
+        value_m: None,
+        orphan_hint,
+        diagnostic: None,
+    };
+    match resolved {
+        Err(reason) => item.diagnostic = Some(format!("{reason:?}")),
+        Ok(points) => {
+            let length = points[0].distance(points[1]);
+            let normal = Point2::new(
+                (points[0].y - points[1].y) / length,
+                (points[1].x - points[0].x) / length,
+            );
+            let mut spans = Vec::new();
+            for i in 1..points.len() {
+                let first = if parameters.layout == os_model::DimensionLayout::Chain {
+                    points[i - 1]
+                } else {
+                    points[0]
+                };
+                let second = points[i];
+                let offset = parameters.offset_m
+                    + if parameters.layout == os_model::DimensionLayout::Baseline {
+                        (if parameters.offset_m < 0.0 { -1.0 } else { 1.0 })
+                            * (i - 1) as f64
+                            * parameters.baseline_spacing_m
+                    } else {
+                        0.0
+                    };
+                spans.push(PlanDimensionItem {
+                    spans: Vec::new(),
+                    shared_start_witness: parameters.layout == os_model::DimensionLayout::Chain
+                        && i > 1,
+                    entity,
+                    witness_start: context.basis.world_to_plane(first)?,
+                    witness_end: context.basis.world_to_plane(second)?,
+                    line_start: context.basis.world_to_plane(Point2::new(
+                        first.x + normal.x * offset,
+                        first.y + normal.y * offset,
+                    ))?,
+                    line_end: context.basis.world_to_plane(Point2::new(
+                        second.x + normal.x * offset,
+                        second.y + normal.y * offset,
+                    ))?,
+                    value_m: Some(first.distance(second)),
+                    orphan_hint,
+                    diagnostic: None,
+                });
+            }
+            item = spans.remove(0);
+            item.spans = spans;
+        }
+    }
+    Ok(item)
+}
+
+/// Project only the copied annotations and their witnesses for the pointer preview.
+pub(super) fn positioned_dimension_drawing(
+    model: &os_model::Model,
+    context: PlanContext,
+    ids: impl Iterator<Item = Id>,
+    drawn_sources: &std::collections::BTreeSet<Id>,
+) -> Result<PlanDrawing> {
+    let view = &model.views[&context.view_id].parameters;
+    let settings = view.plan.unwrap();
+    let level = view.level.unwrap();
+    let phase = settings
+        .target_phase
+        .or_else(|| model.latest_phase())
+        .ok_or_else(|| os_core::Error::Invalid("Plan phase missing".into()))?;
+    let visible = |id| -> Result<bool> {
+        Ok(settings
+            .phase_filter
+            .includes(model.phase_status(id, phase)?))
+    };
+    let mut linear = Vec::new();
+    let mut angular = Vec::new();
+    let mut arcs = Vec::new();
+    'dimensions: for id in ids {
+        let p = &model.dimensions[&id].parameters;
+        for reference in p.references() {
+            let entity = reference.entity();
+            if !visible(entity)? {
+                continue 'dimensions;
+            }
+            if context.annotation_crop.is_some() && !drawn_sources.contains(&entity) {
+                continue 'dimensions;
+            }
+            if let Some(opening) = model.openings.get(&entity)
+                && (!context.show_walls
+                    || !visible(opening.parameters.host)?
+                    || model
+                        .plan_hidden_openings
+                        .get(&context.view_id)
+                        .is_some_and(|hidden| hidden.contains(&entity))
+                    || !settings
+                        .visibility
+                        .shows_opening(model.resolve_opening(&opening.parameters)?.kind))
+            {
+                continue 'dimensions;
+            }
+        }
+        match p.layout {
+            os_model::DimensionLayout::Angular => angular.push(angular_graphic(
+                context,
+                id,
+                p.orphan_hint,
+                p.resolve_angular(model),
+            )?),
+            os_model::DimensionLayout::ArcLength => arcs.push(arc_length_graphic(
+                context,
+                id,
+                p.orphan_hint,
+                p.resolve_arc_length(model),
+            )?),
+            _ => linear.push(linear_dimension_graphic(
+                context,
+                id,
+                p,
+                p.resolve_anchors_with(|r| r.resolve(model, level)),
+            )?),
+        }
+    }
+    PlanDrawing::from_prisms(context, &BTreeMap::new(), Vec::new())?
+        .with_dimensions(linear)?
+        .with_angular_dimensions(angular)?
+        .with_arc_length_dimensions(arcs)
 }
 
 pub(super) fn arc_length_graphic(
@@ -3370,11 +3452,11 @@ pub(super) fn angular_graphic(
 
 fn derive_room_graphics(
     context: PlanContext,
-    segments: &[os_geometry::rooms::BoundarySegment],
+    paths: &[os_model::RoomBoundaryPath],
     rooms: &[(Id, os_model::RoomParams)],
 ) -> Result<(Vec<PlanRoomFace>, Vec<PlanRoomItem>, Option<String>)> {
     use os_geometry::rooms::{FaceKey, SeedDiagnostic};
-    let faces = match os_geometry::rooms::derive_faces(segments) {
+    let faces = match os_geometry::rooms::derive_path_faces(paths) {
         Ok(faces) => faces,
         Err(error) => {
             let message = format!(
@@ -3415,6 +3497,7 @@ fn derive_room_graphics(
                             seed: context.basis.world_to_plane(room.seed)?,
                             boundary: Vec::new(),
                             area_m2: 0.0,
+                            polygon_area_m2: None,
                             boundary_signature: room.boundary_signature.clone(),
                             diagnostic: Some(message.clone()),
                         })
@@ -3435,6 +3518,7 @@ fn derive_room_graphics(
                     .map(|point| context.basis.world_to_plane(*point))
                     .collect::<Result<Vec<_>>>()?,
                 area_m2: face.area_m2,
+                polygon_area_m2: face.polygon_area_m2,
                 boundary_signature: face.key.as_signature().to_vec(),
             })
         })
@@ -3464,6 +3548,7 @@ fn derive_room_graphics(
                         seed,
                         boundary,
                         area_m2: face.area_m2,
+                        polygon_area_m2: face.polygon_area_m2,
                         boundary_signature: room.boundary_signature.clone(),
                         diagnostic: None,
                     })
@@ -3475,6 +3560,7 @@ fn derive_room_graphics(
                     seed,
                     boundary: Vec::new(),
                     area_m2: 0.0,
+                    polygon_area_m2: None,
                     boundary_signature: room.boundary_signature.clone(),
                     diagnostic: Some(match diagnostic {
                         SeedDiagnostic::InvalidSeed => "Room seed is invalid".into(),

@@ -508,8 +508,12 @@ impl DesktopApp {
                                 }
                                 dialog.dirty = true;
                             }
-                            if dialog.update_selected && self.editor.document.model().openings.values().any(|o| o.parameters.type_id() == Some(target) && matches!(o.parameters.open_state, os_model::OpeningState::DoorPairAngles { .. })) {
-                                dialog.dirty |= ui.checkbox(&mut dialog.reset_paired_poses, "Reset paired poses to Default").changed();
+                            let incoming = &package.parameters;
+                            if dialog.update_selected && self.editor.document.model().openings.values().any(|o| {
+                                o.parameters.type_id() == Some(target)
+                                    && !o.parameters.open_state.matches_type(incoming.kind, incoming.family.door_leaves, incoming.window_operation)
+                            }) {
+                                dialog.dirty |= ui.checkbox(&mut dialog.reset_paired_poses, "Reset incompatible opening poses to Default").changed();
                             }
                             ui.small(format!(
                                 "Update target: {}",
@@ -805,9 +809,10 @@ fn build_import_plan(
                 .values()
                 .filter(|o| o.parameters.type_id() == Some(target_id))
             {
-                if matches!(
-                    opening.parameters.open_state,
-                    os_model::OpeningState::DoorPairAngles { .. }
+                if !opening.parameters.open_state.matches_type(
+                    parameters.kind,
+                    parameters.family.door_leaves,
+                    parameters.window_operation,
                 ) {
                     let mut parameters = opening.parameters.clone();
                     parameters.open_state = os_model::OpeningState::Default;

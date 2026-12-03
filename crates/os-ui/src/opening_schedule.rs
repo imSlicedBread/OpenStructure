@@ -5,6 +5,7 @@ use os_model::{Model, OpeningDefinition, OpeningKind, ViewKind};
 mod csv_export;
 mod definitions;
 mod grouping;
+mod mark_review;
 pub(crate) mod rooms;
 use definitions::DefinitionDraft;
 use os_model::{ScheduleCategory, ScheduleColumn, ScheduleParams, SchedulePhase, ScheduleSort};
@@ -14,18 +15,27 @@ use os_model::{ScheduleFilter, ScheduleNumericField, ScheduleTextField};
 pub(super) struct OpeningSchedule {
     pub open: bool,
     pub(super) draft: Option<NumericDraft>,
-    name_draft: Option<NameDraft>,
+    text_draft: Option<TextDraft>,
     pub(super) selected: Option<Id>,
     session: Option<Id>,
     definition_draft: Option<DefinitionDraft>,
     csv_export: Option<csv_export::ExportDraft>,
 }
 
-struct NameDraft {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextKind {
+    Name,
+    Mark,
+}
+
+struct TextDraft {
+    kind: TextKind,
+    schedule: Option<Id>,
+    focus: bool,
     id: Id,
     session: Id,
     revision: u64,
-    name: String,
+    value: String,
     error: Option<String>,
 }
 
@@ -44,10 +54,11 @@ pub(super) struct NumericDraft {
     error: Option<String>,
 }
 
-impl NameDraft {
+impl TextDraft {
     fn current(&self, app: &DesktopApp) -> bool {
         self.session == app.editor.document.session_id()
             && self.revision == app.editor.document.revision()
+            && app.opening_schedule.selected == self.schedule
             && app.editor.document.model().openings.contains_key(&self.id)
     }
 }
@@ -590,15 +601,15 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         click_text(&mut app, &ctx, "Edit name");
-        assert_eq!(app.opening_schedule.name_draft.as_ref().unwrap().id, door);
+        assert_eq!(app.opening_schedule.text_draft.as_ref().unwrap().id, door);
         click_text(&mut app, &ctx, "Schedule door");
         frame(&mut app, &ctx, vec![egui::Event::Text(" renamed".into())]);
         let name = app
             .opening_schedule
-            .name_draft
+            .text_draft
             .as_ref()
             .unwrap()
-            .name
+            .value
             .clone();
         assert_ne!(name, "Schedule door");
         assert_eq!(app.editor.document.model(), &before);
@@ -617,7 +628,7 @@ mod tests {
         );
 
         app.begin_schedule_name(door);
-        app.opening_schedule.name_draft.as_mut().unwrap().name = "Uncommitted".into();
+        app.opening_schedule.text_draft.as_mut().unwrap().value = "Uncommitted".into();
         app.editor
             .command(
                 "Concurrent rename",
@@ -627,7 +638,7 @@ mod tests {
         let after = app.editor.document.model().clone();
         let stats = app.editor.document.history_stats();
         frame(&mut app, &ctx, vec![]);
-        assert!(app.opening_schedule.name_draft.is_none());
+        assert!(app.opening_schedule.text_draft.is_none());
         assert_eq!(app.editor.document.model(), &after);
         assert_eq!(app.editor.document.history_stats(), stats);
     }
@@ -640,17 +651,17 @@ mod tests {
 
         for name in [" ".to_string(), "bad\nname".into(), "x".repeat(257)] {
             app.begin_schedule_name(door);
-            app.opening_schedule.name_draft.as_mut().unwrap().name = name.clone();
-            app.apply_schedule_name();
-            let draft = app.opening_schedule.name_draft.as_ref().unwrap();
-            assert_eq!(draft.name, name);
+            app.opening_schedule.text_draft.as_mut().unwrap().value = name.clone();
+            app.apply_schedule_text();
+            let draft = app.opening_schedule.text_draft.as_ref().unwrap();
+            assert_eq!(draft.value, name);
             assert!(draft.error.as_ref().unwrap().contains("name"));
             assert_eq!(app.editor.document.model(), &before);
             assert_eq!(app.editor.document.history_stats(), history);
         }
 
-        app.opening_schedule.name_draft.as_mut().unwrap().name = "Corrected".into();
-        app.apply_schedule_name();
+        app.opening_schedule.text_draft.as_mut().unwrap().value = "Corrected".into();
+        app.apply_schedule_text();
         assert_eq!(
             app.editor.document.model().openings[&door].parameters.name,
             "Corrected"
@@ -670,12 +681,12 @@ mod tests {
         crate::theme::apply(&ctx);
 
         app.begin_schedule_name(door);
-        app.opening_schedule.name_draft.as_mut().unwrap().name = "Uncommitted".into();
+        app.opening_schedule.text_draft.as_mut().unwrap().value = "Uncommitted".into();
         click_text(&mut app, &ctx, "Cancel name");
-        assert!(app.opening_schedule.name_draft.is_none());
+        assert!(app.opening_schedule.text_draft.is_none());
 
         app.begin_schedule_name(door);
-        app.opening_schedule.name_draft.as_mut().unwrap().name = "Uncommitted".into();
+        app.opening_schedule.text_draft.as_mut().unwrap().value = "Uncommitted".into();
         frame(
             &mut app,
             &ctx,
@@ -687,7 +698,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        assert!(app.opening_schedule.name_draft.is_none());
+        assert!(app.opening_schedule.text_draft.is_none());
         assert_eq!(app.editor.document.model(), &before);
         assert_eq!(app.editor.document.history_stats(), history);
     }
@@ -927,6 +938,7 @@ mod tests {
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     id: Id,
+    mark: String,
     name: String,
     kind: OpeningKind,
     type_name: String,
@@ -955,6 +967,10 @@ fn rows(model: &Model) -> Result<Vec<Row>> {
                 .ok_or_else(|| Error::Invalid("Schedule host level is missing".into()))?;
             Ok(Row {
                 id: opening.id(),
+                mark: model
+                    .opening_mark(opening.id())
+                    .unwrap_or_default()
+                    .to_owned(),
                 name: resolved.name,
                 kind: resolved.kind,
                 type_id: match opening.parameters.definition {
@@ -996,13 +1012,12 @@ const QUANTITY_COLUMNS: [&str; 7] = [
 
 #[derive(Debug, PartialEq)]
 struct QuantityRow<'a> {
-    opening: &'a Row,
-    count: usize,
+    members: Vec<&'a Row>,
 }
 
 impl QuantityRow<'_> {
     fn cells(&self) -> Vec<String> {
-        let row = self.opening;
+        let row = self.members[0];
         vec![
             format!("{:?}", row.kind),
             row.type_name.clone(),
@@ -1011,7 +1026,7 @@ impl QuantityRow<'_> {
             quantity_dimension(row.width),
             quantity_dimension(row.height),
             quantity_dimension(row.sill),
-            self.count.to_string(),
+            self.members.len().to_string(),
         ]
     }
 }
@@ -1028,35 +1043,40 @@ fn quantity_dimension(value: f64) -> String {
     }
 }
 
-// Group exact effective dimensions, never rounded display strings or type names.
-// Sorting references keeps the instance report's configured order untouched.
+fn compare_quantity(a: &Row, b: &Row) -> std::cmp::Ordering {
+    (a.kind == OpeningKind::Window, a.type_id)
+        .cmp(&(b.kind == OpeningKind::Window, b.type_id))
+        .then(a.width.total_cmp(&b.width))
+        .then(a.height.total_cmp(&b.height))
+        .then(a.sill.total_cmp(&b.sill))
+}
+
+// Group exact effective dimensions and type IDs. Sorting references leaves the
+// instance report in its configured order.
 fn quantities(rows: &[Row]) -> Vec<QuantityRow<'_>> {
     let mut sorted: Vec<_> = rows.iter().collect();
-    sorted.sort_by(|a, b| {
-        (a.kind == OpeningKind::Window, a.type_id)
-            .cmp(&(b.kind == OpeningKind::Window, b.type_id))
-            .then(a.width.total_cmp(&b.width))
-            .then(a.height.total_cmp(&b.height))
-            .then(a.sill.total_cmp(&b.sill))
-    });
+    sorted.sort_by(|a, b| compare_quantity(a, b));
     let mut groups: Vec<QuantityRow<'_>> = Vec::new();
     for row in sorted {
         if let Some(group) = groups.last_mut()
-            && group.opening.kind == row.kind
-            && group.opening.type_id == row.type_id
-            && group.opening.width.total_cmp(&row.width).is_eq()
-            && group.opening.height.total_cmp(&row.height).is_eq()
-            && group.opening.sill.total_cmp(&row.sill).is_eq()
+            && compare_quantity(group.members[0], row).is_eq()
         {
-            group.count += 1;
+            group.members.push(row);
         } else {
-            groups.push(QuantityRow {
-                opening: row,
-                count: 1,
-            });
+            groups.push(QuantityRow { members: vec![row] });
         }
     }
     groups
+}
+
+fn select_quantity_row(
+    ui: &mut egui::Ui,
+    members: &[&Row],
+) -> Option<std::collections::BTreeSet<Id>> {
+    ui.add_enabled(!members.is_empty(), egui::Button::new("Select instances"))
+        .on_hover_text("Select the independent openings counted by this row")
+        .clicked()
+        .then(|| members.iter().map(|row| row.id).collect())
 }
 
 fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Vec<Row>> {
@@ -1097,6 +1117,9 @@ fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Ve
                 )
                     .cmp(&(&b.level_name, b.kind == OpeningKind::Window, &b.name)),
                 ScheduleSort::Name => a.name.cmp(&b.name),
+                ScheduleSort::Mark => {
+                    (a.mark.is_empty(), &a.mark).cmp(&(b.mark.is_empty(), &b.mark))
+                }
                 ScheduleSort::Type => a.type_name.cmp(&b.type_name),
                 ScheduleSort::Width => a.width.total_cmp(&b.width),
                 ScheduleSort::Height => a.height.total_cmp(&b.height),
@@ -1119,6 +1142,7 @@ impl Row {
             } => operator.matches(
                 match field {
                     ScheduleTextField::Name => &self.name,
+                    ScheduleTextField::Mark => &self.mark,
                     ScheduleTextField::Type => &self.type_name,
                     ScheduleTextField::Level => &self.level_name,
                     ScheduleTextField::Host => &self.host_name,
@@ -1143,6 +1167,7 @@ impl Row {
     fn cell(&self, column: ScheduleColumn) -> String {
         match column {
             ScheduleColumn::Name => self.name.clone(),
+            ScheduleColumn::Mark => self.mark.clone(),
             ScheduleColumn::Type => self.type_name.clone(),
             ScheduleColumn::Level => self.level_name.clone(),
             ScheduleColumn::Host => self.host_name.clone(),
@@ -1210,6 +1235,21 @@ fn instance_table(model: &Model, id: Id) -> Result<os_render::sheet::PaperTable>
         .ok_or_else(|| Error::Invalid("Sheet schedule is missing".into()))?
         .parameters;
     definition.validate()?;
+    let (rows, footer) = if definition.category == ScheduleCategory::RoomFinish {
+        let rooms = rooms::rows(model, definition)?;
+        let footer = rooms::area_summary(&rooms, &definition.columns);
+        let rows = rooms
+            .iter()
+            .map(|row| definition.columns.iter().map(|c| row.cell(*c)).collect())
+            .collect();
+        (rows, footer)
+    } else {
+        let rows = defined_rows(model, Some(definition))?
+            .iter()
+            .map(|row| definition.columns.iter().map(|c| row.cell(*c)).collect())
+            .collect();
+        (rows, vec![])
+    };
     Ok(os_render::sheet::PaperTable {
         heading: schedule_heading(model, definition)?,
         columns: definition
@@ -1224,17 +1264,8 @@ fn instance_table(model: &Model, id: Id) -> Result<os_render::sheet::PaperTable>
                 }
             })
             .collect(),
-        rows: if definition.category == ScheduleCategory::RoomFinish {
-            rooms::rows(model, definition)?
-                .iter()
-                .map(|row| definition.columns.iter().map(|c| row.cell(*c)).collect())
-                .collect()
-        } else {
-            defined_rows(model, Some(definition))?
-                .iter()
-                .map(|row| definition.columns.iter().map(|c| row.cell(*c)).collect())
-                .collect()
-        },
+        rows,
+        footer,
     })
 }
 
@@ -1242,13 +1273,22 @@ fn floor_plan(model: &Model, level: Id) -> Option<Id> {
     model
         .views
         .values()
-        .filter(|view| {
+        .find(|view| {
             view.parameters.kind == ViewKind::Plan
                 && view.parameters.level == Some(level)
                 && view.parameters.plan.is_some()
         })
         .map(|view| view.id())
-        .min()
+}
+
+fn opening_floor_plans(model: &Model, level: Id) -> impl Iterator<Item = Id> + '_ {
+    model
+        .views
+        .values()
+        .filter(move |view| {
+            view.parameters.level == Some(level) && model.is_native_floor_plan(view.id())
+        })
+        .map(|view| view.id())
 }
 
 fn numeric_field(column: ScheduleColumn) -> Option<ScheduleNumericField> {
@@ -1279,49 +1319,79 @@ fn editable_cell(category: ScheduleCategory, kind: OpeningKind, column: Schedule
 
 impl DesktopApp {
     fn begin_schedule_name(&mut self, id: Id) {
-        self.opening_schedule.name_draft =
-            self.editor
-                .document
-                .model()
-                .openings
-                .get(&id)
-                .map(|o| NameDraft {
-                    id,
-                    session: self.editor.document.session_id(),
-                    revision: self.editor.document.revision(),
-                    name: o.parameters.name.clone(),
-                    error: None,
-                });
+        self.begin_schedule_text(id, TextKind::Name);
     }
 
-    fn apply_schedule_name(&mut self) {
-        let Some(mut draft) = self.opening_schedule.name_draft.take() else {
+    fn begin_schedule_text(&mut self, id: Id, kind: TextKind) {
+        let model = self.editor.document.model();
+        self.opening_schedule.text_draft = model.openings.get(&id).map(|opening| TextDraft {
+            id,
+            kind,
+            schedule: self.opening_schedule.selected,
+            focus: true,
+            session: self.editor.document.session_id(),
+            revision: self.editor.document.revision(),
+            value: match kind {
+                TextKind::Name => opening.parameters.name.clone(),
+                TextKind::Mark => model.opening_mark(id).unwrap_or_default().to_owned(),
+            },
+            error: None,
+        });
+    }
+
+    fn apply_schedule_text(&mut self) {
+        let Some(mut draft) = self.opening_schedule.text_draft.take() else {
             return;
         };
         if !draft.current(self) {
             self.report(
                 Err(Error::Invalid(
-                    "Schedule name edit cancelled: document changed.".into(),
+                    "Schedule text edit cancelled: document or schedule changed.".into(),
                 )),
                 "",
             );
             return;
         }
-        let mut parameters = self.editor.document.model().openings[&draft.id]
-            .parameters
-            .clone();
-        parameters.name = draft.name.clone();
-        match self.editor.command(
-            "Rename opening",
-            os_document::Command::UpdateOpening {
-                id: draft.id,
-                parameters,
+        let model = self.editor.document.model();
+        let (label, command) = match draft.kind {
+            TextKind::Name => {
+                let mut parameters = model.openings[&draft.id].parameters.clone();
+                parameters.name.clone_from(&draft.value);
+                (
+                    "Rename opening",
+                    os_document::Command::UpdateOpening {
+                        id: draft.id,
+                        parameters,
+                    },
+                )
+            }
+            TextKind::Mark => {
+                let mark = (!draft.value.is_empty()).then_some(draft.value.as_str());
+                if model.opening_mark(draft.id) == mark {
+                    return;
+                }
+                (
+                    "Set opening mark",
+                    os_document::Command::SetOpeningMark {
+                        id: draft.id,
+                        mark: mark.map(str::to_owned),
+                    },
+                )
+            }
+        };
+        match self.editor.command(label, command) {
+            Ok(()) => match draft.kind {
+                TextKind::Name => self.report(Ok(()), "Opening name updated."),
+                TextKind::Mark => {
+                    if self.selected == Some(draft.id) {
+                        self.opening_mark_draft = draft.value;
+                    }
+                    self.report(Ok(()), "Opening mark updated.");
+                }
             },
-        ) {
-            Ok(()) => self.report(Ok(()), "Opening name updated."),
             Err(error) => {
                 draft.error = Some(error.to_string());
-                self.opening_schedule.name_draft = Some(draft);
+                self.opening_schedule.text_draft = Some(draft);
             }
         }
     }
@@ -1418,7 +1488,7 @@ impl DesktopApp {
         }
     }
 
-    fn select_schedule_opening(&mut self, id: Id) {
+    pub(crate) fn select_schedule_opening(&mut self, id: Id) {
         let level = self
             .editor
             .document
@@ -1440,16 +1510,38 @@ impl DesktopApp {
             );
             return;
         };
-        let view = floor_plan(self.editor.document.model(), level);
-        if let Some(view) = view {
-            self.plans.active_sheet = None;
-            self.focus_plan(Some(view));
+        let active = self.plans.active;
+        let mut plans: Vec<_> = opening_floor_plans(self.editor.document.model(), level).collect();
+        plans.sort_by_key(|view| (Some(*view) != active, *view));
+        let has_plan = !plans.is_empty();
+        let mut drawing_error = None;
+        for view in plans {
+            match self.focus_visible_opening(view, id) {
+                Ok(true) => {
+                    self.select(Some(id));
+                    self.report(Ok(()), "Opening centered in its floor plan.");
+                    return;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    drawing_error.get_or_insert(error);
+                }
+            }
         }
         self.select(Some(id));
+        if let Some(error) = drawing_error {
+            self.report(
+                Err(Error::Invalid(format!(
+                    "Could not locate the opening: {error}"
+                ))),
+                "",
+            );
+            return;
+        }
         self.report(
             Ok(()),
-            if view.is_some() {
-                "Opening selected in its floor plan."
+            if has_plan {
+                "No floor plan on its level shows this opening."
             } else {
                 "Opening selected. Create a floor plan on its level to navigate to it."
             },
@@ -1460,14 +1552,14 @@ impl DesktopApp {
         self.refresh_schedule_definition(ctx);
         if self
             .opening_schedule
-            .name_draft
+            .text_draft
             .as_ref()
             .is_some_and(|draft| !draft.current(self))
         {
-            self.opening_schedule.name_draft = None;
+            self.opening_schedule.text_draft = None;
             self.report(
                 Err(Error::Invalid(
-                    "Schedule name edit cancelled: document changed.".into(),
+                    "Schedule text edit cancelled: document or schedule changed.".into(),
                 )),
                 "",
             );
@@ -1479,7 +1571,7 @@ impl DesktopApp {
             .is_some_and(|draft| !draft.current(self))
         {
             self.opening_schedule.draft = None;
-            self.opening_schedule.name_draft = None;
+            self.opening_schedule.text_draft = None;
             self.report(
                 Err(Error::Invalid(
                     "Schedule edit cancelled: document, opening or schedule changed.".into(),
@@ -1489,7 +1581,7 @@ impl DesktopApp {
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) || !self.opening_schedule.open {
             self.opening_schedule.draft = None;
-            self.opening_schedule.name_draft = None;
+            self.opening_schedule.text_draft = None;
         }
         if !self.opening_schedule.open {
             self.opening_schedule.csv_export = None;
@@ -1497,17 +1589,22 @@ impl DesktopApp {
         }
         let mut open = true;
         let mut clicked = None;
+        let mut selected_group = None;
         let mut edit_window = None;
-        let mut edit_name = None;
+        let mut edit_text = None;
         let mut edit_cell = None;
-        let mut apply_name = false;
+        let mut apply_text = false;
         let mut apply_cell = false;
         let mut cancel = false;
         egui::Window::new("Schedules")
             .open(&mut open)
             .default_size(egui::vec2(820.0, 360.0))
             .show(ctx, |ui| {
+                let selected_schedule = self.opening_schedule.selected;
                 self.schedule_definition_controls(ui);
+                if self.opening_schedule.selected != selected_schedule {
+                    self.opening_schedule.text_draft = None;
+                }
                 self.schedule_csv_action(ui);
                 let definition = self.opening_schedule.selected.and_then(|id| self.editor.document.model().schedules.get(&id)).map(|s| s.parameters.clone());
                 if let Some(definition) = definition.as_ref().filter(|definition| {
@@ -1523,7 +1620,10 @@ impl DesktopApp {
                     self.room_schedule_rows(ui, definition);
                     return;
                 }
-                ui.label("Dimensions in metres • Click a row to select • Edit name or click an eligible dimension");
+                ui.label("Dimensions in metres • Click a row to select • Click a mark or editable dimension to edit");
+                if let Some(ids) = mark_review::show(ui, self.editor.document.model()) {
+                    selected_group = Some(ids);
+                }
                 if let Some(id) = self.selected.filter(|id| self.editor.document.model().openings.get(id)
                     .and_then(|o| self.editor.document.model().resolve_opening(&o.parameters).ok())
                     .is_some_and(|o| o.kind == OpeningKind::Window))
@@ -1542,13 +1642,21 @@ impl DesktopApp {
                     });
                     ui.separator();
                 }
-                if let Some(draft) = &mut self.opening_schedule.name_draft {
-                    ui.label(format!("Edit instance name · {}", draft.id));
-                    ui.text_edit_singleline(&mut draft.name);
+                if let Some(draft) = &mut self.opening_schedule.text_draft {
+                    let (title, apply_label, cancel_label) = match draft.kind {
+                        TextKind::Name => ("Edit instance name", "Apply name", "Cancel name"),
+                        TextKind::Mark => ("Edit instance mark", "Apply mark", "Cancel mark"),
+                    };
+                    ui.label(format!("{title} · {}", draft.id));
+                    let field = ui.add(egui::TextEdit::singleline(&mut draft.value)
+                        .id(egui::Id::new("opening_schedule_text_value")));
+                    if std::mem::take(&mut draft.focus) {
+                        field.request_focus();
+                    }
                     if let Some(error) = &draft.error { ui.colored_label(crate::theme::ERROR, error); }
                     ui.horizontal(|ui| {
-                        apply_name = ui.button("Apply name").clicked();
-                        cancel |= ui.button("Cancel name").clicked();
+                        apply_text = ui.button(apply_label).clicked();
+                        cancel |= ui.button(cancel_label).clicked();
                     });
                     ui.separator();
                 }
@@ -1556,7 +1664,7 @@ impl DesktopApp {
                     Err(error) => { ui.colored_label(crate::theme::ERROR, error.to_string()); }
                     Ok(rows) => {
                         if let Some(row) = rows.iter().find(|row| Some(row.id) == self.selected)
-                            && floor_plan(self.editor.document.model(), row.level).is_none()
+                            && opening_floor_plans(self.editor.document.model(), row.level).next().is_none()
                         {
                             ui.label("Opening selected. Create a floor plan on its level to navigate to it.");
                         }
@@ -1573,15 +1681,28 @@ impl DesktopApp {
                                     ui.end_row();
                                     for row in grouping::ordered(&rows, definition.as_ref().map_or(&[], |d| d.group_by.as_slice())).into_iter().filter(|row| kind.is_none_or(|kind| row.kind == kind)) {
                                         ui.push_id(row.id, |ui| {
-                                            if ui.add_enabled(self.opening_schedule.name_draft.is_none() && self.opening_schedule.draft.is_none(),
-                                                egui::Button::new("Edit name")).clicked() {
-                                                edit_name = Some(row.id);
-                                            }
+                                            let can_edit = self.opening_schedule.text_draft.is_none() && self.opening_schedule.draft.is_none();
+                                            ui.horizontal(|ui| {
+                                                if ui.add_enabled(can_edit, egui::Button::new("Edit name")).clicked() {
+                                                    edit_text = Some((row.id, TextKind::Name));
+                                                }
+                                                if !columns.contains(&ScheduleColumn::Mark)
+                                                    && ui.add_enabled(can_edit, egui::Button::new("Edit mark")).clicked() {
+                                                    edit_text = Some((row.id, TextKind::Mark));
+                                                }
+                                            });
                                             for column in &columns {
+                                                if *column == ScheduleColumn::Mark {
+                                                    let label = if row.mark.is_empty() { "Set mark…" } else { row.mark.as_str() };
+                                                    if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
+                                                        edit_text = Some((row.id, TextKind::Mark));
+                                                    }
+                                                    continue;
+                                                }
                                                 let field = numeric_field(*column);
                                                 let editable = definition.as_ref().is_some_and(|d| field.is_some_and(|_| editable_cell(d.category, row.kind, *column)));
                                                 if editable && self.opening_schedule.draft.is_none() {
-                                                    if ui.button(row.cell(*column)).clicked() {
+                                                    if ui.add_enabled(can_edit, egui::Button::new(row.cell(*column))).clicked() {
                                                         edit_cell = Some((self.opening_schedule.selected.unwrap(), row.id, field.unwrap()));
                                                     }
                                                 } else if self.opening_schedule.draft.as_ref().is_some_and(|d| d.id == row.id && Some(d.field) == field) {
@@ -1600,12 +1721,17 @@ impl DesktopApp {
                             }
                             if let Some(definition) = definition.as_ref().filter(|d| !d.group_by.is_empty()) {
                                 ui.heading("Grouped quantity summary");
-                                let table = grouping::table(&rows, definition);
+                                let keys = &definition.group_by;
+                                let sorted = grouping::ordered(&rows, keys);
                                 egui::Grid::new("opening_group_summary").striped(true).show(ui, |ui| {
-                                    for column in table.columns { ui.strong(column); }
+                                    ui.strong("Action");
+                                    for column in grouping::summary_columns(keys) { ui.strong(column); }
                                     ui.end_row();
-                                    for row in table.rows {
-                                        for cell in row { ui.label(cell); }
+                                    for row in grouping::summary_rows(&sorted, keys) {
+                                        if let Some(ids) = select_quantity_row(ui, row.members) {
+                                            selected_group = Some(ids);
+                                        }
+                                        for cell in row.cells { ui.label(cell); }
                                         ui.end_row();
                                     }
                                 });
@@ -1613,9 +1739,13 @@ impl DesktopApp {
                                 ui.heading("Quantity summary");
                                 ui.label("Filtered counts by kind, type ID and exact effective dimensions (m)");
                                 egui::Grid::new("opening_quantity_summary").striped(true).show(ui, |ui| {
+                                    ui.strong("Action");
                                     for column in QUANTITY_COLUMNS { ui.strong(column); }
                                     ui.end_row();
                                     for group in quantities(&rows) {
+                                        if let Some(ids) = select_quantity_row(ui, &group.members) {
+                                            selected_group = Some(ids);
+                                        }
                                         for cell in group.cells() { ui.label(cell); }
                                         ui.end_row();
                                     }
@@ -1628,24 +1758,30 @@ impl DesktopApp {
         self.opening_schedule.open = open;
         if cancel || !open {
             self.opening_schedule.draft = None;
-            self.opening_schedule.name_draft = None;
+            self.opening_schedule.text_draft = None;
             if !open {
                 self.opening_schedule.definition_draft = None;
             }
         } else if apply_cell {
             self.apply_schedule_cell();
         }
-        if apply_name {
-            self.apply_schedule_name();
+        if apply_text {
+            self.apply_schedule_text();
         }
-        if let Some(id) = edit_name {
-            self.begin_schedule_name(id);
+        if let Some((id, kind)) = edit_text {
+            match kind {
+                TextKind::Name => self.begin_schedule_name(id),
+                TextKind::Mark => self.begin_schedule_text(id, kind),
+            }
         }
         if let Some((schedule, id, field)) = edit_cell {
             self.begin_schedule_cell(schedule, id, field);
         }
         if let Some(id) = clicked {
             self.select_schedule_opening(id);
+        }
+        if let Some(ids) = selected_group {
+            self.select_schedule_instances(ids);
         }
         if let Some(id) = edit_window {
             self.select_schedule_opening(id);

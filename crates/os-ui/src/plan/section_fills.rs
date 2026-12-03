@@ -1,25 +1,36 @@
 //! Independently tessellated solids in deterministic section compositing order.
 use super::*;
-use os_geometry::{Mesh, SurfaceIdentity, section::CutContour};
+use os_geometry::{
+    Mesh, SurfaceIdentity,
+    elevation::{ELEVATION_TOLERANCE, ElevationSegment, FacadeVolume, project_section},
+    section::{CutContour, MAX_SECTION_INPUT_TRIANGLES, MAX_SECTION_INPUT_VERTICES},
+};
 use os_render::plan::PlanSectionFill;
 
 #[derive(Default)]
 pub(super) struct SectionFills {
     groups: BTreeMap<(u8, Id), Vec<PlanSectionFill>>,
     triangle_count: usize,
-    pub(super) projection: Option<os_geometry::elevation::FacadeVolume>,
+    cut_crop: Option<PlanCrop>,
+    projection: Option<FacadeVolume>,
     meshes: Vec<(Id, Mesh)>,
     mesh_triangles: usize,
     mesh_vertices: usize,
 }
 
 impl SectionFills {
-    pub(super) fn new(projection: Option<os_geometry::elevation::FacadeVolume>) -> Self {
+    pub(super) fn new(projection: Option<FacadeVolume>) -> Self {
         Self {
             projection,
             ..Self::default()
         }
     }
+
+    pub(super) fn with_cut_crop(mut self, crop: Option<PlanCrop>) -> Self {
+        self.cut_crop = crop;
+        self
+    }
+
     /// Group order: structure, curtain components, opening fillings, railings.
     /// Ring parity is evaluated within this mesh only, before line seam removal.
     pub(super) fn capture(
@@ -31,7 +42,10 @@ impl SectionFills {
         plane: os_geometry::section::VerticalSectionPlane,
     ) -> Result<Vec<CutContour>> {
         self.record_projection(entity, surface, mesh)?;
-        let contours = os_geometry::section::vertical_section(mesh, plane)?;
+        let contours = match self.cut_crop {
+            Some(crop) => os_geometry::section::vertical_section_in_crop(mesh, plane, crop)?,
+            None => os_geometry::section::vertical_section(mesh, plane)?,
+        };
         if !contours.is_empty() && section_plane_crosses_component(mesh, plane)? {
             let remaining = os_geometry::section::MAX_SECTION_FILL_TRIANGLES
                 .checked_sub(self.triangle_count)
@@ -88,18 +102,21 @@ impl SectionFills {
             ]
             .into_iter()
             .enumerate()
-            .any(|(axis, (lo, hi))| max[axis] < lo - 1e-8 || min[axis] > hi + 1e-8)
-            {
+            .any(|(axis, (lo, hi))| {
+                max[axis] < lo - ELEVATION_TOLERANCE || min[axis] > hi + ELEVATION_TOLERANCE
+            }) {
                 return Ok(());
             }
+            // Bound the source retained for preparation. The visibility budget
+            // is charged only after conservative per-triangle rejection.
             self.mesh_triangles = self.mesh_triangles.saturating_add(mesh.triangles.len());
             self.mesh_vertices = self.mesh_vertices.saturating_add(mesh.vertices.len());
             ensure(
-                self.mesh_vertices <= 65_536,
+                self.mesh_vertices <= MAX_SECTION_INPUT_VERTICES,
                 "Section incomplete: projection vertex budget exceeded",
             )?;
             ensure(
-                self.mesh_triangles <= os_geometry::elevation::MAX_ELEVATION_TRIANGLES,
+                self.mesh_triangles <= MAX_SECTION_INPUT_TRIANGLES,
                 "Section incomplete: projection triangle budget exceeded",
             )?;
             let mut source = mesh.clone();
@@ -122,11 +139,11 @@ impl SectionFills {
             .map(|f| f.surface)
     }
 
-    pub(super) fn projected(&self) -> Result<Vec<os_geometry::elevation::ElevationSegment>> {
+    pub(super) fn projected(&self) -> Result<Vec<ElevationSegment>> {
         let Some(volume) = self.projection else {
             return Ok(Vec::new());
         };
-        let source = os_geometry::elevation::project_facade(&self.meshes, volume)?;
+        let source = project_section(&self.meshes, volume)?;
         let masks = self
             .groups
             .values()
@@ -144,3 +161,7 @@ pub(super) fn material_surface(material: Option<Id>) -> SurfaceIdentity {
         material,
     }
 }
+
+#[cfg(test)]
+#[path = "section_projection_tests.rs"]
+mod tests;

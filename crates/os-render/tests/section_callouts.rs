@@ -36,7 +36,7 @@ fn section_callout_station_bounds_and_live_label_match_sheet_vector_pdf() {
         .with_section_strokes()
         .with_callouts(vec![graphic.clone()])
         .unwrap();
-    assert_eq!(drawing.callouts(c).unwrap(), &[graphic.clone()]);
+    assert_eq!(drawing.callouts(c).unwrap(), std::slice::from_ref(&graphic));
     let viewport = PaperViewport {
         center_mm: Point2::new(210., 148.5),
         width_mm: 200.,

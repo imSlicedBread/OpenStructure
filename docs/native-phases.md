@@ -29,8 +29,11 @@ Focused evidence:
   preservation and atomic rejection of ambiguous phase fields. Its fixture is
   assembled from a current model and downgraded, rather than stored as a frozen
   historical JSON artifact.
-- IFC export reports custom phase/lifecycle loss and requires explicit
-  acknowledgement.
+- Bounded IFC4 preserves the ordered phase catalog and explicit lifecycles for
+  supported walls, slabs, columns, doors, windows, straight flights and stair
+  railings. Import restores phase IDs, names, creation and demolition references.
+  Saved phase views and filters stay in the native
+  project. See [IFC construction phases](ifc-roadmap.md#construction-phases).
 
 ## Desktop authoring
 

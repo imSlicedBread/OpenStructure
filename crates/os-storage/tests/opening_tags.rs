@@ -95,6 +95,42 @@ fn opening_tags_save_reopen_keeps_live_and_orphan_identity() {
 }
 
 #[test]
+fn opening_mark_and_optional_columns_survive_save_and_reopen() {
+    let (model, mut tag) = setup();
+    let opening = tag.parameters.opening;
+    tag.parameters.label_preset = OpeningTagLabelPreset::Mark;
+    let mut definition = ScheduleParams::new("Door marks", ScheduleCategory::Door);
+    definition.columns = vec![ScheduleColumn::Mark, ScheduleColumn::Name];
+    let schedule = Schedule::new("core.schedule", definition);
+    let mut doc = Document::from_model(model).unwrap();
+    doc.execute(
+        "Mark, tag and schedule",
+        vec![
+            Command::SetOpeningMark {
+                id: opening,
+                mark: Some("D-033".into()),
+            },
+            Command::AddOpeningTag(tag.clone()),
+            Command::AddSchedule(schedule),
+        ],
+    )
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("marked-openings.osb");
+    ZipJsonStorage.save(&doc, &path).unwrap();
+    let reopened = ZipJsonStorage.open(&path).unwrap();
+    assert_eq!(reopened.model(), doc.model());
+    assert_eq!(tag.parameters.label(reopened.model()).0, "D-033");
+    assert_eq!(
+        reopened
+            .model()
+            .next_opening_mark(OpeningKind::Door)
+            .unwrap(),
+        "D-034"
+    );
+}
+
+#[test]
 fn schema_40_opening_tag_presets_migrate_explicitly_and_atomically() {
     let mut legacy: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/schema-40-opening-tags.json")).unwrap();
@@ -150,6 +186,7 @@ fn opening_tags_schema_30_migration_is_explicit_atomic_and_preserves_prior_field
         family.remove("frame_material");
     }
     old.as_object_mut().unwrap().remove("opening_tags");
+    old.as_object_mut().unwrap().remove("opening_marks");
     old["schema_version"] = 30.into();
     for (key, value) in old.as_object_mut().unwrap() {
         if key == "project" {
@@ -176,6 +213,7 @@ fn opening_tags_schema_30_migration_is_explicit_atomic_and_preserves_prior_field
         family.remove("frame_material");
     }
     old.as_object_mut().unwrap().remove("opening_tags");
+    old.as_object_mut().unwrap().remove("opening_marks");
     old["schema_version"] = 30.into();
     for (key, value) in old.as_object_mut().unwrap() {
         if key == "project" {

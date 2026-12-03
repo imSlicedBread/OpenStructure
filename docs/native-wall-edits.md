@@ -74,6 +74,16 @@ the linked slice document. These are automated input/shape/model assertions,
 not native visual inspection. The earlier 2026-09-12 observations do not verify
 the new handles. Native manual endpoint-handle acceptance remains open.
 
+## Compact wall gesture controls
+
+The wall gesture controls wrap with the plan toolbar so starting a resize does
+not consume the drawing area on compact displays. The headless egui endpoint
+suite verifies preview, snapping, exact input, hosted door and window fit,
+cancel, history and ordinary panning at 1280×800 / 100% and 1000×650 / 150%.
+Nine endpoint tests passed with the bundled Wall provider. The ignored
+installed endpoint case also passed when run explicitly against a freshly
+built independent Wasm Wall guest. The host's 26 Wasm transport tests passed.
+
 ## Hosted opening endpoint preflight — 2026-10-06
 
 Direct start/end handle and toolbar resizes now preview hosted door/window plan
@@ -115,6 +125,98 @@ regeneration; the installed Wall guest exercises End through its bounded worker.
 Joined walls and installed Start edits with hosted openings are rejected. This
 is partial drafting coverage, not native visual acceptance or Revit parity.
 
+### Trim/Extend to Corner
+
+Open **Snaps → Wall transforms → Trim/Extend to Corner** in a floor plan.
+Click the portion of the first wall to keep, then point to the portion of the
+second wall to keep. Both walls preview at their centerline intersection.
+Click the second wall to apply both endpoint edits in one undo step, or press
+Escape to cancel.
+
+The tool accepts visible native straight walls on the same level. It can shorten
+either wall or extend it beyond its existing end. A right-angle corner with
+matching resolved wall heights and thicknesses also gets a native corner join
+in the same undo step. The first wall you pick owns the corner's material. At
+an oblique angle or with unequal profiles, the edits share a centerline endpoint.
+
+Existing joins can stay at a fixed endpoint, so you can draft successive
+corners. Unlocked doors and windows keep their world positions, and clearance
+locks follow their wall ends. If the resulting corner cuts into a hosted
+opening or conflicts with an existing join, the entire edit is rejected.
+
+### Edit selected wall heights
+
+Select multiple native walls and use **Set height**, **Adjust height**, or
+**Set top elevation** in Properties. Enter an exact value in metres, then
+click **Apply height**. An adjustment adds a signed distance to each wall's
+existing height. Top elevation is measured from project zero, so walls on
+different levels can meet the same elevation.
+
+The batch checks joined walls and hosted doors and windows before applying
+the edit in one undo step. Each wall keeps its path, type, and level. The tool
+requires the bundled Wall provider.
+
+### Trim/Extend Multiple
+
+Open **Snaps → Wall transforms → Trim/Extend Multiple** and pick a straight or
+curved boundary wall. Click the part of each source wall you want to keep.
+Straight and circular-arc sources can be used together. The plan previews each
+source at its intersection with the finite boundary. When there are two
+crossings, the tool uses the one nearest to the initial pick along the boundary.
+An equal-distance pick requires choosing the boundary again, closer to the
+intended crossing.
+
+Click a staged source again to remove it. The **Apply** button shows the number
+of staged walls and commits them together. Escape cancels the draft.
+
+The tool handles up to 64 native source walls on the boundary's level. It keeps
+the boundary and each source wall's fixed endpoint in place. A curved source
+keeps its center, radius, and direction. A crossing outside its current sweep
+extends the nearer end along the same circle. Hosted
+openings retain their identities and must fit, including openings hidden in
+the active view. A rejected source leaves the existing preview and model
+unchanged. The tool rejects grouped sources and occupied edited endpoints.
+
+A room-bound wall can be trimmed back to its boundary. The edit keeps the
+room's ID, seed, tags, and linked ceilings. Other unassigned enclosures on the
+same level can be created or reshaped in the same batch. The tool rejects a
+pick if it would open an authored room, change its boundary cycle in a relevant
+phase, or leave a linked ceiling opening outside the room.
+
+### Trim/Extend and Join
+
+Choose **Snaps → Wall transforms → Trim/Extend and Join** to create native
+T-junctions as part of a batch. Pick the straight wall that will stay continuous,
+then click the part of each branch wall you want to keep. **Apply** commits the
+endpoint edits and joins together in one undo step.
+
+Each branch must be straight and perpendicular to the host, meet its interior,
+and match its resolved height and thickness. The host retains its authored path.
+The preview uses the trimmed branch geometry and clean contact with the host.
+An occupied branch end, competing contact, or an opening that conflicts with a
+join rejects that pick and leaves the existing staged preview intact.
+
+### Fillet walls
+
+In a floor plan, open **Snaps → Wall transforms → Fillet**. Enter the
+centerline radius in metres, then click the part of each wall you want to keep.
+The radius starts at 0.5 m.
+The preview shows the two revised straight walls and the tangent arc. The
+second click applies all three changes in one undo step. Escape cancels.
+
+The two native straight walls need the same level, resolved height and
+thickness, and phase lifecycle. The curved wall takes the first wall's material
+or assigned type, with its layer orientation matched at the tangent. The
+existing walls keep their IDs and hosted openings. If a door or window would
+no longer fit, neither wall changes. The operation keeps valid joins at the
+fixed ends and uses tangent endpoint contact at the new arc.
+
+Fillet can round a boundary formed by the selected walls while keeping the
+room's identity, seed, tags, and linked ceilings. Its area updates to the rounded
+shape. The edit is rejected if it would cut off a room's seed, split or merge an
+enclosure, require different stored boundaries across phases, or invalidate a
+linked ceiling.
+
 ## Align — automated follow-up, 2026-09-27
 
 The [Align evidence](plan-wall-edit-gestures.md#native-wall-align--2026-09-27-automated-evidence)
@@ -130,21 +232,43 @@ constraint solver are not implemented; this does not establish Revit parity.
 ## Split — automated follow-up, 2026-09-27
 
 The [Split evidence](plan-wall-edit-gestures.md#native-wall-split--2026-09-27-automated-evidence)
-covers one picked interior station on a selected visible native straight wall.
+covers one interior station on a selected visible native straight or circular
+wall. Enter **Split station (m)** to specify the centerline distance from the
+stored wall start, then click the visible host to apply it. Leaving the field
+blank uses the pointer station. The cut must be within the plan crop.
 The original UUID remains on the start segment; one new wall receives the end
 segment and copied metadata/type assignment. Hosted openings, dimension anchors,
 and room signatures are preserved or remapped in one validated transaction.
-Invalid opening clearances or unresolved dimension/room dependencies reject the
-entire split. Tags keep their opening target and world position.
+Start and End clearance locks stay with the openings on the segments that
+contain those original endpoints. A split that separates an opening from its
+locked end or leaves dimension/room dependencies unresolved is rejected.
+Tags keep their opening target and world position.
 
-Six focused tests pass, including both desktop DPI profiles, preview isolation,
+Native circular walls can also split at an interior centerline station.
+Both resulting walls retain the original circle, direction, and layer types.
+An accepted room boundary can follow the fragments when the same seed still
+resolves to the same directed cycle and the derived boundary stays within the
+curve tessellation tolerance. The split is rejected if the room would require
+different replacement signatures across phases.
+Hosted openings keep their jamb positions and remain with the appropriate
+arc. Clearance locks follow their original endpoints. A dimension measuring
+the whole arc blocks subdivision until the dimension is removed.
+
+Joined straight walls retain existing Butt, Corner, and Tee junctions at their
+original positions. Their join IDs stay the same. Both fragments stay connected
+through a new Butt join at the cut. The full transaction is checked for opening
+fit, junction clearance, and competing wall contacts before it can apply.
+
+Automated checks cover both desktop DPI profiles, preview isolation,
 stale/cancel behavior, one-step undo/redo, save/reopen, and split 2D/3D updates.
-Joined walls and installed Wall providers are rejected. E01.19 remains partial:
+Typed stations are exercised on reversed straight and clockwise circular walls.
+Invalid text and cuts outside the crop preserve the model and history.
+Installed Wall providers are rejected. E01.19 remains partial:
 multi-wall/general entity splitting and native visual acceptance are open.
 
 ## Multi-wall translation — 2026-09-29 automated evidence
 
-Select 2–64 visible native straight walls on the active floor-plan level and
+Select 2–64 visible native straight or circular walls on the active floor-plan level and
 choose **Move walls**. A snapped or exact metric base-to-destination vector
 translates the selection in one validated transaction. Selected entities are
 excluded from snap candidates so the set cannot snap back to itself. Every wall
@@ -155,24 +279,33 @@ Room seeds and room tags translate only when every entity in the room boundary
 signature is selected; partial room boundaries reject rather than silently
 opening the room. Explicit joins likewise require every joined wall.
 
+For a single circular wall, choose **Move wall**. The same translation keeps
+the radius, start angle and signed sweep and moves the center. A hosted
+opening stays at its original station and retains its lock. Existing arc-length
+dimensions translate with the wall and keep their measurement.
+
 The isolated candidate validates the full document and meshes only the moved
 walls/openings plus affected room faces during pointer preview. Preview does
 not mutate the live document, 3D scene, history, or plan camera. Invalid
 release, Escape, pointer loss, stale document/view/drawing/selection/provider
-context, or pending plugin work cancels without model changes. Commit is one
-undo step and regenerates plan/3D. Headless egui tests at 1280×800/1.0 and
+context, or pending plugin work cancels without model changes. Apply validates
+regeneration and the drawing in an isolated editor before publishing one undo
+step. Headless egui tests at 1280×800/1.0 and
 1000×650/1.5 cover exact vectors, semantic snap/exclusion,
 tags/dimensions/rooms/joins, stale and invalid cancellation, split redraw,
 ordinary pan, and undo/redo.
+The curved cases test a mixed selection with hosted openings and a single
+clockwise arc with an associative arc-length dimension.
 
 Validation: `cargo test -p os-ui --all-features --locked --offline wall_set_move
---lib -- --test-threads=1` passes five tests. Native-window visual acceptance
+--lib -- --test-threads=1` passes six tests. The single curved move is exercised
+in `arc_dimension_tests.rs`. Native-window visual acceptance
 has not been performed. This bounded native translation does not provide
 general multi-entity transforms, attached constraint solving, or Revit parity.
 
 ## Copy wall assembly — 2026-10-02 automated evidence
 
-Select 1–64 visible native straight walls on one active floor-plan level and
+Select 1–64 visible native straight or circular walls on one active floor-plan level and
 choose **Copy walls**. The operation copies every hosted door/window (including
 hosted openings outside the current view), complete internal wall joins, and
 opening tags attached in the active plan. IDs and intra-assembly references are
@@ -198,14 +331,23 @@ These are automated assertions, not native-window visual qualification. See
 
 ## Wall assembly Rotate/Mirror — 2026-10-23 verified evidence
 
-The existing plan menu now has a native assembly path for 2–64 visible same-level
-straight walls: explicit-pivot Rotate and two-point-axis Mirror. Complete corner
+The plan menu has a native assembly path for 2–64 visible same-level straight
+or circular walls, and for a single circular wall. Choose an explicit pivot
+for Rotate or two points on the reflection axis for Mirror. Complete corner
 loops preserve wall/opening identities, types and instance data, transform tags
 across owning views and room seeds, and rederive accepted room signatures against
 the same boundary UUID set. Dimensions retain semantic references and must resolve
 in their owning Plan/Section/Elevation views. Candidate drawings are disposable;
 scene/drawing preflight precedes one document transaction. Installed assembly
 batches reject; compatible single-wall worker operations retain their path.
+
+Circular walls retain their radius and directed opening stations. Pointer
+rotation follows the primary arc's start tangent, and exact degrees override
+the pointer. Mirror reverses the sweep and flips physical wall layer sides,
+door swing and window pane side. Arc-length dimensions keep their radial
+offset and measured length. Tests at both desktop DPI settings cover a
+single arc and a mixed straight/arc selection with hosted openings, a tag
+and a clearance lock.
 
 The focused all-feature `wall_assembly_transform` run, including the installed E:
 Wall guest, reports **8 passed, 0 failed, 0 ignored**. A non-cardinal tee test

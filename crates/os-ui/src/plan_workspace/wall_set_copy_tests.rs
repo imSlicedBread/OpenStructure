@@ -802,3 +802,145 @@ fn copy_wall_assembly_snaps_and_rejects_partial_join_overlap_escape_and_stale_se
         history.undo_entries + 1
     );
 }
+
+#[test]
+fn copy_mixed_walls_translates_major_arc_window_and_plan_tag_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let (_, window, _) =
+            install_transform_openings(&mut h, WindowPanePosition::RightFace, false);
+        let mut before = h.app.editor.document.model().clone();
+        let center = Point2::new(4., 0.5);
+        let arc_path = |center| WallPath::CircularArc {
+            center,
+            radius: 1.75,
+            start_angle_rad: 0.42,
+            signed_sweep_rad: -1.5 * std::f64::consts::PI,
+        };
+        let mut params = before.walls[&h.wall].parameters.clone();
+        params.path = arc_path(center);
+        let arc = Wall::new(os_walls::WALL_TYPE, params);
+        let arc_id = arc.id();
+        before.walls.insert(arc_id, arc);
+        let lock = OpeningClearance {
+            end: os_model::ClearanceEnd::End,
+            distance: 0.625,
+        };
+        let window_params = &mut before.openings.get_mut(&window).unwrap().parameters;
+        window_params.host = arc_id;
+        window_params.width_override = Some(0.875);
+        window_params.offset = lock.offset(arc_path(center).length(), 0.875).unwrap();
+        before.opening_clearances.insert(window, lock);
+        let tag = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                view: h.view,
+                opening: window,
+                position: Point2::new(3.75, 2.125),
+                label_preset: OpeningTagLabelPreset::TypeAndDimensions,
+            },
+        );
+        let tag_id = tag.id();
+        before.opening_tags.insert(tag_id, tag);
+        let selected = BTreeSet::from([h.wall, arc_id]);
+        load(&mut h, before.clone(), &selected);
+        let camera = h.app.plans.cameras.get_mut(&h.view).unwrap();
+        camera.center = Point2::new(4., 1.);
+        camera.pixels_per_metre = 24.;
+        h.app.plans.snaps.enabled = false;
+        h.frame(vec![]);
+        let scene = h.app.editor.scene.clone();
+        let history = h.app.editor.document.history_stats();
+        let revision = h.app.editor.document.revision();
+
+        h.click_text_in_band("Copy walls", 0., h.size.y);
+        h.frame(vec![]);
+        assert!(h.app.plans.wall_set_move.as_ref().unwrap().is_copy());
+        let base = Point2::new(0., 1.);
+        let dest = Point2::new(8., 1.);
+        h.click(h.point(base));
+        let draft = h.app.plans.wall_set_move.as_mut().unwrap();
+        draft.gesture.length = "8".into();
+        draft.gesture.angle_degrees = "0".into();
+        let target = h.point(dest);
+        h.frame(vec![egui::Event::PointerMoved(target)]);
+        let preview = h
+            .app
+            .plans
+            .wall_set_move
+            .as_ref()
+            .unwrap()
+            .candidate(dest)
+            .unwrap()
+            .model;
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.scene, scene);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        assert_eq!(h.app.editor.document.revision(), revision);
+        h.click(target);
+        h.settle();
+        assert!(!h.app.status_error, "{}", h.app.status);
+        let after = h.app.editor.document.model();
+        assert_eq!(after, &preview);
+        let copies = copied_walls(&before, after);
+        assert_eq!(copies.len(), 2);
+        assert_eq!(h.app.selected_ids, copies);
+        let translated = |p: Point2| Point2::new(p.x + 8., p.y);
+        let arc_copy = *copies
+            .iter()
+            .find(|id| after.walls[id].parameters.path == arc_path(translated(center)))
+            .expect("translated center with literal radius, start angle and signed sweep");
+        let straight_copy = *copies.iter().find(|id| **id != arc_copy).unwrap();
+        let original = &before.walls[&h.wall].parameters;
+        let mut straight = original.clone();
+        straight.path = WallPath::Straight {
+            start: translated(original.start()),
+            end: translated(original.end()),
+        };
+        assert_eq!(after.walls[&straight_copy].parameters, straight);
+        for id in selected {
+            assert_eq!(after.walls[&id], before.walls[&id]);
+            assert_eq!(h.app.editor.scene[&id], scene[&id]);
+        }
+        for (id, opening) in &before.openings {
+            assert_eq!(&after.openings[id], opening);
+        }
+        let window_copy = after
+            .openings
+            .values()
+            .find(|o| o.parameters.host == arc_copy)
+            .unwrap();
+        let mut expected = before.openings[&window].parameters.clone();
+        expected.host = arc_copy;
+        near_opening_params(&window_copy.parameters, &expected);
+        assert_eq!(after.opening_clearances[&window_copy.id()], lock);
+        assert_eq!(after.opening_clearances[&window], lock);
+        assert_eq!(after.opening_tags.len(), before.opening_tags.len() + 1);
+        assert_eq!(after.opening_tags[&tag_id], before.opening_tags[&tag_id]);
+        let copied_tag = after
+            .opening_tags
+            .values()
+            .find(|t| t.parameters.opening == window_copy.id())
+            .unwrap();
+        let mut expected_tag = before.opening_tags[&tag_id].parameters.clone();
+        expected_tag.opening = window_copy.id();
+        expected_tag.position = translated(expected_tag.position);
+        assert_eq!(copied_tag.parameters, expected_tag);
+        assert_eq!(
+            h.app.editor.scene[&arc_copy],
+            crate::opening_tools::host_mesh(after, arc_copy).unwrap()
+        );
+        assert_eq!(
+            h.app.editor.scene[&window_copy.id()],
+            crate::opening_tools::panel_mesh(after, window_copy.id()).unwrap()
+        );
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.scene, scene);
+    }
+}

@@ -3,9 +3,9 @@ use os_ifc::{IfcAdapter, WallIfc};
 use os_model::{Grid, GridParams, Model};
 
 #[test]
-fn grids_are_explicitly_reported_as_exchange_loss() {
+fn single_grid_uses_a_fallback_annotation_and_round_trips() {
     let mut model = Model::new("Grid exchange");
-    model.views.clear(); // Ensure the grid alone produces the loss warning.
+    model.views.clear();
     let grid = Grid::new(
         "core.grid",
         GridParams {
@@ -23,9 +23,9 @@ fn grids_are_explicitly_reported_as_exchange_loss() {
         exchange
             .warnings
             .iter()
-            .any(|warning| warning.contains("1 native architectural grids"))
+            .any(|warning| warning.contains("OpenStructure.GridDatum"))
     );
     assert_eq!(model, before);
     let imported = WallIfc.import_report(&exchange.value).unwrap();
-    assert!(imported.value.grids.is_empty());
+    assert_eq!(imported.value.grids, model.grids);
 }

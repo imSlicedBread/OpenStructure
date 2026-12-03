@@ -140,18 +140,30 @@ fn duplicate_rejects_names_orphans_and_stale_contexts_without_mutation() {
             .apply_plan_duplicate(draft)
             .is_err()
     );
-    for kind in 0..3 {
+    for kind in 0..4 {
         let mut orphan = m.clone();
         let id = match kind {
-            0 => {
-                let e = orphan.dimensions.values_mut().next().unwrap();
+            0 | 1 => {
+                let arc = kind == 1;
+                let e = orphan
+                    .dimensions
+                    .values_mut()
+                    .find(|e| (e.parameters.layout == DimensionLayout::ArcLength) == arc)
+                    .unwrap();
+                let wall = Id::new();
                 e.parameters.first = DimensionReference::WallEndpoint {
-                    wall: Id::new(),
+                    wall,
                     endpoint: DimensionEndpoint::Start,
                 };
+                if arc {
+                    e.parameters.second = DimensionReference::WallEndpoint {
+                        wall,
+                        endpoint: DimensionEndpoint::End,
+                    };
+                }
                 e.id()
             }
-            1 => {
+            2 => {
                 let e = orphan.opening_tags.values_mut().next().unwrap();
                 e.parameters.opening = Id::new();
                 e.id()
@@ -325,6 +337,84 @@ fn duplicate_callout_destinations_enlarged_target_and_deletion_guards() {
     let before = d.model().clone();
     assert!(d.delete_plan(copy).is_err());
     assert_eq!(d.model(), &before);
+}
+
+#[test]
+fn sheet_plan_copy_retargets_only_copied_callouts_and_is_atomic() {
+    let (mut model, source) = support::fixture();
+    let target = model
+        .plan_callouts
+        .values()
+        .next()
+        .unwrap()
+        .parameters
+        .target;
+    let mut sheet = SheetParams::new("A101", "Details");
+    for (index, view) in [source, target].into_iter().enumerate() {
+        sheet.viewports.push(SheetViewport {
+            id: Id::new(),
+            view,
+            detail_number: (index + 1).to_string(),
+            model_center_m: Point2::default(),
+            paper_center_mm: Point2::new(120. + 160. * index as f64, 100.),
+            width_mm: 100.,
+            height_mm: 100.,
+            scale_denominator: 50.,
+            title_override: None,
+        });
+    }
+    let original_target = sheet.viewports[1].id;
+    for marker in model
+        .plan_callouts
+        .values_mut()
+        .filter(|c| c.parameters.owns_target)
+    {
+        marker.parameters.destination = Some(original_target);
+    }
+    let sheet = Sheet::new("core.sheet", sheet);
+    let source_sheet = sheet.id();
+    model.sheets.insert(source_sheet, sheet);
+    let mut doc = Document::from_model(model.clone()).unwrap();
+    let (copy, mut commands) = doc
+        .sheet_plan_copy_commands(source_sheet, "A102".into())
+        .unwrap();
+    let copy_sheet = copy.id();
+    let new_parent = copy.parameters.viewports[0].view;
+    let new_target = copy.parameters.viewports[1].view;
+    let destination = copy.parameters.viewports[1].id;
+    assert_ne!(new_parent, source);
+    assert_ne!(new_target, target);
+    assert_eq!(doc.model(), &model);
+    commands.push(Command::AddSheet(copy));
+    doc.execute("Copy sheet and plans", commands).unwrap();
+    let after = doc.model().clone();
+    let copies: Vec<_> = after
+        .plan_callouts
+        .values()
+        .filter(|marker| marker.parameters.parent == new_parent)
+        .collect();
+    assert_eq!(copies.len(), 2);
+    for marker in copies {
+        let p = &marker.parameters;
+        assert!(!p.owns_target);
+        assert_eq!(p.target, new_target);
+        assert_eq!(p.destination, Some(destination));
+        assert_eq!(after.callout_reference(p).label(), "2 / A102");
+    }
+    for (id, marker) in &model.plan_callouts {
+        assert_eq!(&after.plan_callouts[id], marker);
+        assert_eq!(
+            after.callout_reference(&marker.parameters).label(),
+            "2 / A101"
+        );
+    }
+    after
+        .validate_callout_issue_references(&[copy_sheet])
+        .unwrap();
+    assert!(doc.undo());
+    assert_eq!(doc.model(), &model);
+    assert!(doc.redo());
+    assert_eq!(doc.model(), &after);
 }
 
 #[test]

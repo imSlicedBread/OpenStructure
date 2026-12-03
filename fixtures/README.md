@@ -23,3 +23,55 @@ compatibility test. It returns a fixed unit prism and is not a modeling plugin.
 The `os-plugin-host` `wasm_probe` example assembles a fresh external installation;
 only its subsequent loader reads the installed binary. No binary fixture needs
 to be checked in. See `docs/wasm-runtime-spike.md` for ABI and limits.
+
+## Architectural stress fixtures
+
+Open any of these projects from the desktop File menu. Each includes a 3D view,
+a floor plan for each level and a long section.
+
+| Project | What to inspect |
+| --- | --- |
+| [Tideline Rotunda](tideline-rotunda.osb) | Follow the portico and pier to the writing ledge. **Tide staff and writing ledge** cuts the bronze gauge, its submerged footing and the oak work surface. The bottom of the copper band marks the water level 600 mm below the deck. [Portfolio board](../output/portfolio/original-studies/tideline-rotunda.jpg) |
+| [Northlight Works](northlight-works.osb) | At the north end of the machine hall, paired larch doors open onto a covered dispatch apron beside the pedestrian entrance. **North dispatch threshold** cuts the zinc hood, folded gutter and hollow downpipe beside the outer post. The drawing loft overlooks the hall from the opposite corner of the same bay. [Portfolio board](../output/portfolio/original-studies/northlight-works.jpg) |
+| [Switchback Court](switchback-court.osb) | On gallery two, an oak bench faces two glazed model cases and an open terracotta relief. The plinth steps back under the relief to give visitors toe room. **Gallery two display aisle** cuts the bench and courtyard model across the 1.95 m aisle. [Portfolio board](../output/portfolio/original-studies/switchback-court.jpg) |
+
+![Model details and sections of the tide station, dispatch bay and exhibition aisle](structure-gallery.png)
+
+| Project | What to inspect |
+| --- | --- |
+| [Contour Walk](contour-walk.osb) | Four 14 m ramps switch direction between five landing slabs. The long section follows the last flight to the lookout. |
+| [Atlas Reading Rooms](atlas-reading-rooms.osb) | The separator divides three bays into six 35 m² rooms. Compare the ground plan with the reflected ceiling plan to see the 18 flat-file cabinets and the six lightwells in their room-linked ceilings. |
+| [Oculus Market](oculus-market.osb) | Each of four umbrella canopies consists of four pitched triangular roof panels. The folded canopy plan cuts through the slopes and displays all 16 triangular openings. |
+
+![Desktop geometry and long sections for Contour Walk, Atlas Reading Rooms and Oculus Market](public-spaces-gallery.png)
+
+Contour Walk also has an [IFC4 exchange copy](contour-walk.ifc). The native project
+contains the saved floor plans and section. In the IFC file, each ramp flight has
+a 14 m horizontal run, a 1.2 m rise and a solid volume of 7.392 m³.
+
+### Portfolio studies
+
+The [five-page portfolio](../output/pdf/openstructure-selected-works.pdf) pairs
+each saved model with an axonometric rendering, plan and long section. The
+[detail sheet](../output/portfolio/design-details.jpg) isolates the studio
+window, a ceramic sample counter and the lookout's three-stop lift study.
+[Light and shelter](../output/portfolio/light-and-shelter.jpg) shows the courtyard canopy,
+one north rooflight and the covered upper bridge alongside their saved sections.
+
+| Project | What to inspect |
+| --- | --- |
+| [Compass Mews](compass-mews.osb) | Follow the two glazed canopy slopes into the copper valley in the court shelter cross section. The gutter discharges above a flush grate west of the shared table. The eight surrounding studios share one editable wall group. |
+| [Kiln Yard](kiln-yard.osb) | Compare the survey and completed roof plans. Three zinc infills are removed to make room for six panes on the north pitch. The north rooflight section cuts through one of the new openings. |
+| [Strata Lookout](strata-lookout.osb) | The lift and bridge section follows the route to all three galleries. The upper bridge cross section shows the high west screen, the lower east guard and the fall of the glazed canopy. |
+
+![Compass Mews, Kiln Yard and Strata Lookout](../output/portfolio/selected-works.jpg)
+
+To generate a fresh archive, choose an existing output directory and a new filename.
+For example, run `cargo run -p os-ui --example stress_structures -- rotunda tideline.osb`.
+The other generator choices are `northlight`, `court`, `contour`, `atlas`, `oculus`,
+`mews`, `kiln` and `strata`.
+The generator verifies the meshes, undo/redo, native save/reopen and floor-plan
+and section output before publishing the file.
+
+To apply the original-trio refinements to an earlier copy while keeping its entity
+and view IDs, run `cargo run -p os-ui --example stress_structures -- --refine old-study.osb new-study.osb`.

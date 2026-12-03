@@ -16,6 +16,7 @@ pub(super) struct Draft {
     original: Model,
     pub gesture: WallGesture,
     pressed: bool,
+    positioned_paste: bool,
     copy: Option<super::wall_set_copy::Identities>,
     group: Option<Command>,
     group_screen: Option<GroupScreenContext>,
@@ -37,11 +38,11 @@ pub(super) struct Candidate {
 
 impl Draft {
     pub fn begin(app: &DesktopApp) -> Result<Self> {
-        Self::begin_mode(app, false, true)
+        Self::begin_mode(app, false, false)
     }
 
     pub fn begin_copy(app: &DesktopApp) -> Result<Self> {
-        Self::begin_mode(app, true, true)
+        Self::begin_mode(app, true, false)
     }
 
     pub(super) fn begin_group_duplicate(app: &DesktopApp, id: Id) -> Result<Self> {
@@ -65,7 +66,7 @@ impl Draft {
             .keys()
             .map(|slot| instance.parameters.members[slot])
             .collect();
-        let mut draft = Self::begin_with_walls(app, false, true, walls, true)?;
+        let mut draft = Self::begin_with_walls(app, false, false, walls, true, None)?;
         draft.group_screen = Some(GroupScreenContext {
             camera: *app
                 .plans
@@ -113,11 +114,11 @@ impl Draft {
 
     pub(super) fn max_array_count(&self) -> usize {
         let dependents = self.copy.as_ref().map_or(0, |copy| copy.dependent_count());
-        32.min(1 + 64 / self.ids.len()).min(if dependents == 0 {
-            32
-        } else {
-            1 + 4096 / dependents
-        })
+        32.min(1 + 64 / self.ids.len()).min(
+            4096_usize
+                .checked_div(dependents)
+                .map_or(32, |count| 1 + count),
+        )
     }
 
     pub(super) fn set_array_count(&mut self, count: usize) -> Result<()> {
@@ -132,14 +133,22 @@ impl Draft {
     }
 
     pub(super) fn begin_level_copy(app: &DesktopApp) -> Result<Self> {
-        Self::begin_mode(app, true, false)
+        Self::begin_mode(app, true, true)
     }
 
-    pub(super) fn candidate_on_level(&self, level: Id) -> Result<Candidate> {
-        self.copy
-            .as_ref()
-            .ok_or_else(|| Error::Invalid("No copy identities".into()))?
-            .candidate_on_level(&self.original, level)
+    pub(super) fn begin_level_move(app: &DesktopApp) -> Result<Self> {
+        ensure(
+            app.editor
+                .host
+                .manifests()
+                .any(|m| m.id == os_walls::PLUGIN_ID && m.entrypoint == "builtin:os-walls"),
+            "Move to level requires the bundled Wall provider",
+        )?;
+        Self::begin_mode(app, false, true)
+    }
+
+    pub(super) fn level_copy_ids(&self) -> &super::wall_set_copy::Identities {
+        self.copy.as_ref().expect("level copy was initialized")
     }
 
     pub(super) fn copied_ids(&self) -> BTreeSet<Id> {
@@ -167,7 +176,9 @@ impl Draft {
     }
 
     pub fn label(&self) -> &'static str {
-        if self.group.is_some() {
+        if self.positioned_paste {
+            "Paste assembly"
+        } else if self.group.is_some() {
             "Duplicate group"
         } else if self.radial {
             "Radial array walls"
@@ -175,6 +186,8 @@ impl Draft {
             "Array walls"
         } else if self.is_copy() {
             "Copy walls"
+        } else if self.ids.len() == 1 {
+            "Move wall"
         } else {
             "Move walls"
         }
@@ -187,27 +200,55 @@ impl Draft {
             .or_else(|| self.copy.as_ref().map(|ids| ids.summary()))
     }
 
-    fn begin_mode(app: &DesktopApp, copy: bool, copy_tags: bool) -> Result<Self> {
-        Self::begin_with_walls(app, copy, copy_tags, app.selected_ids.clone(), false)
+    fn begin_mode(app: &DesktopApp, copy: bool, cross_level: bool) -> Result<Self> {
+        Self::begin_with_walls(
+            app,
+            copy,
+            cross_level,
+            app.selected_ids.clone(),
+            false,
+            None,
+        )
+    }
+
+    pub(super) fn begin_positioned_paste(
+        app: &DesktopApp,
+        source: Id,
+        walls: &BTreeSet<Id>,
+    ) -> Result<Self> {
+        Self::begin_with_walls(app, true, false, walls.clone(), false, Some(source))
     }
 
     fn begin_with_walls(
         app: &DesktopApp,
         copy: bool,
-        copy_tags: bool,
+        cross_level: bool,
         ids: BTreeSet<Id>,
         group: bool,
+        clipboard_source: Option<Id>,
     ) -> Result<Self> {
         ensure(
             !copy || !app.editor.host.worker_supported(os_walls::PLUGIN_ID),
             "Copy wall assemblies requires the bundled native Wall provider",
         )?;
+        let single_curve = ids.len() == 1
+            && ids
+                .first()
+                .and_then(|id| app.editor.document.model().walls.get(id))
+                .is_some_and(|wall| !wall.parameters.path.is_straight());
+        let minimum = if cross_level || copy || group || single_curve {
+            1
+        } else {
+            2
+        };
         ensure(
-            (if copy || group { 1 } else { 2 }..=64).contains(&ids.len()),
-            if copy {
-                "Copy walls requires 1–64 selected native straight walls"
+            (minimum..=64).contains(&ids.len()),
+            if cross_level {
+                "Copy to level requires 1–64 selected native walls"
+            } else if copy {
+                "Copy walls requires 1–64 selected native walls"
             } else {
-                "Move walls requires 2–64 selected native straight walls"
+                "Move requires one curved wall or 2–64 selected native walls"
             },
         )?;
         ensure(
@@ -245,21 +286,28 @@ impl Draft {
                 group || model.group_instance_for_member(*id).is_none(),
                 "Grouped members are locked; use Duplicate group or Ungroup",
             )?;
-            let wall = model.walls.get(id).ok_or_else(|| Error::Invalid("Every selected entity must be a native straight wall; selection is mixed or stale".into()))?;
+            let wall = model.walls.get(id).ok_or_else(|| {
+                Error::Invalid(
+                    "Every selected entity must be a native wall; selection is mixed or stale"
+                        .into(),
+                )
+            })?;
             ensure(
-                wall.header.type_id == os_walls::WALL_TYPE && wall.parameters.path.is_straight(),
-                if copy {
-                    "Copy walls supports native STRAIGHT walls only"
-                } else {
-                    "Move walls supports native STRAIGHT walls only"
-                },
+                wall.header.type_id == os_walls::WALL_TYPE,
+                "Select native walls",
+            )?;
+            ensure(
+                !group || wall.parameters.path.is_straight(),
+                "Duplicate group requires straight walls",
             )?;
             ensure(
                 wall.parameters.level == level,
                 "All selected walls must be on the active plan's level",
             )?;
             ensure(
-                context.show_walls && items.iter().any(|i| i.entity == *id),
+                clipboard_source.is_some()
+                    || (cross_level && !copy)
+                    || (context.show_walls && items.iter().any(|i| i.entity == *id)),
                 "Selected wall is hidden or outside the plan crop",
             )?;
         }
@@ -274,8 +322,10 @@ impl Draft {
         // A synthetic origin wall lets the existing Move adapter compute the exact
         // world displacement without subtracting large source coordinates.
         let mut parameters = model.walls[ids.first().unwrap()].parameters.clone();
-        *parameters.path.straight_start_mut()? = Point2::new(0.0, 0.0);
-        *parameters.path.straight_end_mut()? = Point2::new(1.0, 0.0);
+        parameters.path = os_model::WallPath::Straight {
+            start: Point2::new(0.0, 0.0),
+            end: Point2::new(1.0, 0.0),
+        };
         let gesture = WallGesture::begin_move_vector(&app.editor, view, parameters)?;
         let mut excluded = ids.clone();
         excluded.extend(
@@ -292,10 +342,14 @@ impl Draft {
             radial: false,
             radial_degrees: "30".into(),
             copy: if copy {
-                Some(if copy_tags {
-                    super::wall_set_copy::Identities::new(model, &ids, view)?
+                Some(if let Some(source) = clipboard_source {
+                    super::wall_set_copy::Identities::for_positioned_paste(
+                        model, &ids, source, view,
+                    )?
+                } else if cross_level {
+                    super::wall_set_copy::Identities::for_level_copy(model, &ids, view)?
                 } else {
-                    super::wall_set_copy::Identities::with_tags(model, &ids, view, false)?
+                    super::wall_set_copy::Identities::new(model, &ids, view)?
                 })
             } else {
                 None
@@ -312,7 +366,17 @@ impl Draft {
             original: model.clone(),
             gesture,
             pressed: false,
+            positioned_paste: clipboard_source.is_some(),
         })
+    }
+
+    pub(super) fn captured_source(&self) -> (&Model, Id, Id, &BTreeSet<Id>) {
+        (
+            &self.original,
+            self.session,
+            self.context.view_id,
+            &self.ids,
+        )
     }
 
     pub fn current(&self, app: &DesktopApp) -> bool {
@@ -320,8 +384,8 @@ impl Draft {
             && self.session == app.editor.document.session_id()
             && self.revision == app.editor.document.revision()
             && app.plans.active_sheet.is_none()
-            && app.selected == self.primary
-            && app.selected_ids == self.selection
+            && (self.positioned_paste
+                || (app.selected == self.primary && app.selected_ids == self.selection))
             && !app.editor.plugin_work_pending()
             && plan_provider_signature(&app.editor) == self.providers
             && self.group_screen.as_ref().is_none_or(|screen| {
@@ -393,8 +457,7 @@ impl Draft {
         let mut commands = Vec::new();
         for id in &self.ids {
             let mut parameters = self.original.walls[id].parameters.clone();
-            *parameters.path.straight_start_mut()? = shift(parameters.start());
-            *parameters.path.straight_end_mut()? = shift(parameters.end());
+            parameters.path = parameters.path.translated(delta);
             commands.push(Command::UpdateWall {
                 id: *id,
                 parameters,
@@ -468,8 +531,8 @@ impl Draft {
                 .iter()
                 .any(|(id, _)| self.ids.contains(id))
         }) {
-            let segments = model.room_boundary_segments(room.parameters.level)?;
-            let faces = os_geometry::rooms::derive_faces(&segments).map_err(|error| {
+            let paths = model.room_boundary_paths(room.parameters.level)?;
+            let faces = os_geometry::rooms::derive_path_faces(&paths).map_err(|error| {
                 Error::Invalid(format!("Moved room boundary is invalid: {error:?}"))
             })?;
             let face = faces.assign_seed(room.parameters.seed).map_err(|error| {
@@ -495,32 +558,29 @@ impl Draft {
             ),
         )?;
         let candidate = self.candidate(point)?;
-        if self.is_copy() {
-            // Preflight regeneration and drawing budgets in an isolated editor.
-            // Publish exactly the validated commands and already generated scene.
-            let mut staged = Editor::new()?;
-            staged.document = Document::from_model(self.original.clone())?;
-            staged.scene = app.editor.scene.clone();
-            staged.pending_geometry = app.editor.pending_geometry.clone();
-            staged
-                .document
-                .execute(self.label(), candidate.commands.clone())?;
-            staged.regenerate()?;
-            staged.native_drawing(self.context.view_id)?;
-            ensure(self.current(app), "Copy context changed during preflight")?;
-            app.editor
-                .document
-                .execute(self.label(), candidate.commands)?;
-            app.editor.scene = staged.scene;
-            app.editor.pending_geometry = staged.pending_geometry;
+        if candidate.model == self.original {
             return Ok(());
         }
-        if candidate.model != self.original {
-            app.editor
-                .document
-                .execute("Move walls", candidate.commands)?;
-            app.editor.regenerate()?;
-        }
+        // Preflight regeneration and drawing budgets in an isolated editor.
+        // Publish exactly the validated commands and already generated scene.
+        let mut staged = Editor::new()?;
+        staged.document = Document::from_model(self.original.clone())?;
+        staged.scene = app.editor.scene.clone();
+        staged.pending_geometry = app.editor.pending_geometry.clone();
+        staged
+            .document
+            .execute(self.label(), candidate.commands.clone())?;
+        staged.regenerate()?;
+        staged.native_drawing(self.context.view_id)?;
+        ensure(
+            self.current(app),
+            "Wall operation context changed during preflight",
+        )?;
+        app.editor
+            .document
+            .execute(self.label(), candidate.commands)?;
+        app.editor.scene = staged.scene;
+        app.editor.pending_geometry = staged.pending_geometry;
         Ok(())
     }
 
@@ -575,18 +635,21 @@ impl Draft {
         } else {
             &self.ids
         };
+        let track_sources = self.positioned_paste
+            && self.context.annotation_crop.is_some()
+            && self
+                .copy
+                .as_ref()
+                .is_some_and(|copy| !copy.dimensions.is_empty());
+        let mut drawn_sources = BTreeSet::new();
         for id in ids {
             let native = os_geometry::walls::NativeWall::from_model(&candidate.model, *id)?;
-            let drawing = PlanDrawing::from_segmented_prisms(
-                self.context,
-                &BTreeMap::from([(*id, native.cells()?)]),
-                vec![],
-            )?;
-            for (a, b) in drawing
-                .items(self.context)?
-                .iter()
-                .flat_map(|i| i.outline())
-            {
+            let drawing = transforms::wall_preview_drawing(&native, self.context)?;
+            let items = drawing.items(self.context)?;
+            if track_sources && self.context.show_walls && !items.is_empty() {
+                drawn_sources.insert(*id);
+            }
+            for (a, b) in items.iter().flat_map(|i| i.outline()) {
                 transforms::paint_line(painter, camera, rect, self.context, a, b)?;
             }
             for opening in candidate
@@ -596,13 +659,17 @@ impl Draft {
                 .filter(|o| o.parameters.host == *id)
             {
                 let resolved = candidate.model.resolve_opening(&opening.parameters)?;
-                for line in crate::opening_tools::plan_symbol(
+                let lines = crate::opening_tools::plan_symbol(
                     opening.id(),
                     &resolved,
                     &native.parameters,
                     native.elevation,
                     self.context,
-                )? {
+                )?;
+                if track_sources && !lines.is_empty() {
+                    drawn_sources.insert(opening.id());
+                }
+                for line in lines {
                     transforms::paint_line(
                         painter,
                         camera,
@@ -611,6 +678,40 @@ impl Draft {
                         line.start,
                         line.end,
                     )?;
+                }
+            }
+        }
+        if self.positioned_paste
+            && let Some(copy) = &self.copy
+            && !copy.dimensions.is_empty()
+        {
+            let drawing = crate::plan::positioned_dimension_drawing(
+                &candidate.model,
+                self.context,
+                copy.dimensions.values().copied(),
+                &drawn_sources,
+            )?;
+            if self.context.annotation_crop.is_some() {
+                let marks = drawing
+                    .native_annotation_graphics(self.context, camera.center)?
+                    .into_iter()
+                    .flat_map(|g| g.marks)
+                    .collect::<Vec<_>>();
+                paint_native_annotation_marks(painter, rect, self.context, camera, &marks)?;
+            } else {
+                let size = [f64::from(rect.width()), f64::from(rect.height())];
+                for d in drawing
+                    .dimensions(self.context)?
+                    .iter()
+                    .flat_map(PlanDimensionItem::graphics)
+                {
+                    paint_dimension_graphic(painter, self.context, camera, rect, size, d, true)?;
+                }
+                for d in drawing.angular_dimensions(self.context)? {
+                    paint_angular_graphic(painter, self.context, camera, rect, d, true)?;
+                }
+                for d in drawing.arc_length_dimensions(self.context)? {
+                    arc_dimensions::paint(painter, self.context, camera, rect, d, true)?;
                 }
             }
         }
@@ -873,6 +974,14 @@ impl DesktopApp {
                             if let Some(group) = draft.copied_group() {
                                 self.select(Some(group));
                             } else if let Some(ids) = copied_selection {
+                                if draft.positioned_paste {
+                                    self.plans.clipboard_placements.extend(ids.iter().copied());
+                                    if let Some(copy) = &draft.copy {
+                                        self.plans
+                                            .clipboard_placements
+                                            .extend(copy.dimensions.values().copied());
+                                    }
+                                }
                                 self.select(ids.first().copied());
                                 self.selected_ids = ids;
                             }

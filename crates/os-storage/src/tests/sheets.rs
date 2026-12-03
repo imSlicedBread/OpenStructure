@@ -99,6 +99,7 @@ fn sheets_schema_thirteen_migration_preserves_native_data_through_schema_ninetee
     expected["plan_hidden_openings"] = json!({});
     expected["plan_element_graphics_overrides"] = json!({});
     expected["plan_graphics_rules"] = json!({});
+    expected["opening_marks"] = json!({});
     expected["group_definitions"] = json!({});
     expected["group_instances"] = json!({});
     expected["phases"] = value["phases"].clone();

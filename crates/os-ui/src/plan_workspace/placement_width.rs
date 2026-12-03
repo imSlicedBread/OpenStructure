@@ -46,6 +46,7 @@ impl OpeningPlacementDraft {
             .changed()
         {
             self.exact_width = Intent::Preserve;
+            self.exact_position = None;
             self.width_drag = None;
         }
         let base = self

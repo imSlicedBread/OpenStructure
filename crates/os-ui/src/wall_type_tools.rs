@@ -48,7 +48,325 @@ impl WallTypeDraft {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+enum HeightMode {
+    #[default]
+    Set,
+    Adjust,
+    TopElevation,
+}
+
+impl HeightMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Set => "Set height",
+            Self::Adjust => "Adjust height",
+            Self::TopElevation => "Set top elevation",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WallBatchEdit {
+    Assign(Id),
+    Height(HeightMode, f64),
+    FlipEach,
+    SetFlipped(bool),
+}
+
+impl WallBatchEdit {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Height(_, _) => "Change wall heights",
+            Self::Assign(_) => "Assign wall types",
+            _ => "Change wall layer order",
+        }
+    }
+}
+
 impl DesktopApp {
+    fn wall_batch_candidate(&self, edit: WallBatchEdit) -> Result<(Vec<Command>, Option<Editor>)> {
+        os_core::ensure(
+            !self.editor.plugin_work_pending(),
+            "Wait for pending document work",
+        )?;
+        let model = self.editor.document.model();
+        if let WallBatchEdit::Assign(type_id) = edit {
+            os_core::ensure(
+                model.wall_types.contains_key(&type_id),
+                "Wall type is missing",
+            )?;
+        }
+        if matches!(edit, WallBatchEdit::Height(..)) {
+            os_core::ensure(
+                self.editor
+                    .host
+                    .manifests()
+                    .any(|m| m.id == os_walls::PLUGIN_ID && m.entrypoint == "builtin:os-walls"),
+                "Changing wall heights requires the bundled Wall provider",
+            )?;
+        }
+        let mut commands = Vec::new();
+        for &wall in &self.selected_ids {
+            os_core::ensure(
+                model
+                    .walls
+                    .get(&wall)
+                    .is_some_and(|w| w.header.type_id == os_walls::WALL_TYPE)
+                    && model.group_instance_for_member(wall).is_none(),
+                "Select independent native walls",
+            )?;
+            let previous = model.wall_type_assignments.get(&wall).copied();
+            let assignment = match edit {
+                WallBatchEdit::Height(mode, value) => {
+                    let wall_params = &model.walls[&wall].parameters;
+                    let height = match mode {
+                        HeightMode::Set => value,
+                        HeightMode::Adjust => wall_params.height + value,
+                        HeightMode::TopElevation => {
+                            let base = model.levels[&wall_params.level].parameters.elevation;
+                            if (value - (base + wall_params.height)).abs() <= 1e-9 {
+                                continue;
+                            }
+                            value - base
+                        }
+                    };
+                    if height != wall_params.height {
+                        let mut parameters = wall_params.clone();
+                        parameters.height = height;
+                        parameters.validate()?;
+                        commands.push(Command::UpdateWall {
+                            id: wall,
+                            parameters,
+                        });
+                    }
+                    continue;
+                }
+                WallBatchEdit::Assign(type_id) => WallTypeAssignment {
+                    type_id,
+                    flipped: previous.is_some_and(|a| a.flipped),
+                },
+                WallBatchEdit::FlipEach | WallBatchEdit::SetFlipped(_) => {
+                    let mut assignment = previous
+                        .ok_or_else(|| Error::Invalid("Layer order requires typed walls".into()))?;
+                    assignment.flipped = if let WallBatchEdit::SetFlipped(value) = edit {
+                        value
+                    } else {
+                        !assignment.flipped
+                    };
+                    assignment
+                }
+            };
+            if previous != Some(assignment) {
+                commands.push(Command::AssignWallType {
+                    wall,
+                    assignment: Some(assignment),
+                });
+            }
+        }
+        if commands.is_empty() {
+            return Ok((commands, None));
+        }
+        let mut staged = Editor::new()?;
+        staged.document = Document::from_model(model.clone())?;
+        staged.scene = self.editor.scene.clone();
+        staged.pending_geometry = self.editor.pending_geometry.clone();
+        staged.document.execute(edit.label(), commands.clone())?;
+        staged.regenerate()?;
+        if let Some(view) = self
+            .plans
+            .active
+            .filter(|v| self.plans.active_sheet.is_none() && model.is_native_floor_plan(*v))
+        {
+            staged.native_drawing(view)?;
+        }
+        Ok((commands, Some(staged)))
+    }
+
+    fn apply_wall_batch_edit(&mut self, edit: WallBatchEdit) {
+        let result = self
+            .wall_batch_candidate(edit)
+            .and_then(|(commands, staged)| {
+                let Some(staged) = staged else {
+                    return Ok(false);
+                };
+                self.editor.document.execute(edit.label(), commands)?;
+                self.editor.scene = staged.scene;
+                self.editor.pending_geometry = staged.pending_geometry;
+                Ok(true)
+            });
+        let message = match (&result, edit) {
+            (Ok(false), WallBatchEdit::Height(..)) => "Wall heights already match.",
+            (_, WallBatchEdit::Height(..)) => "Wall heights applied.",
+            (Ok(false), _) => "Selected walls already have the requested assignment.",
+            (_, WallBatchEdit::Assign(_)) => "Wall type assignment applied.",
+            _ => "Wall layer order applied.",
+        };
+        self.report(result.map(|_| ()), message);
+    }
+
+    pub(super) fn wall_batch_properties(&mut self, ui: &mut egui::Ui) -> bool {
+        let model = self.editor.document.model();
+        if self.selected_ids.len() < 2
+            || !self.selected_ids.iter().all(|id| {
+                model
+                    .walls
+                    .get(id)
+                    .is_some_and(|w| w.header.type_id == os_walls::WALL_TYPE)
+            })
+        {
+            return false;
+        }
+        ui.label(format!("{} selected walls", self.selected_ids.len()));
+        let layer_order_available = self.selected_ids.iter().all(|id| {
+            model.wall_type_assignments.contains_key(id)
+                && model.group_instance_for_member(*id).is_none()
+        });
+        let key = ui.id().with((
+            "wall_batch_type",
+            self.editor.document.session_id(),
+            self.editor.document.revision(),
+            &self.selected_ids,
+            self.plans.active,
+            self.plans.active_sheet,
+        ));
+        let mut choice = ui.data(|d| d.get_temp::<Id>(key));
+        egui::ComboBox::from_id_salt("wall_batch_type_choice")
+            .selected_text(
+                choice
+                    .and_then(|id| model.wall_types.get(&id))
+                    .map_or("Choose wall type", |t| t.parameters.name.as_str()),
+            )
+            .show_ui(ui, |ui| {
+                for ty in model.wall_types.values() {
+                    ui.selectable_value(
+                        &mut choice,
+                        Some(ty.id()),
+                        format!("{} \u{00b7} {}", ty.parameters.name, ty.id()),
+                    );
+                }
+            });
+        if let Some(id) = choice {
+            ui.data_mut(|d| d.insert_temp(key, id));
+            let ready_key = key.with((id, self.editor.plugin_work_pending()));
+            let ready = ui
+                .data(|d| d.get_temp::<std::result::Result<usize, String>>(ready_key))
+                .unwrap_or_else(|| {
+                    let result = self
+                        .wall_batch_candidate(WallBatchEdit::Assign(id))
+                        .map(|(commands, _)| commands.len())
+                        .map_err(|e| e.to_string());
+                    ui.data_mut(|d| d.insert_temp(ready_key, result.clone()));
+                    result
+                });
+            match &ready {
+                Ok(0) => {
+                    ui.label("All selected walls already have this type.");
+                }
+                Ok(n) => {
+                    ui.label(format!("Ready to assign {n} wall(s)."));
+                }
+                Err(e) => {
+                    ui.colored_label(theme::ERROR, e);
+                }
+            }
+            if ui
+                .add_enabled(
+                    matches!(ready, Ok(n) if n>0),
+                    egui::Button::new("Apply wall type"),
+                )
+                .clicked()
+            {
+                self.apply_wall_batch_edit(WallBatchEdit::Assign(id));
+            }
+        }
+        if layer_order_available {
+            ui.menu_button("Layer order", |ui| {
+                for (label, edit) in [
+                    ("Flip each", WallBatchEdit::FlipEach),
+                    ("Set as assigned", WallBatchEdit::SetFlipped(false)),
+                    ("Set flipped", WallBatchEdit::SetFlipped(true)),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.apply_wall_batch_edit(edit);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        self.wall_batch_height_controls(ui, key);
+        true
+    }
+
+    fn wall_batch_height_controls(&mut self, ui: &mut egui::Ui, scope: egui::Id) {
+        let key = scope.with("height");
+        let (mut mode, mut text) = ui
+            .data(|d| d.get_temp::<(HeightMode, String)>(key))
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt(key.with("mode"))
+                .selected_text(mode.label())
+                .show_ui(ui, |ui| {
+                    for option in [
+                        HeightMode::Set,
+                        HeightMode::Adjust,
+                        HeightMode::TopElevation,
+                    ] {
+                        ui.selectable_value(&mut mode, option, option.label());
+                    }
+                });
+            ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id(key.with("metres"))
+                    .desired_width(74.)
+                    .hint_text("Metres"),
+            );
+        });
+        ui.data_mut(|d| d.insert_temp(key, (mode, text.clone())));
+        if text.trim().is_empty() {
+            return;
+        }
+        let Some(value) = text.trim().parse::<f64>().ok().filter(|v| v.is_finite()) else {
+            ui.colored_label(theme::ERROR, "Enter a finite distance in metres.");
+            return;
+        };
+        let edit = WallBatchEdit::Height(mode, value);
+        let ready_key = key.with((
+            mode,
+            value.to_bits(),
+            self.editor.host.activation_id(os_walls::PLUGIN_ID),
+            self.editor.plugin_work_pending(),
+        ));
+        let ready = ui
+            .data(|d| d.get_temp::<std::result::Result<usize, String>>(ready_key))
+            .unwrap_or_else(|| {
+                let result = self
+                    .wall_batch_candidate(edit)
+                    .map(|(commands, _)| commands.len())
+                    .map_err(|e| e.to_string());
+                ui.data_mut(|d| d.insert_temp(ready_key, result.clone()));
+                result
+            });
+        match &ready {
+            Ok(0) => {
+                ui.label("Wall heights already match.");
+            }
+            Err(e) => {
+                ui.colored_label(theme::ERROR, e);
+            }
+            Ok(_) => {}
+        }
+        if ui
+            .add_enabled(
+                matches!(ready, Ok(n) if n>0),
+                egui::Button::new("Apply height"),
+            )
+            .clicked()
+        {
+            self.apply_wall_batch_edit(edit);
+        }
+    }
+
     fn begin_wall_type(&mut self, ty: Option<WallType>, wall: Option<Id>) {
         let model = self.editor.document.model();
         let editing = ty.is_some();

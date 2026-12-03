@@ -93,7 +93,13 @@ fn annotation_crop_handles_preview_history_and_pan_both_dpis() {
             assert_eq!(h.app.editor.document.revision(), revision);
             assert_eq!(h.app.plans.cameras[&h.view], camera);
             h.release(p + egui::vec2(12., -12.));
-            assert_eq!(h.app.editor.document.revision(), revision + 1);
+            assert_eq!(
+                h.app.editor.document.revision(),
+                revision + 1,
+                "profile {scale}, handle {index}, start {p:?}, canvas {:?}: {}",
+                h.app.plans.canvas_rect,
+                h.app.status
+            );
             let after = h.app.editor.document.model().clone();
             assert_eq!(
                 saved(&h),

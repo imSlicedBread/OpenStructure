@@ -17,7 +17,7 @@ const MM_TO_PT: f64 = 72.0 / 25.4;
 mod annotations;
 mod tables;
 pub use annotations::{AnnotationGraphic, AnnotationKind, annotation_graphics};
-pub use tables::{PaperTable, append_schedule_table};
+pub use tables::{PaperTable, append_schedule_table, minimum_schedule_size};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaperRect {
@@ -183,6 +183,24 @@ pub struct PaperSheetInfo<'a> {
     pub height_mm: f64,
     pub number: &'a str,
     pub name: &'a str,
+}
+
+impl PaperSheetInfo<'_> {
+    /// Check the editable name and number against the fixed title block cells.
+    pub fn validate_title_block(&self) -> Result<()> {
+        ensure(
+            self.name.chars().count() as f64 * 4.0 * 1.05 <= self.width_mm - 161.0,
+            "sheet name overflows title block; shorten the sheet name",
+        )?;
+        ensure(
+            self.number.chars().count() as f64 * 4.0 * 1.05 <= 125.0,
+            "sheet number overflows title block; shorten the sheet number",
+        )?;
+        self.name
+            .chars()
+            .chain(self.number.chars())
+            .try_for_each(|character| pdf_text_byte(character).map(|_| ()))
+    }
 }
 
 impl SheetPage {
@@ -429,11 +447,16 @@ fn compose_sheet_views_checked(
     views: &[(&str, PaperViewport, PlanContext, &PlanDrawing)],
     strict: bool,
 ) -> Result<SheetPage> {
-    ensure(
-        (1..=64).contains(&views.len()),
-        "sheet requires one to 64 viewports",
-    )?;
+    ensure(views.len() <= 64, "sheet supports up to 64 viewports")?;
     let mut marks = Vec::new();
+    if views.is_empty() {
+        ensure(
+            paper.height_mm > 56.0,
+            "paper is too short for the title block",
+        )?;
+        paper.validate_title_block()?;
+        append_title_block(&mut marks, paper)?;
+    }
     for (index, (title, viewport, context, drawing)) in views.iter().enumerate() {
         let rect = viewport.paper_rect()?;
         if views.len() == 1 && !strict {
@@ -490,6 +513,72 @@ fn compose_sheet_views_checked(
         }
     }
     SheetPage::new(paper.width_mm, paper.height_mm, marks)
+}
+
+fn append_title_block(marks: &mut Vec<PaperMark>, paper: PaperSheetInfo<'_>) -> Result<()> {
+    let frame = PaperRect {
+        min_mm: Point2::new(8.0, 8.0),
+        max_mm: Point2::new(paper.width_mm - 8.0, paper.height_mm - 8.0),
+    };
+    marks.push(path_mark(
+        vec![
+            frame.min_mm,
+            Point2::new(frame.max_mm.x, frame.min_mm.y),
+            frame.max_mm,
+            Point2::new(frame.min_mm.x, frame.max_mm.y),
+        ],
+        true,
+        Some(PaperStroke {
+            color: PaperColor::BLACK,
+            width_mm: 0.25,
+            dashed: false,
+        }),
+        None,
+        None,
+    ));
+    marks.push(path_mark(
+        vec![
+            Point2::new(frame.min_mm.x, paper.height_mm - 48.0),
+            Point2::new(frame.max_mm.x, paper.height_mm - 48.0),
+        ],
+        false,
+        Some(PaperStroke {
+            color: PaperColor::BLACK,
+            width_mm: 0.25,
+            dashed: false,
+        }),
+        None,
+        None,
+    ));
+    marks.push(path_mark(
+        vec![
+            Point2::new(paper.width_mm - 145.0, paper.height_mm - 48.0),
+            Point2::new(paper.width_mm - 145.0, frame.max_mm.y),
+        ],
+        false,
+        Some(PaperStroke {
+            color: PaperColor::BLACK,
+            width_mm: 0.18,
+            dashed: false,
+        }),
+        None,
+        None,
+    ));
+    push_page_text(
+        marks,
+        Point2::new(frame.min_mm.x + 4.0, paper.height_mm - 30.0),
+        paper.name,
+        4.0,
+        PaperColor::BLACK,
+    )?;
+    push_page_text(
+        marks,
+        Point2::new(paper.width_mm - 137.0, paper.height_mm - 30.0),
+        paper.number,
+        4.0,
+        PaperColor::BLACK,
+    )?;
+    Ok(())
 }
 
 fn ensure_mark_fits(mark: &PaperMark, rect: PaperRect) -> Result<()> {
@@ -906,80 +995,11 @@ fn compose_view_marks(
         });
     }
     let geometry_count = marks.len();
-    // The viewport frame and title block are paper annotations, not model geometry.
-    let frame = PaperRect {
-        min_mm: Point2::new(8.0, 8.0),
-        max_mm: Point2::new(paper.width_mm - 8.0, paper.height_mm - 8.0),
-    };
     if index == 0 {
         if count > 2 || strict {
-            ensure(
-                paper.name.chars().count() as f64 * 4.0 * 1.05 <= paper.width_mm - 161.0,
-                "sheet name overflows title block; shorten the sheet name",
-            )?;
-            ensure(
-                paper.number.chars().count() as f64 * 4.0 * 1.05 <= 125.0,
-                "sheet number overflows title block; shorten the sheet number",
-            )?;
+            paper.validate_title_block()?;
         }
-        marks.push(path_mark(
-            vec![
-                frame.min_mm,
-                Point2::new(frame.max_mm.x, frame.min_mm.y),
-                frame.max_mm,
-                Point2::new(frame.min_mm.x, frame.max_mm.y),
-            ],
-            true,
-            Some(PaperStroke {
-                color: PaperColor::BLACK,
-                width_mm: 0.25,
-                dashed: false,
-            }),
-            None,
-            None,
-        ));
-        marks.push(path_mark(
-            vec![
-                Point2::new(frame.min_mm.x, paper.height_mm - 48.0),
-                Point2::new(frame.max_mm.x, paper.height_mm - 48.0),
-            ],
-            false,
-            Some(PaperStroke {
-                color: PaperColor::BLACK,
-                width_mm: 0.25,
-                dashed: false,
-            }),
-            None,
-            None,
-        ));
-        marks.push(path_mark(
-            vec![
-                Point2::new(paper.width_mm - 145.0, paper.height_mm - 48.0),
-                Point2::new(paper.width_mm - 145.0, frame.max_mm.y),
-            ],
-            false,
-            Some(PaperStroke {
-                color: PaperColor::BLACK,
-                width_mm: 0.18,
-                dashed: false,
-            }),
-            None,
-            None,
-        ));
-        push_page_text(
-            &mut marks,
-            Point2::new(frame.min_mm.x + 4.0, paper.height_mm - 30.0),
-            paper.name,
-            4.0,
-            PaperColor::BLACK,
-        )?;
-        push_page_text(
-            &mut marks,
-            Point2::new(paper.width_mm - 137.0, paper.height_mm - 30.0),
-            paper.number,
-            4.0,
-            PaperColor::BLACK,
-        )?;
+        append_title_block(&mut marks, paper)?;
         // Put the single page frame/title block before the first viewport.
         marks.rotate_left(geometry_count);
     }
@@ -994,10 +1014,7 @@ fn compose_view_marks(
     push_page_text(
         &mut marks,
         caption.map_or(
-            Point2::new(
-                frame.min_mm.x + 4.0 + index as f64 * 200.0,
-                paper.height_mm - 39.0,
-            ),
+            Point2::new(12.0 + index as f64 * 200.0, paper.height_mm - 39.0),
             |r| Point2::new(r.min_mm.x + 2.0, r.max_mm.y - 2.0),
         ),
         &title,
@@ -1799,6 +1816,15 @@ fn winansi_byte(character: char) -> Option<u8> {
     })
 }
 
+fn pdf_text_byte(character: char) -> Result<u8> {
+    winansi_byte(character).ok_or_else(|| {
+        Error::Unsupported(format!(
+            "PDF Helvetica output does not support U+{:04X}",
+            u32::from(character)
+        ))
+    })
+}
+
 fn write_text(
     output: &mut Vec<u8>,
     baseline: Point2,
@@ -1809,13 +1835,7 @@ fn write_text(
 ) -> Result<()> {
     let mut encoded = Vec::with_capacity(text.len());
     for character in text.chars() {
-        let Some(byte) = winansi_byte(character) else {
-            return Err(Error::Unsupported(format!(
-                "PDF Helvetica output does not support U+{:04X}",
-                u32::from(character)
-            )));
-        };
-        encoded.push(byte);
+        encoded.push(pdf_text_byte(character)?);
     }
     let x = baseline.x * MM_TO_PT;
     let y = (page_height_mm - baseline.y) * MM_TO_PT;

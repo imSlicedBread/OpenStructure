@@ -35,7 +35,7 @@ fn moving_sash_attachment_operation_profile_and_identity_contract() {
         p.family.extrusions.push(moving_solid());
         p.validate().unwrap();
         let value = serde_json::to_value(&p).unwrap();
-        assert_eq!(value["family"]["version"], 10);
+        assert_eq!(value["family"]["version"], 11);
         assert_eq!(value["family"]["extrusions"][0]["attachment"], "MovingSash");
         assert_eq!(
             serde_json::from_value::<OpeningTypeParams>(value).unwrap(),

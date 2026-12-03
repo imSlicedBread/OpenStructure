@@ -1,10 +1,27 @@
-# Native .osb format, container 2 / model schema 83
+# Native .osb format, container 2 / model schema 86
+
+Schema 85→86 adds Mark sorting and text filtering to saved opening schedules.
+Migration advances native headers and preserves existing definitions. A legacy
+payload carrying either new option is rejected. Native full-model transport
+requires API 66. Container 2, generic API 2 and opening type package 11 retain
+their existing formats.
+
+Schema 84→85 adds the required `opening_marks` map keyed by native opening UUID,
+the Mark tag preset, and the optional Mark schedule column. Migration gives
+older openings no mark and preserves their names, tags, and schedules. The
+native full-model transport advances to API 65. Container 2, generic API 2,
+and opening type package 11 retain their existing formats.
+
+Schema 83→84 adds paired casement window types, independent Start and End
+sash angles, and sash accessory attachments. It upgrades opening family v10
+to v11 without changing existing opening operations or poses. Native full
+Model transport used API 64. See [hosted openings](native-hosted-openings.md#paired-casement-windows-schema-8384).
 
 Schema 82→83 adds required `plan_graphics_rules`: ordered predicates per authored
 FloorPlan, evaluated against live resolved model values. The strict migration
 rejects any pre-83 occurrence (including empty/null), inserts an empty map and
 advances native headers. Current-schema payloads must contain the map. Native
-full-model transport requires API 63/schema 83. Container 2, generic API 2,
+full-model transport for this increment used API 63/schema 83. Container 2, generic API 2,
 PlanSettings and family/package 10 are unchanged. See
 [rule-based plan graphics](native-plan-graphics-rules.md) for bounds and semantics.
 
@@ -33,8 +50,8 @@ Limits are 4096 openings per view and 10000 view/opening assignments per project
 Migration rejects any legacy occurrence, including null or empty, then inserts
 an empty map and advances native headers. Current wire rejects missing maps,
 empty sets, duplicate IDs, invalid references and excessive assignments.
-Native API 61 carried this field in schema 81 model transport; API 63 carries
-it in the current schema 83 model transport.
+Native API 61 carried this field in schema 81 model transport. The current
+schema 84 transport carries it through API 64.
 Family/package 10, generic API 2, container 2 and issue-bundle contracts are
 unchanged. See [hidden openings](native-hidden-openings.md).
 

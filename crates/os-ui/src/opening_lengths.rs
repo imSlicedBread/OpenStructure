@@ -162,9 +162,8 @@ impl DesktopApp {
             });
                 match draft.preview(&self.editor) {
                     Ok(candidate) => {
-                        if let Ok(values)=os_model::evaluate_parameters(&candidate.length_parameters) {
-                            if let Some(id)=draft.selected && let Some(value)=values.get(&id) {ui.label(format!("Evaluated: {} {:?}",value.value,value.unit));}
-                        }
+                        if let Ok(values)=os_model::evaluate_parameters(&candidate.length_parameters)
+                            && let Some(id)=draft.selected && let Some(value)=values.get(&id) {ui.label(format!("Evaluated: {} {:?}",value.value,value.unit));}
                         let model = self.editor.document.model();
                         let types = candidate.opening_types.keys().filter(|id| candidate.resolve_opening_type(**id).ok() != model.resolve_opening_type(**id).ok()).count();
                         let instances = candidate.openings.values().filter(|o| candidate.resolve_opening(&o.parameters).ok() != model.openings.get(&o.id()).and_then(|old| model.resolve_opening(&old.parameters).ok())).count();

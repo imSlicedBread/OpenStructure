@@ -29,6 +29,8 @@ fn room_finish_sheet_live_area_preview_pdf_and_explicit_overflow_at_both_dpis() 
             .unwrap()
             .contains(&format!("<{hex}> Tj"))
     }
+    const SUBTOTAL: &str = "Area subtotal: 24.00 m²";
+    const UNRESOLVED: &str = "Rooms without a resolved area: 2";
     for (size, scale) in PROFILES {
         let (mut app, room, schedule, view, partition) = fixture();
         let material = add_material(&mut app);
@@ -53,9 +55,27 @@ fn room_finish_sheet_live_area_preview_pdf_and_explicit_overflow_at_both_dpis() 
             "Oak · C-01",
             "12.00",
             "Enclosed",
+            SUBTOTAL,
         ] {
             assert!(contains_pdf(&page, text), "{text}");
         }
+        // Title, header and two detail rows fit in 26 mm; the footer needs another row.
+        let table =
+            crate::opening_schedule::paper_table(app.editor.document.model(), schedule).unwrap();
+        let short = os_render::sheet::PaperRect {
+            min_mm: Point2::default(),
+            max_mm: Point2::new(1000., 26.),
+        };
+        assert!(
+            os_render::sheet::append_schedule_table(
+                SheetPage::new(1000., 100., vec![]).unwrap(),
+                short,
+                &table
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("overflow")
+        );
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let _ = ctx.run(raw_input(size, scale, 0., vec![]), |ctx| {
@@ -67,6 +87,12 @@ fn room_finish_sheet_live_area_preview_pdf_and_explicit_overflow_at_both_dpis() 
         assert!(output.shapes.iter().any(
             |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Oak · F-01")
         ));
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == SUBTOTAL))
+        );
         let intent = app.editor.document.model().rooms[&room].clone();
         let mut parameters = app.editor.document.model().materials[&material]
             .parameters
@@ -105,6 +131,7 @@ fn room_finish_sheet_live_area_preview_pdf_and_explicit_overflow_at_both_dpis() 
         assert_eq!(plan_room.area_m2, 15.);
         let page = app.sheet_page().unwrap();
         assert!(contains_pdf(&page, "15.00"));
+        assert!(contains_pdf(&page, SUBTOTAL));
         assert!(!contains_pdf(&page, "12.00"));
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("room-sheet.osb");
@@ -132,6 +159,17 @@ fn room_finish_sheet_live_area_preview_pdf_and_explicit_overflow_at_both_dpis() 
         assert!(contains_pdf(&page, "Room enclosure changed; reassign room"));
         assert!(!contains_pdf(&page, "0.00"));
         assert!(contains_pdf(&page, "Ash · F-01"));
+        assert!(contains_pdf(&page, UNRESOLVED));
+        assert!(!contains_pdf(&page, SUBTOTAL));
+        let output = ctx.run(raw_input(size, scale, 2., vec![]), |ctx| {
+            app.plan_workspace(ctx)
+        });
+        assert!(
+            output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == UNRESOLVED)
+            )
+        );
+        assert!(!output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("Area subtotal:"))));
         app.editor.undo().unwrap();
         settle(&mut app);
         app.select(Some(room));

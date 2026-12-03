@@ -562,3 +562,280 @@ fn exact_width_type_change_repeat_and_snapped_center() {
         }
     }
 }
+
+fn enter_clearance(h: &mut Harness, text: &str) {
+    let field = egui::Id::new("opening_placement_clearance");
+    let response = h.ctx.read_response(field).unwrap();
+    assert!(response.enabled());
+    h.click(response.rect.center());
+    let mut select_all = key(egui::Key::A);
+    if let egui::Event::Key { modifiers, .. } = &mut select_all {
+        modifiers.ctrl = true;
+        modifiers.command = true;
+    }
+    h.frame(vec![
+        select_all,
+        key(egui::Key::Backspace),
+        egui::Event::Text(text.into()),
+    ]);
+    h.frame(vec![]);
+}
+
+#[test]
+fn exact_position_copy_uses_host_ends_and_undo_restores_source() {
+    for (size, scale) in PROFILES {
+        let (mut h, source) = Harness::movable(OpeningKind::Door, true, false, size, scale);
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let original = before.openings[&source].parameters.clone();
+        h.app.begin_opening_copy(source);
+        h.frame(vec![]);
+        enter_width(&mut h, "1.25");
+        h.text_click("Exact position");
+        enter_clearance(&mut h, "4.125");
+        let at = h.width_point(5.5);
+        h.hover(at);
+        let from_start = preview(&h, at).unwrap().unwrap();
+        assert!(from_start.message.is_none(), "{:?}", from_start.message);
+        assert_eq!(from_start.parameters.offset, 4.125);
+        h.text_click("From end");
+        for text in ["abc", "-1", "12"] {
+            enter_clearance(&mut h, text);
+            h.hover(at);
+            if let Ok(Some(candidate)) = preview(&h, at) {
+                assert!(candidate.message.is_some(), "accepted clearance {text}");
+            }
+            h.click(at);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+        }
+        enter_clearance(&mut h, "0.625");
+        h.hover(at);
+        let candidate = preview(&h, at).unwrap().unwrap();
+        let mut expected = original.clone();
+        expected.offset = before.walls[&h.wall].parameters.length() - 1.25 - 0.625;
+        expected.width_override = Some(1.25);
+        assert!(candidate.message.is_none(), "{:?}", candidate.message);
+        assert_eq!(candidate.parameters, expected);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        h.click(at);
+        h.settle();
+        let copy = h.app.selected.unwrap();
+        assert_ne!(copy, source);
+        let after = h.app.editor.document.model();
+        assert_eq!(after.openings.len(), before.openings.len() + 1);
+        assert_eq!(after.openings[&copy].parameters, expected);
+        assert_eq!(after.openings[&source].parameters, original);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+    }
+}
+
+#[test]
+fn exact_position_arc_placement_uses_centerline_and_draw_uses_pointer_stations() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let path = os_model::WallPath::CircularArc {
+            center: Point2::default(),
+            radius: 2.0,
+            start_angle_rad: 5.8,
+            signed_sweep_rad: -1.5 * std::f64::consts::PI,
+        };
+        let mut model = h.app.editor.document.model().clone();
+        model.walls.get_mut(&h.wall).unwrap().parameters.path = path;
+        h.app.editor.document = Document::from_model(model).unwrap();
+        h.app.editor.pending_geometry.insert(h.wall);
+        h.app.editor.regenerate().unwrap();
+        h.app.plans.poll(&h.app.editor);
+        h.app.focus_plan(Some(h.view));
+        h.app.plans.cameras.insert(
+            h.view,
+            PlanCamera {
+                center: path.point(5.5),
+                pixels_per_metre: 35.0,
+            },
+        );
+        h.settle();
+        h.begin(OpeningKind::Window);
+        h.app.plans.snaps.enabled = false;
+        h.text_click("Exact position");
+        h.text_click("From end");
+        enter_clearance(&mut h, "0.75");
+        let at = h.width_point(5.5);
+        h.hover(at);
+        let candidate = preview(&h, at).unwrap().unwrap();
+        assert!(candidate.message.is_none(), "{:?}", candidate.message);
+        let expected = path.length() - candidate.resolved.width - 0.75;
+        assert!((candidate.parameters.offset - expected).abs() < 1e-8);
+        h.click(at);
+        h.settle();
+        let model = h.app.editor.document.model().clone();
+        assert!(
+            (model.openings[&h.app.selected.unwrap()].parameters.offset - expected).abs() < 1e-8
+        );
+
+        h.text_click("Draw opening width");
+        let from = h.width_point(4.8);
+        let to = h.width_point(6.2);
+        h.hover(from);
+        h.frame(vec![button(from, true)]);
+        h.hover(to);
+        let drawn = preview(&h, to).unwrap().unwrap();
+        assert!(drawn.message.is_none(), "{:?}", drawn.message);
+        assert!((drawn.parameters.offset - 4.8).abs() < 1e-5);
+        assert!((drawn.resolved.width - 1.4).abs() < 1e-5);
+        assert_eq!(h.app.editor.document.model(), &model);
+    }
+}
+
+#[test]
+fn exact_position_rejects_opening_outside_crop_even_when_host_is_visible() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let mut settings = h.app.editor.document.model().views[&h.view]
+            .parameters
+            .plan
+            .unwrap();
+        settings.crop = Some(os_model::PlanViewCrop {
+            min: Point2::new(-1., -1.),
+            max: Point2::new(3., 1.),
+        });
+        h.app
+            .editor
+            .update_floor_plan(h.view, "Cropped plan", h.app.active_level, settings)
+            .unwrap();
+        h.settle();
+        h.begin(OpeningKind::Window);
+        h.text_click("Exact position");
+        enter_clearance(&mut h, "0.25");
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let pointer = h.width_point(5.5);
+        h.hover(pointer);
+        let candidate = preview(&h, pointer).unwrap().unwrap();
+        assert!(
+            candidate
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("outside the plan crop"))
+        );
+        h.click(pointer);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+    }
+}
+
+#[test]
+fn exact_position_end_lock_is_opt_in_atomic_and_follows_width_edits() {
+    use os_model::{ClearanceEnd, OpeningClearance};
+
+    for (size, scale) in PROFILES {
+        for (copy, lock) in [(false, false), (false, true), (true, true)] {
+            let (mut h, source) = if copy {
+                let (h, id) = Harness::movable(OpeningKind::Door, true, false, size, scale);
+                (h, Some(id))
+            } else {
+                (Harness::new(size, scale), None)
+            };
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            if let Some(id) = source {
+                h.app.begin_opening_copy(id);
+                h.frame(vec![]);
+            } else {
+                h.begin(OpeningKind::Door);
+            }
+            enter_width(&mut h, "1.25");
+            h.text_click("Exact position");
+            h.text_click("From end");
+            enter_clearance(&mut h, "0.625");
+            assert!(h.has_text("Lock clearance"));
+            if lock {
+                h.text_click("Lock clearance");
+            }
+            let at = h.width_point(5.5);
+            h.hover(at);
+            let preview = preview(&h, at).unwrap().unwrap();
+            let length = before.walls[&h.wall].parameters.length();
+            assert!(preview.message.is_none(), "{:?}", preview.message);
+            assert_eq!(preview.resolved.width, 1.25);
+            assert_eq!(
+                preview.clearance,
+                lock.then_some(OpeningClearance {
+                    end: ClearanceEnd::End,
+                    distance: 0.625,
+                })
+            );
+            assert_eq!(preview.parameters.offset, length - 1.25 - 0.625);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+
+            h.click(at);
+            h.settle();
+            let id = h.app.selected.unwrap();
+            let after = h.app.editor.document.model().clone();
+            assert_eq!(after.openings.len(), before.openings.len() + 1);
+            assert_eq!(
+                after.openings[&id].parameters.offset,
+                preview.parameters.offset
+            );
+            assert_eq!(after.openings[&id].parameters.width_override, Some(1.25));
+            assert_eq!(
+                after.opening_types.len(),
+                before.opening_types.len() + usize::from(!copy)
+            );
+            let mut expected_locks = before.opening_clearances.clone();
+            if lock {
+                expected_locks.insert(
+                    id,
+                    OpeningClearance {
+                        end: ClearanceEnd::End,
+                        distance: 0.625,
+                    },
+                );
+            }
+            assert_eq!(after.opening_clearances, expected_locks);
+            if let Some(source) = source {
+                assert_ne!(id, source);
+                assert_eq!(after.openings[&source], before.openings[&source]);
+            }
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+            h.app.history(true);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &after);
+
+            let mut parameters = after.openings[&id].parameters.clone();
+            parameters.width_override = Some(1.5);
+            h.app
+                .editor
+                .command(
+                    "Widen placed door",
+                    os_document::Command::UpdateOpening { id, parameters },
+                )
+                .unwrap();
+            let resized = h.app.editor.document.model();
+            let expected_offset = if lock {
+                length - 1.5 - 0.625
+            } else {
+                preview.parameters.offset
+            };
+            assert_eq!(resized.openings[&id].parameters.offset, expected_offset);
+            assert_eq!(resized.opening_clearances, expected_locks);
+            if let Some(source) = source {
+                assert_eq!(resized.openings[&source], before.openings[&source]);
+            }
+        }
+    }
+}

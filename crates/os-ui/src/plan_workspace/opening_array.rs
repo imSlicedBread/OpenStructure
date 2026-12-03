@@ -1,13 +1,14 @@
 //! Disposable same-host opening arrays; the batch is rebuilt and checked on Apply.
 use super::*;
 use os_core::ensure;
-use os_model::OpeningTag;
+use os_model::{ClearanceEnd, OpeningClearance, OpeningTag};
 
 pub(super) struct Draft {
     guard: crate::opening_tools::OpeningRehost,
     context: PlanContext,
     pub count: usize,
     pub spacing: f64,
+    pub last_clearance: Option<String>,
     pub toward_end: bool,
     pub copy_tag: bool,
 }
@@ -16,6 +17,7 @@ pub(super) struct Preview {
     pub openings: Vec<Opening>,
     tags: Vec<OpeningTag>,
     pub error: Option<String>,
+    pub spacing: f64,
     pub gap: f64,
 }
 
@@ -50,6 +52,7 @@ impl Draft {
             context: app.editor.native_plan_context(app.plans.active.unwrap())?,
             count: 2,
             spacing: width + 0.5,
+            last_clearance: None,
             toward_end: true,
             copy_tag: false,
         })
@@ -78,10 +81,6 @@ impl Draft {
             (2..=256).contains(&self.count),
             "Count must be 2–256, including the source",
         )?;
-        ensure(
-            self.spacing.is_finite() && self.spacing > 0.0,
-            "Spacing must be finite and positive",
-        )?;
         let source = &model
             .openings
             .get(&self.guard.id)
@@ -90,10 +89,34 @@ impl Draft {
         let host = model.resolve_wall(source.host)?;
         let wall = &host.parameters;
         let resolved = model.resolve_opening(source)?;
-        let step = if self.toward_end {
-            self.spacing
+        let direction = if self.toward_end { 1.0 } else { -1.0 };
+        let last_offset = if let Some(text) = &self.last_clearance {
+            let distance = text
+                .trim()
+                .parse()
+                .map_err(|_| Error::Invalid("Enter a last jamb clearance in metres".into()))?;
+            let end = if self.toward_end {
+                ClearanceEnd::End
+            } else {
+                ClearanceEnd::Start
+            };
+            Some(OpeningClearance { end, distance }.offset(wall.length(), resolved.width)?)
         } else {
-            -self.spacing
+            None
+        };
+        let step = if let Some(last) = last_offset {
+            let span = last - source.offset;
+            ensure(
+                span * direction > 0.0,
+                "Last copy must be beyond the source toward the selected wall end",
+            )?;
+            span / (self.count - 1) as f64
+        } else {
+            ensure(
+                self.spacing.is_finite() && self.spacing > 0.0,
+                "Spacing must be finite and positive",
+            )?;
+            direction * self.spacing
         };
         ensure(
             (step * (self.count - 1) as f64).is_finite(),
@@ -109,12 +132,16 @@ impl Draft {
             openings: Vec::with_capacity(self.count - 1),
             tags: Vec::new(),
             error: None,
-            gap: self.spacing - resolved.width,
+            spacing: step.abs(),
+            gap: step.abs() - resolved.width,
         };
         for i in 1..self.count {
-            let delta = step * i as f64;
             let mut parameters = source.clone();
-            parameters.offset += delta;
+            parameters.offset = if i + 1 == self.count {
+                last_offset.unwrap_or(source.offset + step * i as f64)
+            } else {
+                source.offset + step * i as f64
+            };
             ensure(parameters.offset.is_finite(), "Array offset overflow")?;
             let opening = Opening::new("core.opening", parameters);
             let check = (|| -> Result<()> {
@@ -268,23 +295,56 @@ impl DesktopApp {
                     ui.add(egui::DragValue::new(&mut draft.count).range(2..=256));
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Centre-to-centre spacing (m)");
-                    ui.add(
-                        egui::DragValue::new(&mut draft.spacing)
-                            .speed(0.05)
-                            .max_decimals(3),
-                    );
+                    if ui
+                        .selectable_label(draft.last_clearance.is_none(), "Fixed spacing")
+                        .clicked()
+                    {
+                        draft.last_clearance = None;
+                    }
+                    if ui
+                        .selectable_label(draft.last_clearance.is_some(), "Fit to wall end")
+                        .clicked()
+                        && draft.last_clearance.is_none()
+                    {
+                        draft.last_clearance = Some("0.5".into());
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label("Toward host");
                     ui.selectable_value(&mut draft.toward_end, false, "Start");
                     ui.selectable_value(&mut draft.toward_end, true, "End");
                 });
+                ui.horizontal(|ui| {
+                    if let Some(clearance) = &mut draft.last_clearance {
+                        let label = ui.label("Last jamb clearance (m)");
+                        ui.add(
+                            egui::TextEdit::singleline(clearance)
+                                .id(egui::Id::new("opening_array_last_clearance"))
+                                .char_limit(64)
+                                .desired_width(70.0),
+                        )
+                        .labelled_by(label.id)
+                        .on_hover_text("Distance from the last copy to the selected wall end");
+                    } else {
+                        ui.label("Centre-to-centre spacing (m)");
+                        ui.add(
+                            egui::DragValue::new(&mut draft.spacing)
+                                .speed(0.05)
+                                .max_decimals(3),
+                        );
+                    }
+                });
                 if draft.source_tag(self.editor.document.model()).is_some() {
                     ui.checkbox(&mut draft.copy_tag, "Copy tag in this plan");
                 }
                 let valid = match draft.preview(self.editor.document.model()) {
                     Ok(preview) => {
+                        if draft.last_clearance.is_some() {
+                            ui.label(format!(
+                                "Centre-to-centre spacing: {:.3} m",
+                                preview.spacing
+                            ));
+                        }
                         ui.label(format!("Clear gap: {:.3} m", preview.gap));
                         if let Some(error) = preview.error {
                             ui.colored_label(theme::ERROR, error);

@@ -141,6 +141,11 @@ the working document. The File menu stays open while its path is edited.
 
 ## States and component rules
 
+Architecture commands fit in two rows within the ribbon. Switching between
+Architecture and Modify | Walls preserves the plan canvas bounds and camera at
+1280×800 / 100% and 1000×650 / 150%. The ribbon scrolls horizontally when the
+window is narrower than its command groups.
+
 Documents containing extension envelopes show a persistent **Incomplete view**
 warning. **Inspect preserved data** opens Details with a virtualized read-only
 entity list, owner/version availability, stable IDs and a bounded JSON preview.

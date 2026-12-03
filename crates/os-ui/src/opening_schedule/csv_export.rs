@@ -1,4 +1,4 @@
-//! Bounded reports from committed saved opening schedules.
+//! Bounded reports from committed saved room and opening schedules.
 use super::*;
 use std::{
     io::Write,
@@ -47,10 +47,6 @@ fn report(model: &Model, id: Id) -> Result<(Vec<u8>, Vec<String>, usize)> {
         .get(&id)
         .ok_or_else(|| Error::Invalid("Saved schedule is missing".into()))?
         .parameters;
-    os_core::ensure(
-        definition.category != ScheduleCategory::RoomFinish,
-        "CSV export requires a saved Door, Window or All opening schedule",
-    )?;
     let table = instance_table(model, id)?;
     // Schedule labels already carry the dimension units.
     let columns = table.columns;
@@ -69,7 +65,12 @@ fn report(model: &Model, id: Id) -> Result<(Vec<u8>, Vec<String>, usize)> {
         record(
             row.iter()
                 .zip(&definition.columns)
-                .map(|(value, column)| cell(value, numeric_field(*column).is_none()))
+                .map(|(value, column)| {
+                    cell(
+                        value,
+                        *column != ScheduleColumn::Area && numeric_field(*column).is_none(),
+                    )
+                })
                 .collect(),
         )?;
     }
@@ -175,22 +176,26 @@ impl ExportDraft {
             ReportKind::Instances => report(app.editor.document.model(), schedule)?,
             ReportKind::Quantities => quantity_report(app.editor.document.model(), schedule)?,
         };
+        let definition = app.editor.document.model().schedules[&schedule]
+            .parameters
+            .clone();
+        let path = match kind {
+            ReportKind::Instances if definition.category == ScheduleCategory::RoomFinish => {
+                "room-finish-schedule.csv"
+            }
+            ReportKind::Instances => "opening-schedule.csv",
+            ReportKind::Quantities => "opening-quantities.csv",
+        };
         Ok(Self {
             kind,
             session: app.editor.document.session_id(),
             revision: app.editor.document.revision(),
             schedule,
-            definition: app.editor.document.model().schedules[&schedule]
-                .parameters
-                .clone(),
+            definition,
             bytes,
             columns,
             rows,
-            path: match kind {
-                ReportKind::Instances => "opening-schedule.csv",
-                ReportKind::Quantities => "opening-quantities.csv",
-            }
-            .into(),
+            path: path.into(),
             replace: false,
             error: None,
         })
@@ -221,17 +226,19 @@ impl ExportDraft {
 
 impl DesktopApp {
     pub(super) fn schedule_csv_action(&mut self, ui: &mut egui::Ui) {
-        if let Some(id) = self.opening_schedule.selected.filter(|id| {
+        if let Some((id, category)) = self.opening_schedule.selected.and_then(|id| {
             self.editor
                 .document
                 .model()
                 .schedules
-                .get(id)
-                .is_some_and(|s| s.parameters.category != ScheduleCategory::RoomFinish)
+                .get(&id)
+                .map(|schedule| (id, schedule.parameters.category))
         }) {
             let result = if ui.button("Export CSV").clicked() {
                 Some(ExportDraft::new(self, id))
-            } else if ui.button("Export quantity CSV").clicked() {
+            } else if category != ScheduleCategory::RoomFinish
+                && ui.button("Export quantity CSV").clicked()
+            {
                 Some(ExportDraft::with_kind(self, id, ReportKind::Quantities))
             } else {
                 None
@@ -258,7 +265,9 @@ impl DesktopApp {
         let mut open = true;
         let mut cancel = false;
         let mut export = false;
+        let room_report = draft.definition.category == ScheduleCategory::RoomFinish;
         let title = match draft.kind {
+            ReportKind::Instances if room_report => "Export room finish schedule CSV",
             ReportKind::Instances => "Export opening schedule CSV",
             ReportKind::Quantities => "Export opening quantity CSV",
         };
@@ -271,6 +280,7 @@ impl DesktopApp {
                 ReportKind::Quantities => format!("{} quantity groups", draft.rows),
             });
             ui.label(match draft.kind {
+                ReportKind::Instances if room_report => "Area in m² to two decimals. Unresolved areas are blank.",
                 ReportKind::Instances => "Report only: metres rounded to three decimals; not lossless model interchange.",
                 ReportKind::Quantities => "Quantity report: metres use three decimals when exact, otherwise shortest round-trip decimals to distinguish exact variants; not lossless model interchange.",
             });

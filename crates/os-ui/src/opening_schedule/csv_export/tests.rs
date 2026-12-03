@@ -231,7 +231,10 @@ fn quantity_exact_variants_identity_legacy_filter_order_and_csv_parity() {
                 parsed[1..],
                 groups.iter().map(QuantityRow::cells).collect::<Vec<_>>()
             );
-            assert_eq!(groups.iter().map(|g| g.count).sum::<usize>(), rows.len());
+            assert_eq!(
+                groups.iter().map(|g| g.members.len()).sum::<usize>(),
+                rows.len()
+            );
             assert_eq!(count, groups.len());
             if threshold == 99.0 {
                 assert_eq!(parsed.len(), 1);
@@ -429,7 +432,11 @@ fn csv_saved_categories_match_report_filters_sort_columns_and_effective_values()
         }
     }
     let (app, id) = saved(ScheduleCategory::RoomFinish);
-    assert!(report(app.editor.document.model(), id).is_err());
+    let draft = ExportDraft::new(&app, id).unwrap();
+    assert_eq!(draft.path, "room-finish-schedule.csv");
+    assert_eq!(draft.rows, 0);
+    assert_eq!(parse(&draft.bytes), vec![draft.columns]);
+    assert!(ExportDraft::with_kind(&app, id, ReportKind::Quantities).is_err());
     assert!(report(app.editor.document.model(), Id::new()).is_err());
 }
 
@@ -610,7 +617,7 @@ fn dialog_cancel(kind: ReportKind) {
 }
 
 #[test]
-fn csv_action_is_only_visible_for_saved_opening_schedules() {
+fn csv_actions_offer_instances_for_saved_definitions_and_quantities_for_openings() {
     for category in [
         ScheduleCategory::Door,
         ScheduleCategory::Window,
@@ -627,9 +634,12 @@ fn csv_action_is_only_visible_for_saved_opening_schedules() {
                 egui::CentralPanel::default().show(ctx, |ui| app.schedule_csv_action(ui));
             });
             let visible = output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Export CSV"));
-            assert_eq!(visible, !live && category != ScheduleCategory::RoomFinish);
+            assert_eq!(visible, !live);
             let quantities = output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Export quantity CSV"));
-            assert_eq!(quantities, visible);
+            assert_eq!(
+                quantities,
+                !live && category != ScheduleCategory::RoomFinish
+            );
         }
     }
 }
@@ -706,5 +716,128 @@ fn quantity_report_caps_encoded_output_and_escapes_line_breaks() {
             .unwrap_err()
             .to_string()
             .contains("16 MiB")
+    );
+}
+
+#[test]
+fn room_finish_csv_uses_shared_phase_order_area_and_safe_text() {
+    use os_model::{ElementLifecycle, PhaseFilter, SchedulePhase};
+    let (app, first, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    let second = *model.rooms.keys().find(|&&room| room != first).unwrap();
+    let prior = model.existing_phase().unwrap();
+    let target = model.latest_phase().unwrap();
+    for (room, created_in) in [(first, target), (second, prior)] {
+        model.element_lifecycles.insert(
+            room,
+            ElementLifecycle {
+                created_in,
+                demolished_in: None,
+            },
+        );
+    }
+    let p = &mut model.rooms.get_mut(&first).unwrap().parameters;
+    p.name = "Zulu".into();
+    p.floor_finish = Some("=Stone, \"A\"".into());
+    let p = &mut model.rooms.get_mut(&second).unwrap().parameters;
+    p.name = "Alpha".into();
+    p.seed = os_core::Point2::new(-2., -2.);
+    for (filter, sort, names) in [
+        (
+            PhaseFilter::ShowAll,
+            ScheduleSort::Area,
+            vec!["Zulu", "Alpha"],
+        ),
+        (
+            PhaseFilter::ShowAll,
+            ScheduleSort::Name,
+            vec!["Alpha", "Zulu"],
+        ),
+        (PhaseFilter::ShowNew, ScheduleSort::Name, vec!["Zulu"]),
+        (PhaseFilter::ShowExisting, ScheduleSort::Name, vec!["Alpha"]),
+    ] {
+        let def = &mut model.schedules.get_mut(&id).unwrap().parameters;
+        def.phase = SchedulePhase::PhaseAware {
+            target: Some(target),
+            filter,
+        };
+        def.columns = vec![
+            ScheduleColumn::Area,
+            ScheduleColumn::Name,
+            ScheduleColumn::FloorFinish,
+        ];
+        def.sort = sort;
+        let table = instance_table(&model, id).unwrap();
+        let (bytes, columns, count) = report(&model, id).unwrap();
+        let decoded = parse(&bytes);
+        assert_eq!(columns, table.columns);
+        assert_eq!(decoded[0], columns);
+        assert_eq!(count, names.len());
+        assert_eq!(
+            decoded[1..]
+                .iter()
+                .map(|r| r[1].as_str())
+                .collect::<Vec<_>>(),
+            names
+        );
+        let mut expected = table.rows;
+        for row in &mut expected {
+            if row[1] == "Zulu" {
+                assert_eq!(row[0], "12.00");
+                assert_eq!(row[2], "=Stone, \"A\"");
+                row[2].insert(0, '\'');
+            } else {
+                assert!(row[0].is_empty());
+            }
+        }
+        assert_eq!(decoded[1..], expected);
+    }
+}
+
+#[test]
+fn room_finish_csv_rounds_complete_semicircle_area_from_analytic_paths() {
+    use os_core::Point2;
+    use os_model::{Room, RoomSeparationLine, RoomSeparationLineParams, Wall, WallPath};
+    let (app, first, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    let center = Point2::new(20., 0.);
+    let arc = WallPath::CircularArc {
+        center,
+        radius: 2.5,
+        start_angle_rad: 0.,
+        signed_sweep_rad: std::f64::consts::PI,
+    };
+    let level = model.rooms[&first].parameters.level;
+    let mut wall = crate::default_wall(level);
+    wall.path = arc;
+    let wall = Wall::new(os_walls::WALL_TYPE, wall);
+    model.walls.insert(wall.id(), wall);
+    for (start, end) in [(arc.end(), center), (center, arc.start())] {
+        let line = RoomSeparationLine::new(
+            "core.room_separation_line",
+            RoomSeparationLineParams { level, start, end },
+        );
+        model.room_separation_lines.insert(line.id(), line);
+    }
+    let mut room = model.rooms[&first].parameters.clone();
+    room.name = "Apse".into();
+    room.number = "301".into();
+    room.seed = Point2::new(20., 1.);
+    let faces =
+        os_geometry::rooms::derive_path_faces(&model.room_boundary_paths(level).unwrap()).unwrap();
+    let face = faces.assign_seed(room.seed).unwrap();
+    assert_ne!(format!("{:.2}", face.polygon_area_m2.unwrap()), "9.82");
+    room.boundary_signature = face.key.as_signature().to_vec();
+    let room = Room::new("core.room", room);
+    model.rooms.insert(room.id(), room);
+    model.schedules.get_mut(&id).unwrap().parameters.columns =
+        vec![ScheduleColumn::Name, ScheduleColumn::Area];
+    let table = instance_table(&model, id).unwrap();
+    let decoded = parse(&report(&model, id).unwrap().0);
+    assert_eq!(decoded[1..], table.rows);
+    assert!(
+        decoded[1..]
+            .iter()
+            .any(|row| row[0] == "Apse" && row[1] == "9.82")
     );
 }

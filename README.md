@@ -11,8 +11,9 @@ The project aims to provide a practical alternative for parametric building desi
 OpenStructure has a 13-package Rust workspace with a native egui/eframe desktop,
 typed semantic model, atomic edits and bounded snapshot undo/redo, versioned
 `.osb` storage, restricted IFC4 exchange, and a depth-buffered 3D viewport with
-matching entity selection. The current native model is schema 83, with ordered
-live floor-plan graphics rules for walls, doors, windows and slabs.
+matching entity selection. The current native model is schema 86, with paired
+casement windows and ordered floor-plan graphics rules for walls, doors,
+windows and slabs.
 
 Native authoring now includes straight and circular walls, bounded straight-wall
 joins, hosted doors and windows, floors, ceilings, roofs, stairs, columns,
@@ -44,7 +45,7 @@ The [B/C development baseline](docs/bc-baseline-audit.md) is verified on Windows
 The optional `external-plugins` build supports explicit directory installation,
 a minimal plugin manager, a bounded Wasm runtime, descriptor-driven tools,
 background commands/geometry, cancellation/stale-result protection, and staged
-project opening. Native full-model plugins require API 63/schema 83; generic API
+project opening. Native full-model plugins require API 66/schema 86. Generic API
 2/container 2 remain unchanged. Independently built [Rust Wall](examples/rust-wall/README.md)
 and [Rust column](examples/rust-column/README.md) examples exercise authoring,
 geometry, history, native storage and missing-provider preservation without
@@ -59,9 +60,10 @@ exact provider requirements, and versioned plan settings. Opening a file never
 installs or automatically executes a plugin from that file.
 
 Typed opening properties independently inherit, pin or reset dimensions.
-Selected jamb handles resize with the opposite jamb fixed; the center grip
-still moves the whole opening. Drafts do not mutate the model or 3D scene.
-Native full-model plugins require API 63/schema 83; generic API 2/container 2
+Selected jamb handles resize with the opposite jamb fixed, and the center grip
+moves the whole opening. Paired doors and paired casement windows support
+independent leaf and sash angle editing in plan. Drafts update the canvas preview.
+Native full-model plugins require API 66/schema 86. Generic API 2 and container 2
 remain unchanged.
 Schema 35 adds independent floor/wall/ceiling project material assignments to rooms,
 live material-name-plus-code schedule cells, and subdued floor RGB fills in resolved
@@ -104,8 +106,9 @@ one undoable edit. Windows, shared dimensions and wall apertures are unchanged;
 orientation follows the wall's stored start→end direction.
 
 Schema 9 added [native floors/slabs](docs/native-floor-slabs.md), with later
-support for bounded holes. Boundaries remain straight-edged and horizontal;
-slopes, layered assemblies, wall joins, and IFC slab exchange remain future work.
+support for bounded holes. IFC4 preserves supported horizontal slab outlines,
+cutouts, thickness, storey offsets, materials and lifecycle assignments. Slopes,
+layered assemblies and wall joins remain future work.
 
 Schema 7 introduced [native aligned dimensions](docs/native-dimensions.md): a
 three-click plan tool, live wall-endpoint measurements, editable offsets and

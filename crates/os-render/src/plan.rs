@@ -53,6 +53,29 @@ pub const MAX_PLAN_FLOOR_TRIANGLES: usize = 50_000;
 
 /// Compute polygon area after translating to the first vertex. This avoids
 /// catastrophic cancellation from large absolute plan coordinates.
+fn room_area_matches(boundary: &[Point2], measured: f64, polygon: Option<f64>) -> bool {
+    let area = polygon_area(boundary);
+    let expected = polygon.unwrap_or(measured);
+    if !area.is_finite()
+        || area <= 0.0
+        || !expected.is_finite()
+        || expected <= 0.0
+        || (area - expected).abs() > 1e-8_f64.max(area * 1e-8)
+    {
+        return false;
+    }
+    if polygon.is_none() {
+        return true;
+    }
+    let perimeter = boundary
+        .iter()
+        .zip(boundary.iter().cycle().skip(1))
+        .map(|(a, b)| a.distance(*b))
+        .sum::<f64>();
+    let tolerance = 2.0 * (os_model::WALL_DISPLAY_SAGITTA + os_geometry::rooms::ROOM_TOLERANCE);
+    perimeter.is_finite() && (area - measured).abs() <= perimeter * tolerance
+}
+
 fn polygon_area(boundary: &[Point2]) -> f64 {
     let Some(origin) = boundary.first() else {
         return 0.0;
@@ -152,6 +175,8 @@ pub struct PlanRoomItem {
     pub seed: Point2,
     pub boundary: Vec<Point2>,
     pub area_m2: f64,
+    /// Area of the drawn polygon when the reported measurement uses analytic paths.
+    pub polygon_area_m2: Option<f64>,
     /// Persisted topology identity. Geometry is derived from current boundaries.
     pub boundary_signature: Vec<(Id, bool)>,
     /// A missing/ambiguous enclosure remains visible as a diagnostic, not a stale polygon.
@@ -163,6 +188,7 @@ pub struct PlanRoomItem {
 pub struct PlanRoomFace {
     pub boundary: Vec<Point2>,
     pub area_m2: f64,
+    pub polygon_area_m2: Option<f64>,
     pub boundary_signature: Vec<(Id, bool)>,
 }
 
@@ -979,12 +1005,8 @@ impl PlanDrawing {
                 "invalid room plan geometry",
             )?;
             if room.boundary.len() >= 3 && room.diagnostic.is_none() {
-                let boundary_area = polygon_area(&room.boundary);
                 ensure(
-                    boundary_area.is_finite()
-                        && boundary_area > 0.0
-                        && (boundary_area - room.area_m2).abs()
-                            <= 1e-8_f64.max(boundary_area * 1e-8),
+                    room_area_matches(&room.boundary, room.area_m2, room.polygon_area_m2),
                     "room area does not match its boundary",
                 )?;
             }
@@ -992,6 +1014,7 @@ impl PlanDrawing {
                 (room.boundary.len() >= 3 && room.area_m2 > 0.0 && room.diagnostic.is_none())
                     || (room.boundary.is_empty()
                         && room.area_m2 == 0.0
+                        && room.polygon_area_m2.is_none()
                         && room.diagnostic.is_some()),
                 "room plan needs either a boundary or an enclosure diagnostic",
             )?;
@@ -1016,16 +1039,13 @@ impl PlanDrawing {
         let mut signatures = BTreeSet::new();
         for face in &faces {
             let signature: Vec<_> = face.boundary_signature.clone();
-            let area = polygon_area(&face.boundary);
             ensure(
                 face.boundary.len() >= 3
                     && face.boundary.len() <= 4096
                     && face.boundary.iter().all(|p| p.is_finite())
                     && face.area_m2.is_finite()
                     && face.area_m2 > 0.0
-                    && area.is_finite()
-                    && area > 0.0
-                    && (area - face.area_m2).abs() <= 1e-8_f64.max(area * 1e-8)
+                    && room_area_matches(&face.boundary, face.area_m2, face.polygon_area_m2)
                     && (3..=1024).contains(&signature.len())
                     && signature.iter().all(|(id, _)| !id.0.is_nil())
                     && signature

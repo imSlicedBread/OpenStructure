@@ -1,7 +1,7 @@
 //! Plan contours of the same authored extrusion solids used in 3D.
 use crate::{
     SurfaceIdentity, openings,
-    plan::{PlanRange, PlanRole},
+    plan::{PlanRange, PlanRole, vertical_span_role},
 };
 use os_core::{Point2, Result};
 use os_model::{ResolvedOpening, WallParams};
@@ -33,16 +33,8 @@ pub fn plan_edges(
             .iter()
             .map(|v| v.z)
             .fold(f64::NEG_INFINITY, f64::max);
-        if max_z <= range.depth || min_z >= range.top || min_z > range.cut {
+        let Some(role) = vertical_span_role(min_z, max_z, range)? else {
             continue;
-        }
-        let cut = min_z <= range.cut && max_z > range.cut;
-        let role = if cut {
-            PlanRole::Cut
-        } else if max_z > range.bottom {
-            PlanRole::Projected
-        } else {
-            PlanRole::Depth
         };
         let profile: Vec<_> = solid
             .profile
@@ -51,7 +43,7 @@ pub fn plan_edges(
             .map(|(i, p)| Point2::new(p.x, mesh.vertices[i].z))
             .collect();
         let mut spans = Vec::new();
-        if cut {
+        if role == PlanRole::Cut {
             for (a, b) in profile.iter().zip(profile.iter().cycle().skip(1)).take(n) {
                 if (a.y <= range.cut && range.cut < b.y) || (b.y <= range.cut && range.cut < a.y) {
                     spans.push(a.x + (range.cut - a.y) * (b.x - a.x) / (b.y - a.y));
@@ -61,10 +53,15 @@ pub fn plan_edges(
         } else {
             // Union the horizontal extents of triangles clipped to the view's
             // vertical band; a concave profile may yield several disjoint spans.
+            let (bottom, top) = if role == PlanRole::Overhead {
+                (range.cut, range.top)
+            } else {
+                (range.depth, range.cut)
+            };
             let mut intervals = Vec::new();
             for t in crate::floors::triangulate_floor(&solid.profile)? {
                 let mut polygon: Vec<_> = t.iter().map(|i| profile[*i as usize]).collect();
-                for (z, above) in [(range.depth, true), (range.cut, false)] {
+                for (z, above) in [(bottom, true), (top, false)] {
                     let mut clipped = Vec::new();
                     for (a, b) in polygon
                         .iter()

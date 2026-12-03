@@ -115,26 +115,163 @@ fn begin(h: &mut Harness) {
 }
 
 #[test]
-fn paired_doors_assignment_explicit_reset_atomic_history_both_dpis() {
-    for profile in 0..2 {
-        let (mut h, source, destination, ids) =
-            fixture(profile, OpeningKind::Door, false, 0., true);
-        let mut model = h.app.editor.document.model().clone();
-        model
-            .opening_types
-            .get_mut(&source)
-            .unwrap()
-            .parameters
-            .family
-            .door_leaves = os_model::DoorLeaves::Paired {
-            active_fraction: 0.6,
+fn opening_type_assignment_pick_from_plan_cancel_preview_apply_and_undo_both_dpis() {
+    for profile in 0..PROFILES.len() {
+        let (mut h, original_type, destination, targets) =
+            fixture(profile, OpeningKind::Window, false, 0., true);
+        let mut before = h.app.editor.document.model().clone();
+        let mut params = before.openings[&targets[0]].parameters.clone();
+        params.offset = 6.35;
+        params.definition = OpeningDefinition::Typed {
+            type_id: destination,
         };
-        for id in &ids {
-            model.openings.get_mut(id).unwrap().parameters.open_state =
+        let source = Opening::new("core.opening", params.clone());
+        let source_id = source.id();
+        before.openings.insert(source_id, source);
+
+        // This visible window has no project type to sample.
+        params.offset = 3.2;
+        params.definition = OpeningDefinition::Legacy {
+            kind: OpeningKind::Window,
+            width: 0.75,
+            height: 1.2,
+            sill: 0.9,
+        };
+        let legacy = Opening::new("core.opening", params);
+        let legacy_id = legacy.id();
+        before.openings.insert(legacy_id, legacy);
+
+        h.app.editor.document = Document::from_model(before.clone()).unwrap();
+        h.app
+            .editor
+            .pending_geometry
+            .extend([h.wall, source_id, legacy_id]);
+        h.app.editor.regenerate().unwrap();
+        h.app.plans.poll(&h.app.editor);
+        h.app.focus_plan(Some(h.view));
+        h.app.select_area(targets.iter().copied().collect());
+        h.settle();
+        h.app.plans.cameras.insert(
+            h.view,
+            PlanCamera {
+                center: Point2::new(4., 0.),
+                pixels_per_metre: 22.,
+            },
+        );
+        h.frame(vec![]);
+        let selection = h.app.selected_ids.clone();
+        let primary = h.app.selected;
+        let history = h.app.editor.document.history_stats();
+
+        begin(&mut h);
+        choose(&mut h, original_type);
+        h.text_click("Pick type from plan");
+        assert!(!h.has_text("Apply type"));
+        for point in [
+            h.point(Point2::new(0., -2.)),
+            h.opening_point(legacy_id, 3.2),
+        ] {
+            h.click(point);
+            h.frame(vec![]);
+            assert!(!h.has_text("Apply type"));
+            assert!(
+                h.app
+                    .plans
+                    .opening_type_assignment
+                    .as_ref()
+                    .unwrap()
+                    .picking_source
+            );
+            assert_eq!(h.app.selected_ids, selection);
+            assert_eq!(h.app.selected, primary);
+        }
+        h.frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        h.frame(vec![]);
+        assert!(h.app.plans.opening_type_assignment.is_none());
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        assert_eq!(h.app.selected_ids, selection);
+        assert_eq!(h.app.selected, primary);
+
+        begin(&mut h);
+        choose(&mut h, original_type);
+        assert!(h.has_text("0 instance(s) will change"));
+        h.text_click("Pick type from plan");
+        h.click(h.opening_point(source_id, 6.35));
+        h.frame(vec![]);
+        assert!(h.has_text("Apply type"));
+        assert!(h.has_text("2 instance(s) will change"));
+        let draft = h.app.plans.opening_type_assignment.as_ref().unwrap();
+        assert_eq!(draft.destination, destination);
+        assert!(!draft.picking_source);
+        assert!(targets.iter().all(|id| draft.contains(*id)));
+        assert!(!draft.contains(source_id));
+        assert_eq!(
+            draft.preview.as_ref().unwrap().commands.len(),
+            targets.len()
+        );
+        assert_eq!(h.app.selected_ids, selection);
+        assert_eq!(h.app.selected, primary);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+
+        h.text_click("Apply type");
+        h.settle();
+        let mut expected = before.clone();
+        for id in &targets {
+            expected.openings.get_mut(id).unwrap().parameters.definition =
+                OpeningDefinition::Typed {
+                    type_id: destination,
+                };
+        }
+        assert_eq!(h.app.editor.document.model(), &expected);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        assert_eq!(h.app.selected_ids, selection);
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &before);
+    }
+}
+
+#[test]
+fn paired_opening_assignment_explicit_reset_atomic_history_both_dpis() {
+    for (profile, kind) in (0..2)
+        .flat_map(|profile| [OpeningKind::Door, OpeningKind::Window].map(|kind| (profile, kind)))
+    {
+        let (mut h, source, destination, ids) = fixture(profile, kind, false, 0., true);
+        let mut model = h.app.editor.document.model().clone();
+        let ty = &mut model.opening_types.get_mut(&source).unwrap().parameters;
+        let open_state = match kind {
+            OpeningKind::Door => {
+                ty.family.door_leaves = os_model::DoorLeaves::Paired {
+                    active_fraction: 0.6,
+                };
                 os_model::OpeningState::DoorPairAngles {
                     active_degrees: 30.,
                     inactive_degrees: 60.,
+                }
+            }
+            OpeningKind::Window => {
+                ty.window_operation = os_model::WindowOperation::PairedCasement {
+                    start_fraction: 0.6,
+                    mullion_width: 0.04,
                 };
+                os_model::OpeningState::CasementPairAngles {
+                    start_degrees: 30.,
+                    end_degrees: 60.,
+                }
+            }
+        };
+        for id in &ids {
+            model.openings.get_mut(id).unwrap().parameters.open_state = open_state;
         }
         h.app.editor.document = Document::from_model(model).unwrap();
         h.app.editor.pending_geometry.extend(ids.iter().copied());
@@ -155,7 +292,7 @@ fn paired_doors_assignment_explicit_reset_atomic_history_both_dpis() {
                 .preview
                 .is_err()
         );
-        h.text_click("Reset paired poses to Default");
+        h.text_click("Reset incompatible opening poses to Default");
         assert!(
             h.app
                 .plans
@@ -218,8 +355,9 @@ fn opening_type_assignment_egui_preview_commit_history_straight_and_signed_arcs(
                     .unwrap();
                 assert_eq!(preview.commands.len(), ids.len());
                 let context = h.app.editor.native_plan_context(h.view).unwrap();
-                let preview_items = preview.drawing.items(context).unwrap().to_vec();
-                let preview_lines = preview.drawing.provider_lines(context).unwrap().to_vec();
+                let plan = preview.plan.as_ref().unwrap();
+                let preview_items = plan.drawing.items(context).unwrap().to_vec();
+                let preview_lines = plan.drawing.provider_lines(context).unwrap().to_vec();
                 assert!(!preview_items.is_empty());
                 let rect = h.app.plans.canvas_rect.unwrap();
                 let camera = h.app.plans.cameras[&h.view];
@@ -716,7 +854,10 @@ fn opening_type_assignment_accepts_256_across_hosts_and_commits_only_changes() {
     draft.destination = destination;
     let candidate = draft.candidate(&model).unwrap();
     assert_eq!(candidate.commands.len(), 224);
-    assert_eq!(candidate.hosts, hosts.iter().copied().collect());
+    assert_eq!(
+        candidate.plan.as_ref().unwrap().hosts,
+        hosts.iter().copied().collect()
+    );
     h.app.plans.opening_type_assignment = Some(draft);
     h.app.apply_opening_type_assignment().unwrap();
     assert_eq!(h.app.editor.document.history_stats().undo_entries, 1);

@@ -682,7 +682,7 @@ mod tests {
         let other_door_lines: Vec<_> = other_view
             .provider_lines(other_context)
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|line| line.entity == door_id)
             .collect();
         assert!(!other_door_lines.is_empty());

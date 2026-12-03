@@ -1,6 +1,825 @@
 //! Opening-tag acceptance through the existing desktop egui frame harness.
 
 #[test]
+fn schedule_mark_cells_and_ad_hoc_rows_edit_live_instance_marks() {
+    use os_model::{
+        OpeningTag, OpeningTagLabelPreset, OpeningTagParams, Schedule, ScheduleCategory,
+        ScheduleColumn, ScheduleParams,
+    };
+
+    let enter_text = |h: &mut Harness, text: &str| {
+        let field = h
+            .ctx
+            .read_response(egui::Id::new("opening_schedule_text_value"))
+            .unwrap();
+        h.click_at(field.rect.center());
+        h.frame(vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text(text.into()),
+        ]);
+    };
+
+    for (size, scale) in PROFILES {
+        let (mut h, view, opening) = setup(size, scale);
+        let mut definition = ScheduleParams::new("Door mark schedule", ScheduleCategory::Door);
+        definition.columns = vec![ScheduleColumn::Name, ScheduleColumn::Mark];
+        let schedule = Schedule::new("core.schedule", definition);
+        let schedule_id = schedule.id();
+        let tag = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                view,
+                opening,
+                label_preset: OpeningTagLabelPreset::Mark,
+                position: Point2::new(1.5, 2.),
+            },
+        );
+        h.app
+            .editor
+            .commands(
+                "Mark schedule fixtures",
+                vec![
+                    Command::SetOpeningMark {
+                        id: opening,
+                        mark: Some("D-017".into()),
+                    },
+                    Command::AddSchedule(schedule),
+                    Command::AddOpeningTag(tag.clone()),
+                ],
+            )
+            .unwrap();
+        h.app.select(Some(opening));
+        h.settle_plan();
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let scene = h.app.editor.scene.clone();
+
+        h.click("View");
+        h.click("Door/window schedule");
+        h.click("All openings (live)");
+        h.click("Door mark schedule");
+        h.click("D-017");
+        enter_text(&mut h, " padded");
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Apply mark");
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        assert!(h.visible_text_rect("Cancel mark").is_some());
+
+        enter_text(&mut h, "D-025");
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Apply mark");
+        h.settle_plan();
+        let after = h.app.editor.document.model().clone();
+        assert_eq!(after.opening_mark(opening), Some("D-025"));
+        assert_eq!(h.app.opening_mark_draft, "D-025");
+        assert_eq!(after.openings, before.openings);
+        assert_eq!(h.app.editor.scene, scene);
+        assert_eq!(tag.parameters.label(&after).0, "D-025");
+        let table = crate::opening_schedule::paper_table(&after, schedule_id).unwrap();
+        assert_eq!(table.rows[0][1], "D-025");
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.editor.redo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &after);
+        h.settle_plan();
+
+        let edited_history = h.app.editor.document.history_stats();
+        h.click("D-025");
+        h.click("Apply mark");
+        assert_eq!(h.app.editor.document.history_stats(), edited_history);
+        if h.visible_text_rect("Cancel mark").is_some() {
+            h.click("Cancel mark");
+        }
+
+        h.click("D-025");
+        enter_text(&mut h, "Uncommitted");
+        h.click("Door mark schedule");
+        h.click("All openings (live)");
+        assert_eq!(h.app.editor.document.model(), &after);
+        assert!(h.visible_text_rect("Cancel mark").is_none());
+
+        h.click("Edit mark");
+        enter_text(&mut h, "");
+        h.click("Apply mark");
+        h.settle_plan();
+        assert_eq!(h.app.editor.document.model().opening_mark(opening), None);
+        assert_eq!(
+            tag.parameters.label(h.app.editor.document.model()).0,
+            "Unmarked"
+        );
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 2
+        );
+
+        h.click("All openings (live)");
+        h.click("Door mark schedule");
+        h.click("Set mark…");
+        assert!(h.visible_text_rect("Cancel mark").is_some());
+        h.click("Cancel mark");
+    }
+}
+
+#[test]
+fn renumber_openings_preserves_unselected_marks_and_updates_live_labels() {
+    use os_model::{
+        Opening, OpeningDefinition, OpeningKind, OpeningTag, OpeningTagLabelPreset,
+        OpeningTagParams, Schedule, ScheduleCategory, ScheduleColumn, ScheduleParams, Wall,
+        WallPath,
+    };
+
+    for (size, scale) in PROFILES {
+        let (mut h, view, left) = setup(size, scale);
+        let wall = Wall::new(
+            os_walls::WALL_TYPE,
+            WallParams {
+                name: "Numbering wall".into(),
+                path: WallPath::Straight {
+                    start: Point2::new(0., 6.),
+                    end: Point2::new(16., 6.),
+                },
+                height: 3.,
+                thickness: 0.2,
+                level: h.app.active_level,
+                material: None,
+            },
+        );
+        let source = h.app.editor.document.model().openings[&left]
+            .parameters
+            .clone();
+        let placed = |name: &str, offset, definition| {
+            let mut p = source.clone();
+            p.name = name.into();
+            p.host = wall.id();
+            p.offset = offset;
+            p.definition = definition;
+            Opening::new("core.opening", p)
+        };
+        let right = placed("Right door", 5., source.definition.clone());
+        let hidden = placed("Hidden door", 9., source.definition.clone());
+        let window = placed(
+            "Window",
+            13.,
+            OpeningDefinition::Legacy {
+                kind: OpeningKind::Window,
+                width: 1.,
+                height: 1.2,
+                sill: 0.8,
+            },
+        );
+        let right_id = right.id();
+        let hidden_id = hidden.id();
+        let window_id = window.id();
+        let tag = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                view,
+                opening: left,
+                position: Point2::new(1.5, 2.),
+                label_preset: OpeningTagLabelPreset::Mark,
+            },
+        );
+        let mut schedule_params = ScheduleParams::new("Door list", ScheduleCategory::Door);
+        schedule_params.columns = vec![ScheduleColumn::Name, ScheduleColumn::Mark];
+        let schedule = Schedule::new("core.schedule", schedule_params);
+        let schedule_id = schedule.id();
+        h.app
+            .editor
+            .commands(
+                "Renumbering fixtures",
+                vec![
+                    Command::AddWall(wall),
+                    Command::AddOpening(right),
+                    Command::AddOpening(hidden),
+                    Command::AddOpening(window),
+                    Command::SetOpeningMark {
+                        id: right_id,
+                        mark: Some("D-002".into()),
+                    },
+                    Command::SetOpeningMark {
+                        id: hidden_id,
+                        mark: Some("d-001".into()),
+                    },
+                    Command::SetOpeningMark {
+                        id: window_id,
+                        mark: Some("D-002".into()),
+                    },
+                    Command::SetPlanHiddenOpenings {
+                        view,
+                        hidden: [hidden_id].into(),
+                    },
+                    Command::AddOpeningTag(tag.clone()),
+                    Command::AddSchedule(schedule),
+                ],
+            )
+            .unwrap();
+        h.app.select(None);
+        h.settle_plan();
+        h.frame(vec![]);
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let scene = h.app.editor.scene.clone();
+        h.click("View");
+        h.click("Renumber openings…");
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Cancel opening marks");
+        assert_eq!(h.app.editor.document.history_stats(), history);
+
+        h.click("Renumber openings…");
+        h.app
+            .editor
+            .command(
+                "Edit document during renumber preview",
+                Command::RenameProject("Renumber stale preview".into()),
+            )
+            .unwrap();
+        let after_external_edit = h.app.editor.document.model().clone();
+        h.settle_plan();
+        assert!(h.visible_text_rect("Apply opening marks").is_none());
+        assert_eq!(h.app.editor.document.model(), &after_external_edit);
+        h.app.editor.undo().unwrap();
+        h.settle_plan();
+        h.click("View");
+
+        h.click("Renumber openings…");
+        h.click("Apply opening marks");
+        h.settle_plan();
+        let after = h.app.editor.document.model().clone();
+        assert_eq!(after.opening_mark(left), Some("D-002"));
+        assert_eq!(after.opening_mark(right_id), Some("D-003"));
+        assert_eq!(after.opening_mark(hidden_id), Some("d-001"));
+        assert_eq!(after.opening_mark(window_id), Some("D-002"));
+        assert_eq!(after.openings, before.openings);
+        assert_eq!(after.opening_tags, before.opening_tags);
+        assert_eq!(tag.parameters.label(&after).0, "D-002");
+        let table = crate::opening_schedule::paper_table(&after, schedule_id).unwrap();
+        assert_eq!(table.columns[1], "Mark");
+        assert!(table.rows.iter().any(|row| row == &["Right door", "D-003"]));
+        assert_eq!(h.app.editor.scene, scene);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+
+        h.click("View");
+        h.click("Renumber openings…");
+        let committed_history = h.app.editor.document.history_stats();
+        if h.visible_text_rect("Apply opening marks").is_some() {
+            h.click("Apply opening marks");
+        }
+        assert_eq!(h.app.editor.document.model(), &after);
+        assert_eq!(h.app.editor.document.history_stats(), committed_history);
+        h.frame(vec![escape()]);
+
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.editor.redo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &after);
+
+        h.app.select(Some(right_id));
+        h.settle_plan();
+        h.click("View");
+        h.click("Renumber openings…");
+        h.click("Selected openings");
+        h.click("D-");
+        h.replace_focused("N-");
+        assert_eq!(h.app.editor.document.model(), &after);
+        h.click("Apply opening marks");
+        h.settle_plan();
+        assert_eq!(
+            h.app.editor.document.model().opening_mark(left),
+            Some("D-002")
+        );
+        assert_eq!(
+            h.app.editor.document.model().opening_mark(right_id),
+            Some("N-001")
+        );
+    }
+}
+
+#[test]
+fn opening_mark_properties_apply_without_changing_name() {
+    for (size, scale) in PROFILES {
+        let (mut h, _, opening) = setup(size, scale);
+        h.app
+            .editor
+            .command(
+                "Seed mark",
+                Command::SetOpeningMark {
+                    id: opening,
+                    mark: Some("Seed mark".into()),
+                },
+            )
+            .unwrap();
+        h.app.select(Some(opening));
+        h.settle_plan();
+        h.frame(vec![]);
+        let original = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        h.click("Seed mark");
+        h.frame(vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                },
+            },
+            egui::Event::Text("Custom-015".into()),
+        ]);
+        assert_eq!(h.app.editor.document.model(), &original);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        h.click("Apply mark");
+        h.settle_plan();
+        let result = h.app.editor.document.model();
+        assert_eq!(result.opening_mark(opening), Some("Custom-015"));
+        assert_eq!(result.openings, original.openings);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        h.settle_plan();
+        assert_eq!(h.app.editor.document.model(), &original);
+    }
+}
+
+#[test]
+fn tag_by_example_copies_the_preset_and_updates_existing_in_one_step() {
+    use os_model::{
+        Opening, OpeningDefinition, OpeningKind, OpeningTag, OpeningTagLabelPreset,
+        OpeningTagParams, Wall, WallPath,
+    };
+
+    for (size, scale) in PROFILES {
+        let (mut h, view, example_opening) = setup(size, scale);
+        let wall = Wall::new(
+            os_walls::WALL_TYPE,
+            WallParams {
+                name: "Tag targets".into(),
+                path: WallPath::Straight {
+                    start: Point2::new(0., 8.),
+                    end: Point2::new(30., 8.),
+                },
+                height: 3.,
+                thickness: 0.2,
+                level: h.app.active_level,
+                material: None,
+            },
+        );
+        let host = wall.id();
+        let opening = h.app.editor.document.model().openings[&example_opening]
+            .parameters
+            .clone();
+        let target_door = |name: &str, offset| {
+            let mut params = opening.clone();
+            params.host = host;
+            params.name = name.into();
+            params.offset = offset;
+            Opening::new("core.opening", params)
+        };
+        let new_target = target_door("New target door", 13.);
+        let existing_target = target_door("Existing target door", 4.);
+        let hidden = target_door("Hidden target door", 22.);
+        let mut window_params = opening;
+        window_params.host = host;
+        window_params.offset = 26.;
+        window_params.name = "Window target".into();
+        window_params.definition = OpeningDefinition::Legacy {
+            kind: OpeningKind::Window,
+            width: 1.,
+            height: 1.2,
+            sill: 0.8,
+        };
+        let window = Opening::new("core.opening", window_params);
+        let new_target_id = new_target.id();
+        let hidden_id = hidden.id();
+        let example = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                view,
+                opening: example_opening,
+                position: Point2::new(2., 2.),
+                label_preset: OpeningTagLabelPreset::InstanceName,
+            },
+        );
+        let existing = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                view,
+                opening: existing_target.id(),
+                position: Point2::new(4.5, 10.),
+                label_preset: OpeningTagLabelPreset::Full,
+            },
+        );
+        h.app
+            .editor
+            .commands(
+                "Tag by example fixtures",
+                vec![
+                    Command::AddWall(wall),
+                    Command::AddOpening(new_target),
+                    Command::AddOpening(existing_target),
+                    Command::AddOpening(hidden),
+                    Command::AddOpening(window),
+                    Command::AddOpeningTag(example.clone()),
+                    Command::AddOpeningTag(existing.clone()),
+                    Command::SetPlanHiddenOpenings {
+                        view,
+                        hidden: [hidden_id].into(),
+                    },
+                ],
+            )
+            .unwrap();
+        h.app.select(Some(example.id()));
+        h.settle_plan();
+        h.frame(vec![]);
+        let before = h.app.editor.document.model().clone();
+        let scene = h.app.editor.scene.clone();
+        let history = h.app.editor.document.history_stats();
+
+        h.click("Tag by Example…");
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Cancel opening tags");
+        assert_eq!(h.app.editor.document.history_stats(), history);
+
+        h.click("Tag by Example…");
+        let mut changed_preset = example.parameters.clone();
+        changed_preset.label_preset = OpeningTagLabelPreset::DimensionsOnly;
+        h.app
+            .editor
+            .command(
+                "Change the example during preview",
+                Command::UpdateOpeningTag {
+                    id: example.id(),
+                    parameters: changed_preset,
+                },
+            )
+            .unwrap();
+        let after_source_change = h.app.editor.document.model().clone();
+        h.settle_plan();
+        assert!(h.visible_text_rect("Apply opening tags").is_none());
+        assert_eq!(h.app.editor.document.model(), &after_source_change);
+        h.app.editor.undo().unwrap();
+        h.app.select(Some(example.id()));
+        h.settle_plan();
+        h.frame(vec![]);
+
+        h.click("Tag by Example…");
+        h.click("Clear selection");
+        h.click("Update existing tags");
+        let empty_batch_history = h.app.editor.document.history_stats();
+        h.click("Apply opening tags");
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), empty_batch_history);
+
+        h.click("Tag by Example…");
+        h.click("Apply opening tags");
+        h.settle_plan();
+        assert_eq!(
+            h.app.editor.document.model().opening_tags.len(),
+            3,
+            "{}",
+            h.app.status
+        );
+        assert_eq!(
+            h.app.editor.document.model().opening_tags[&existing.id()],
+            existing
+        );
+        h.app.editor.undo().unwrap();
+        h.app.select(Some(example.id()));
+        h.settle_plan();
+        h.frame(vec![]);
+
+        h.click("Tag by Example…");
+        h.click("Update existing tags");
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Apply opening tags");
+        h.settle_plan();
+        let after = h.app.editor.document.model().clone();
+        assert_eq!(after.opening_tags.len(), 3);
+        assert_eq!(after.opening_tags[&example.id()], example);
+        let updated = &after.opening_tags[&existing.id()];
+        assert_eq!(updated.parameters.position, existing.parameters.position);
+        assert_eq!(updated.parameters.view, view);
+        assert_eq!(updated.parameters.opening, existing.parameters.opening);
+        assert_eq!(
+            updated.parameters.label_preset,
+            OpeningTagLabelPreset::InstanceName
+        );
+        let created = after
+            .opening_tags
+            .values()
+            .find(|tag| tag.parameters.opening == new_target_id)
+            .unwrap();
+        assert_eq!(
+            created.parameters.label_preset,
+            OpeningTagLabelPreset::InstanceName
+        );
+        assert_eq!(created.parameters.label(&after).0, "New target door");
+        assert_eq!(h.app.editor.scene, scene);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.editor.redo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &after);
+    }
+}
+
+#[test]
+fn tag_all_untagged_respects_view_and_selection_and_commits_one_batch() {
+    use os_model::{
+        Opening, OpeningDefinition, OpeningKind, OpeningTag, OpeningTagParams, PlanViewCrop, Wall,
+        WallPath,
+    };
+
+    for (size, scale) in PROFILES {
+        let (mut h, view, door) = setup(size, scale);
+        let level = h.app.active_level;
+        let host = Wall::new(
+            os_walls::WALL_TYPE,
+            WallParams {
+                name: "Window wall".into(),
+                path: WallPath::Straight {
+                    start: Point2::new(0., 8.),
+                    end: Point2::new(16., 8.),
+                },
+                height: 3.,
+                thickness: 0.2,
+                level,
+                material: None,
+            },
+        );
+        let mut window_params = h.app.editor.document.model().openings[&door]
+            .parameters
+            .clone();
+        window_params.host = host.id();
+        window_params.definition = OpeningDefinition::Legacy {
+            kind: OpeningKind::Window,
+            width: 1.,
+            height: 1.2,
+            sill: 0.8,
+        };
+        let window = |name: &str, offset| {
+            let mut params = window_params.clone();
+            params.name = name.into();
+            params.offset = offset;
+            Opening::new("core.opening", params)
+        };
+        let shown = window("W-visible", 2.);
+        let hidden = window("W-hidden", 5.);
+        let tagged = window("W-tagged", 8.);
+        let cropped = window("W-cropped", 13.);
+        let shown_id = shown.id();
+        let hidden_id = hidden.id();
+        let existing = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                view,
+                opening: tagged.id(),
+                position: Point2::new(30., 8.),
+                label_preset: Default::default(),
+            },
+        );
+        let mut settings = h.app.editor.document.model().views[&view]
+            .parameters
+            .plan
+            .unwrap();
+        settings.crop = Some(PlanViewCrop {
+            min: Point2::new(-2., -2.),
+            max: Point2::new(11., 10.),
+        });
+        settings.annotation_crop = Some(PlanViewCrop {
+            min: Point2::new(-4., -3.),
+            max: Point2::new(12., 13.),
+        });
+        h.app
+            .editor
+            .update_floor_plan(view, "Batch tags", level, settings)
+            .unwrap();
+        h.app
+            .editor
+            .commands(
+                "Batch tag fixtures",
+                vec![
+                    Command::AddWall(host),
+                    Command::AddOpening(shown),
+                    Command::AddOpening(hidden),
+                    Command::AddOpening(tagged),
+                    Command::AddOpening(cropped),
+                    Command::AddOpeningTag(existing.clone()),
+                    Command::SetPlanHiddenOpenings {
+                        view,
+                        hidden: [hidden_id].into(),
+                    },
+                ],
+            )
+            .unwrap();
+        h.app.select(None);
+        h.settle_plan();
+        let before = h.app.editor.document.model().clone();
+        let scene = h.app.editor.scene.clone();
+        let history = h.app.editor.document.history_stats();
+
+        h.click("View");
+        h.click("Tag All Untagged…");
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        h.click("Cancel opening tags");
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.frame(vec![escape()]);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.click("Apply opening tags");
+        h.settle_plan();
+        let committed = h.app.editor.document.model().clone();
+        assert_eq!(committed.opening_tags.len(), 3, "{}", h.app.status);
+        assert_eq!(committed.opening_tags[&existing.id()], existing);
+        let added: std::collections::BTreeSet<_> = committed
+            .opening_tags
+            .values()
+            .filter(|tag| tag.id() != existing.id())
+            .map(|tag| tag.parameters.opening)
+            .collect();
+        assert_eq!(added, [door, shown_id].into());
+        assert_eq!(h.app.editor.scene, scene);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        let context = h.app.editor.native_plan_context(view).unwrap();
+        let drawing = h.app.editor.native_drawing(view).unwrap();
+        let viewport = os_render::sheet::PaperViewport {
+            center_mm: Point2::new(210., 145.),
+            width_mm: 390.,
+            height_mm: 230.,
+            model_center_m: Point2::new(5., 5.),
+            scale_denominator: settings.scale_denominator,
+        };
+        let paper = os_render::sheet::compose_view_sheet(
+            os_render::sheet::PaperSheetInfo {
+                width_mm: 420.,
+                height_mm: 297.,
+                number: "A101",
+                name: "Batch tags",
+            },
+            "Batch tags",
+            viewport,
+            context,
+            &drawing,
+        )
+        .unwrap();
+        let annotation_graphics = os_render::sheet::annotation_graphics(
+            context,
+            &drawing,
+            viewport,
+            context.annotation_crop.unwrap(),
+        )
+        .unwrap();
+        for opening in added {
+            let graphic = drawing
+                .opening_tags(context)
+                .unwrap()
+                .iter()
+                .find(|tag| tag.opening == opening)
+                .unwrap();
+            assert!(graphic.leader_source.is_some());
+            let position = settings.annotation_crop.unwrap();
+            assert!(
+                graphic.anchor.x >= position.min.x
+                    && graphic.anchor.x <= position.max.x
+                    && graphic.anchor.y >= position.min.y
+                    && graphic.anchor.y <= position.max.y
+            );
+            let marks = &annotation_graphics
+                .iter()
+                .find(|annotation| annotation.entity == graphic.entity)
+                .unwrap()
+                .marks;
+            let label: String = marks
+                .iter()
+                .filter_map(|mark| match &mark.kind {
+                    os_render::sheet::PaperMarkKind::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(label, graphic.label);
+            assert_eq!(
+                marks
+                    .iter()
+                    .filter(|mark| matches!(
+                        mark.kind,
+                        os_render::sheet::PaperMarkKind::Path { .. }
+                    ))
+                    .count(),
+                5
+            );
+            assert!(marks.iter().all(|mark| paper.marks().contains(mark)));
+        }
+        assert!(annotation_graphics.iter().all(|annotation| {
+            annotation.entity != existing.id()
+                || annotation
+                    .marks
+                    .iter()
+                    .all(|mark| !matches!(mark.kind, os_render::sheet::PaperMarkKind::Text { .. }))
+        }));
+
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.click("Apply opening tags");
+        assert_eq!(h.app.editor.document.model(), &committed);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.frame(vec![escape()]);
+
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.editor.redo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &committed);
+        h.app.editor.undo().unwrap();
+        h.app.select(Some(shown_id));
+        h.settle_plan();
+
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.click("Selected openings");
+        h.click("Apply opening tags");
+        h.settle_plan();
+        let selected = h.app.editor.document.model();
+        assert_eq!(selected.opening_tags.len(), 2);
+        assert!(
+            selected
+                .opening_tags
+                .values()
+                .any(|tag| tag.parameters.opening == shown_id)
+        );
+        assert!(
+            selected
+                .opening_tags
+                .values()
+                .all(|tag| tag.parameters.opening != door)
+        );
+
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.app
+            .editor
+            .command(
+                "Change visibility while previewing",
+                Command::SetPlanHiddenOpenings {
+                    view,
+                    hidden: [hidden_id, door].into(),
+                },
+            )
+            .unwrap();
+        let after_visibility = h.app.editor.document.model().clone();
+        let after_visibility_history = h.app.editor.document.history_stats();
+        h.settle_plan();
+        assert!(!h.output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text == "Apply opening tags"
+        )));
+        assert_eq!(h.app.editor.document.model(), &after_visibility);
+        assert_eq!(
+            h.app.editor.document.history_stats(),
+            after_visibility_history
+        );
+    }
+}
+
+#[test]
 fn shared_lengths_parameter_only_changes_reach_canvas_tags_sheet_and_scene() {
     use os_model::*;
     for (size, scale) in PROFILES {

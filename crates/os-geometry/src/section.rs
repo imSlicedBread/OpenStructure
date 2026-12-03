@@ -14,6 +14,7 @@
 //! Ambiguities below the tolerance fail rather than producing repaired contours.
 //! Nested rings use even-odd material semantics, independent of shell winding.
 use crate::Mesh;
+use crate::plan::PlanCrop;
 use os_core::{Point2, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,6 +101,27 @@ fn invalid(message: &str) -> os_core::Error {
 /// Intersections are keyed by source vertex/edge, so shared triangle edges are
 /// computed exactly once and traversal is independent of triangle ordering.
 pub fn vertical_section(mesh: &Mesh, plane: VerticalSectionPlane) -> Result<Vec<CutContour>> {
+    vertical_section_impl(mesh, plane, None)
+}
+
+/// As [`vertical_section`], but skips contour construction when the mesh's
+/// projected bounds are wholly outside the crop (station and world elevation).
+/// Mesh validation still runs. Overlapping meshes return complete contours so
+/// the caller can clip strokes and fills without adding cut edges at the crop.
+pub fn vertical_section_in_crop(
+    mesh: &Mesh,
+    plane: VerticalSectionPlane,
+    crop: PlanCrop,
+) -> Result<Vec<CutContour>> {
+    crop.validate()?;
+    vertical_section_impl(mesh, plane, Some(crop))
+}
+
+fn vertical_section_impl(
+    mesh: &Mesh,
+    plane: VerticalSectionPlane,
+    crop: Option<PlanCrop>,
+) -> Result<Vec<CutContour>> {
     ensure(
         mesh.vertices.len() <= MAX_SECTION_INPUT_VERTICES
             && mesh.triangles.len() <= MAX_SECTION_INPUT_TRIANGLES,
@@ -145,6 +167,24 @@ pub fn vertical_section(mesh: &Mesh, plane: VerticalSectionPlane) -> Result<Vec<
         })
         .collect();
     let edges = closed_topology(mesh, &projected)?;
+    if let Some(crop) = crop {
+        let (mut min, mut max) = (projected[0].point, projected[0].point);
+        for vertex in &projected[1..] {
+            let p = vertex.point;
+            min.x = min.x.min(p.x);
+            min.y = min.y.min(p.y);
+            max.x = max.x.max(p.x);
+            max.y = max.y.max(p.y);
+        }
+        let e = SECTION_TOLERANCE;
+        if max.x < crop.min.x - e
+            || max.y < crop.min.y - e
+            || min.x > crop.max.x + e
+            || min.y > crop.max.y + e
+        {
+            return Ok(Vec::new());
+        }
+    }
     let mut segments = BTreeSet::new();
     for triangle in &mesh.triangles {
         let on_plane = triangle
@@ -503,6 +543,35 @@ mod tests {
         slab(0., 2., 0., 2., 0., 2.)
     }
 
+    #[test]
+    fn crop_rejects_disjoint_bounds_and_preserves_complete_overlapping_contours() {
+        let mesh = cube();
+        let plane = plane(0., 1., 1., 0.);
+        let contours = vertical_section(&mesh, plane).unwrap();
+        assert_eq!(contours.len(), 1);
+        for (x, z) in [(1., 1.), (2., 1.), (1., 2. + SECTION_TOLERANCE / 2.)] {
+            let crop = PlanCrop {
+                min: Point2::new(x, z),
+                max: Point2::new(x + 1., z + 1.),
+            };
+            assert_eq!(
+                vertical_section_in_crop(&mesh, plane, crop).unwrap(),
+                contours
+            );
+        }
+        for (x, z) in [(1., 3.), (3., 1.), (1., -2.), (-2., 1.)] {
+            let crop = PlanCrop {
+                min: Point2::new(x, z),
+                max: Point2::new(x + 1., z + 1.),
+            };
+            assert!(
+                vertical_section_in_crop(&mesh, plane, crop)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
     fn append(a: &mut Mesh, b: Mesh) {
         let offset = a.vertices.len() as u32;
         a.vertices.extend(b.vertices);
@@ -789,8 +858,18 @@ mod tests {
         let mut m = cube();
         m.vertices[0].x = MAX_SECTION_COORDINATE + 1.;
         cases.push(m);
+        let crop = PlanCrop {
+            min: Point2::new(10., 10.),
+            max: Point2::new(12., 12.),
+        };
         for m in cases {
-            assert!(vertical_section(&m, p).is_err());
+            let error = vertical_section(&m, p).unwrap_err();
+            assert_eq!(
+                vertical_section_in_crop(&m, p, crop)
+                    .unwrap_err()
+                    .to_string(),
+                error.to_string()
+            );
         }
         for p in [
             plane(0., 0., 0., 0.),

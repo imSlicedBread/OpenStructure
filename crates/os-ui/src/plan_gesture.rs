@@ -2,8 +2,49 @@
 //! The explicit installed adapter freezes API-2 inputs for worker-only commit.
 use crate::Editor;
 use os_core::{Id, Point2, Result, ensure};
-use os_model::WallParams;
+use os_model::{WallParams, WallPath};
 use os_render::plan::PlanContext;
+
+pub(crate) fn compensate_trim_start(
+    model: &os_model::Model,
+    source: Id,
+    parameters: &WallParams,
+    commands: &mut Vec<os_document::Command>,
+) {
+    let original = &model.walls[&source].parameters;
+    let dx = original.end().x - original.start().x;
+    let dy = original.end().y - original.start().y;
+    let length = dx.hypot(dy);
+    let moved_start = Point2::new(
+        parameters.start().x - original.start().x,
+        parameters.start().y - original.start().y,
+    );
+    let station = (moved_start.x * dx + moved_start.y * dy) / length;
+    compensate_opening_stations(model, source, station, commands);
+}
+
+pub(crate) fn compensate_opening_stations(
+    model: &os_model::Model,
+    source: Id,
+    station: f64,
+    commands: &mut Vec<os_document::Command>,
+) {
+    for opening in model
+        .openings
+        .values()
+        .filter(|o| o.parameters.host == source)
+    {
+        let mut opening_parameters = opening.parameters.clone();
+        if model.opening_clearances.contains_key(&opening.id()) {
+            continue;
+        }
+        opening_parameters.offset -= station;
+        commands.push(os_document::Command::UpdateOpening {
+            id: opening.id(),
+            parameters: opening_parameters,
+        });
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WallEdit {
@@ -45,17 +86,18 @@ impl WallGesture {
         self.installed
     }
     pub fn begin(editor: &Editor, view: Id, parameters: WallParams) -> Result<Self> {
-        Self::begin_with_provider(editor, view, parameters, false)
+        Self::begin_with_provider(editor, view, parameters, false, false)
     }
     fn begin_with_provider(
         editor: &Editor,
         view: Id,
         mut parameters: WallParams,
         installed: bool,
+        allow_arc: bool,
     ) -> Result<Self> {
         ensure(
-            parameters.path.is_straight(),
-            "circular walls use Draw arc wall and arc Properties; straight wall tools cannot edit them",
+            parameters.path.is_straight() || allow_arc,
+            "Circular walls require native arc tools",
         )?;
         ensure(
             editor.host.manifests().any(|m| {
@@ -98,7 +140,7 @@ impl WallGesture {
             "Installed Wall creation does not support material assignment",
         )?;
         Self::installed_descriptor(editor, os_plugin_api::generic::Mode::Create)?;
-        Self::begin_with_provider(editor, view, parameters, true)
+        Self::begin_with_provider(editor, view, parameters, true, false)
     }
 
     #[cfg(feature = "external-plugins")]
@@ -286,7 +328,9 @@ impl WallGesture {
                     .contains_key(&id),
             "Generic API 2 cannot edit or copy typed walls; use native wall tools",
         )?;
-        let mut gesture = Self::begin_with_provider(editor, view, original.clone(), installed)?;
+        let arc_offset = !original.path.is_straight() && !installed && mode == WallEdit::OffsetCopy;
+        let mut gesture =
+            Self::begin_with_provider(editor, view, original.clone(), installed, arc_offset)?;
         if installed {
             ensure(
                 original.level == gesture.parameters.level,
@@ -323,18 +367,37 @@ impl WallGesture {
             )?;
         }
         let c = gesture.context;
-        let elevation = editor.document.model().levels[&original.level]
-            .parameters
-            .elevation;
+        let model = editor.document.model();
+        let visible = if arc_offset {
+            ensure(
+                model.walls[&id].header.type_id == os_walls::WALL_TYPE
+                    && original.level == gesture.parameters.level,
+                "Arc offset requires a native wall on this plan's level",
+            )?;
+            let settings = model.views[&view].parameters.plan.expect("validated plan");
+            let target = settings
+                .target_phase
+                .or_else(|| model.latest_phase())
+                .ok_or_else(|| os_core::Error::Invalid("Plan phase is missing".into()))?;
+            settings
+                .phase_filter
+                .includes(model.phase_status(id, target)?)
+                && os_geometry::walls::NativeWall::from_model(model, id)?
+                    .layer_plan_footprints(c.range, c.basis, c.crop)?
+                    .iter()
+                    .any(|(_, footprints)| !footprints.is_empty())
+        } else {
+            let elevation = model.levels[&original.level].parameters.elevation;
+            os_geometry::plan::rectangular_plan(
+                &os_walls::wall_solid(&original, elevation)?,
+                c.range,
+                c.basis,
+                c.crop,
+            )?
+            .is_some()
+        };
         ensure(
-            c.show_walls
-                && os_geometry::plan::rectangular_plan(
-                    &os_walls::wall_solid(&original, elevation)?,
-                    c.range,
-                    c.basis,
-                    c.crop,
-                )?
-                .is_some(),
+            c.show_walls && visible,
             "Selected wall is not visible in this plan",
         )?;
         gesture.parameters = original.clone(); // Editing never reassigns the wall's level.
@@ -429,6 +492,17 @@ impl WallGesture {
     }
     pub fn offset_measurement(&self, preview: &WallParams) -> Option<f64> {
         (self.edit_mode() == Some(WallEdit::OffsetCopy)).then(|| {
+            if let (
+                WallPath::CircularArc {
+                    radius,
+                    signed_sweep_rad,
+                    ..
+                },
+                WallPath::CircularArc { radius: copy, .. },
+            ) = (self.parameters.path, preview.path)
+            {
+                return (radius - copy) * signed_sweep_rad.signum();
+            }
             let dx = self.parameters.end().x - self.parameters.start().x;
             let dy = self.parameters.end().y - self.parameters.start().y;
             ((preview.start().x - self.parameters.start().x) * (-dy / self.parameters.length()))
@@ -511,33 +585,66 @@ impl WallGesture {
                 self.angle_degrees.trim().is_empty(),
                 "Offset keeps the source direction; angle is not supported",
             )?;
-            let length = self.parameters.length();
-            let nx = -(self.parameters.end().y - self.parameters.start().y) / length;
-            let ny = (self.parameters.end().x - self.parameters.start().x) / length;
-            // Express the original world normal in the plan basis, without a large-origin roundtrip.
-            let (s, c) = self.context.basis.rotation.sin_cos();
-            let distance = if self.length.trim().is_empty() {
-                (pointer.x - start.x) * (c * nx + s * ny)
-                    + (pointer.y - start.y) * (-s * nx + c * ny)
+            let exact = if self.length.trim().is_empty() {
+                None
             } else {
-                self.length
-                    .trim()
-                    .parse::<f64>()
-                    .map_err(|_| os_core::Error::Invalid("Offset needs a number".into()))?
+                Some(
+                    self.length
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|_| os_core::Error::Invalid("Offset needs a number".into()))?,
+                )
+            };
+            let (path, distance) = match self.parameters.path {
+                WallPath::Straight { start: a, end: b } => {
+                    let length = self.parameters.length();
+                    let nx = -(b.y - a.y) / length;
+                    let ny = (b.x - a.x) / length;
+                    // Work in plan coordinates without a large-origin world roundtrip.
+                    let (s, c) = self.context.basis.rotation.sin_cos();
+                    let distance = exact.unwrap_or_else(|| {
+                        (pointer.x - start.x) * (c * nx + s * ny)
+                            + (pointer.y - start.y) * (-s * nx + c * ny)
+                    });
+                    (
+                        WallPath::Straight {
+                            start: Point2::new(a.x + nx * distance, a.y + ny * distance),
+                            end: Point2::new(b.x + nx * distance, b.y + ny * distance),
+                        },
+                        distance,
+                    )
+                }
+                WallPath::CircularArc {
+                    center,
+                    radius,
+                    start_angle_rad,
+                    signed_sweep_rad,
+                } => {
+                    let sign = signed_sweep_rad.signum();
+                    let distance = match exact {
+                        Some(distance) => distance,
+                        None => {
+                            let plan_center = self.context.basis.world_to_plane(center)?;
+                            (radius - pointer.distance(plan_center)) * sign
+                        }
+                    };
+                    (
+                        WallPath::CircularArc {
+                            center,
+                            radius: radius - distance * sign,
+                            start_angle_rad,
+                            signed_sweep_rad,
+                        },
+                        distance,
+                    )
+                }
             };
             ensure(
                 distance.is_finite() && distance.abs() > 1e-6,
                 "Offset magnitude must exceed one micrometre",
             )?;
             let mut result = self.parameters.clone();
-            *result.path.straight_start_mut()? = Point2::new(
-                result.start().x + nx * distance,
-                result.start().y + ny * distance,
-            );
-            *result.path.straight_end_mut()? = Point2::new(
-                result.end().x + nx * distance,
-                result.end().y + ny * distance,
-            );
+            result.path = path;
             result.validate()?;
             ensure(
                 result.start() != self.parameters.start() && result.end() != self.parameters.end(),
@@ -664,30 +771,7 @@ impl WallGesture {
                 parameters: parameters.clone(),
             }];
             if mode == WallEdit::TrimStart {
-                let original = &model.walls[&source].parameters;
-                let dx = original.end().x - original.start().x;
-                let dy = original.end().y - original.start().y;
-                let length = dx.hypot(dy);
-                let moved_start = Point2::new(
-                    parameters.start().x - original.start().x,
-                    parameters.start().y - original.start().y,
-                );
-                let station = (moved_start.x * dx + moved_start.y * dy) / length;
-                for opening in model
-                    .openings
-                    .values()
-                    .filter(|o| o.parameters.host == source)
-                {
-                    let mut opening_parameters = opening.parameters.clone();
-                    if model.opening_clearances.contains_key(&opening.id()) {
-                        continue;
-                    }
-                    opening_parameters.offset -= station;
-                    commands.push(os_document::Command::UpdateOpening {
-                        id: opening.id(),
-                        parameters: opening_parameters,
-                    });
-                }
+                compensate_trim_start(model, source, &parameters, &mut commands);
             }
             let label = if mode == WallEdit::TrimStart {
                 "Trim/extend wall start"
@@ -708,27 +792,36 @@ impl WallGesture {
                 },
             );
         }
-        if let Some((source, WallEdit::OffsetCopy)) = self.edit
-            && let Some(assignment) = editor
-                .document
-                .model()
-                .wall_type_assignments
-                .get(&source)
-                .copied()
-        {
-            let wall = os_model::Wall::new(os_walls::WALL_TYPE, parameters);
-            let id = wall.id();
-            editor.document.execute(
-                "Offset typed wall in plan",
-                vec![
-                    os_document::Command::AddWall(wall),
-                    os_document::Command::AssignWallType {
+        if let Some((source, WallEdit::OffsetCopy)) = self.edit {
+            let model = editor.document.model();
+            let assignment = model.wall_type_assignments.get(&source).copied();
+            let curved = !parameters.path.is_straight();
+            if curved || assignment.is_some() {
+                let wall = os_model::Wall::new(os_walls::WALL_TYPE, parameters);
+                let id = wall.id();
+                if curved {
+                    let mut candidate = model.clone();
+                    candidate.walls.insert(id, wall.clone());
+                    if let Some(assignment) = assignment {
+                        candidate.wall_type_assignments.insert(id, assignment);
+                    }
+                    os_geometry::walls::NativeWall::from_model(&candidate, id)?.mesh()?;
+                }
+                let mut commands = vec![os_document::Command::AddWall(wall)];
+                if let Some(assignment) = assignment {
+                    commands.push(os_document::Command::AssignWallType {
                         wall: id,
                         assignment: Some(assignment),
-                    },
-                ],
-            )?;
-            return editor.regenerate();
+                    });
+                }
+                let label = if curved {
+                    "Offset circular wall in plan"
+                } else {
+                    "Offset typed wall in plan"
+                };
+                editor.document.execute(label, commands)?;
+                return editor.regenerate();
+            }
         }
         let elevation = editor.document.model().levels[&parameters.level]
             .parameters

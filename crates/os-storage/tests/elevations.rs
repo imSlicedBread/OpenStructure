@@ -17,7 +17,7 @@ fn advance_headers(value: &mut Value) {
     value["section_callouts"] = json!({});
     value["text_notes"] = json!({});
     for ty in value["opening_types"].as_object_mut().unwrap().values_mut() {
-        ty["parameters"]["family"]["version"] = 10.into();
+        ty["parameters"]["family"]["version"] = 11.into();
         ty["parameters"]["family"]["extrusions"] = json!([]);
     }
     value["schema_version"] = SCHEMA_VERSION.into();

@@ -10,6 +10,12 @@ mod opening_align_tests;
 #[path = "opening_type_assignment_tests.rs"]
 mod opening_type_assignment_tests;
 
+#[path = "opening_instance_selection_tests.rs"]
+mod opening_instance_selection_tests;
+
+#[path = "opening_schedule_navigation_tests.rs"]
+mod opening_schedule_navigation_tests;
+
 #[path = "opening_batch_edit_tests.rs"]
 mod opening_batch_edit_tests;
 
@@ -18,6 +24,9 @@ mod placement_orientation_tests;
 
 #[path = "placement_width_tests.rs"]
 mod placement_width_tests;
+
+#[path = "placement_tag_tests.rs"]
+mod placement_tag_tests;
 
 #[path = "opening_array_tests.rs"]
 mod array_tests;
@@ -1754,6 +1763,23 @@ impl Harness {
 }
 
 #[test]
+fn architecture_ribbon_preserves_plan_canvas_at_both_display_profiles() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        assert_eq!(h.app.ribbon_tab, RibbonTab::ModifyWalls);
+        let canvas = h.app.plans.canvas_rect.unwrap();
+        let camera = h.app.plans.cameras[&h.view];
+        h.ribbon_click("Architecture", 30.0..58.0);
+        assert_eq!(h.app.ribbon_tab, RibbonTab::Architecture);
+        assert_eq!(h.app.plans.canvas_rect, Some(canvas));
+        assert_eq!(h.app.plans.cameras[&h.view], camera);
+        h.ribbon_click("Modify | Walls", 30.0..58.0);
+        assert_eq!(h.app.ribbon_tab, RibbonTab::ModifyWalls);
+        assert_eq!(h.app.plans.canvas_rect, Some(canvas));
+    }
+}
+
+#[test]
 fn opening_drag_preview_aperture_and_single_update_history() {
     drag_preview_history(0.5);
 }
@@ -3226,5 +3252,145 @@ fn opening_arc_selects_door_but_does_not_hijack_active_placement() {
         assert_eq!(h.app.editor.document.model(), &model);
         assert_eq!(h.app.editor.document.history_stats(), history);
         h.assert_active(OpeningKind::Window);
+    }
+}
+
+#[test]
+fn exact_rehost_clearance_rejects_overlap_then_commits_from_end_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        for kind in KINDS {
+            let (mut h, id, target) =
+                Harness::rehostable(kind, false, true, kind == OpeningKind::Window, size, scale);
+            if kind == OpeningKind::Door {
+                let mut parameters = h.app.editor.document.model().walls[&target]
+                    .parameters
+                    .clone();
+                parameters.path = os_model::WallPath::CircularArc {
+                    center: Point2::new(0.0, 5.0),
+                    radius: 3.0,
+                    start_angle_rad: 0.0,
+                    signed_sweep_rad: -std::f64::consts::PI,
+                };
+                h.app
+                    .editor
+                    .command(
+                        "Curve target host",
+                        Command::UpdateWall {
+                            id: target,
+                            parameters,
+                        },
+                    )
+                    .unwrap();
+            }
+            let mut pinned = h.app.editor.document.model().openings[&id]
+                .parameters
+                .clone();
+            pinned.width_override = Some(1.375);
+            h.app
+                .editor
+                .command(
+                    "Pin instance width",
+                    Command::UpdateOpening {
+                        id,
+                        parameters: pinned.clone(),
+                    },
+                )
+                .unwrap();
+            let mut neighbor = Opening::new("core.opening", pinned.clone());
+            neighbor.parameters.host = target;
+            neighbor.parameters.offset = 0.75;
+            h.app
+                .editor
+                .command("Occupy start clearance", Command::AddOpening(neighbor))
+                .unwrap();
+            h.settle();
+            h.app.select(Some(id));
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            let revision = h.app.editor.document.revision();
+            let scene = h.app.editor.scene.clone();
+            h.app.begin_opening_rehost();
+            h.frame(vec![]);
+            h.text_click("Exact position");
+            h.text_click("From start");
+            let field = egui::Id::new("opening_rehost_clearance");
+            let response = h.ctx.read_response(field).expect("rehost clearance field");
+            assert!(response.enabled());
+            h.click(response.rect.center());
+            assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+            h.frame(vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    },
+                },
+                egui::Event::Text("0.75".into()),
+            ]);
+            h.frame(vec![]);
+            let path = before.walls[&target].parameters.path;
+            let pick = path.point(path.length() * 0.5);
+            let to = h.point(pick);
+            let field_center = h.ctx.read_response(field).unwrap().rect.center();
+            h.hover(field_center);
+            h.frame(vec![button(field_center, true)]);
+            assert!(!h.app.plans.opening_rehost_claimed);
+            h.hover(to);
+            h.frame(vec![button(to, false)]);
+            assert!(h.app.plans.opening_rehost.is_some());
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            let candidate = |h: &Harness, at: egui::Pos2| {
+                let rect = h.app.plans.canvas_rect.unwrap();
+                h.app.plans.opening_rehost.as_ref().unwrap().candidate(
+                    &h.app.editor,
+                    h.app.plans.drawing.as_ref().unwrap(),
+                    h.app.plans.cameras[&h.view],
+                    [f64::from(rect.width()), f64::from(rect.height())],
+                    Point2::new(f64::from(at.x - rect.left()), f64::from(at.y - rect.top())),
+                )
+            };
+            h.hover(to);
+            assert!(
+                candidate(&h, to).is_err(),
+                "start jamb overlaps the neighbor"
+            );
+            h.click(to);
+            assert!(h.app.plans.opening_rehost.is_some());
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+
+            h.text_click("From end");
+            let to = h.point(pick);
+            h.hover(to);
+            let (preview, _) = candidate(&h, to).unwrap();
+            let mut expected = before.clone();
+            let opening = &mut expected.openings.get_mut(&id).unwrap().parameters;
+            opening.host = target;
+            opening.offset = before.walls[&target].parameters.length() - 1.375 - 0.75;
+            assert_eq!(&preview, &*opening);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            assert_eq!(h.app.editor.document.revision(), revision);
+            assert_eq!(h.app.editor.scene, scene);
+
+            h.click(to);
+            h.settle();
+            h.rehost_clean();
+            assert_eq!(h.app.selected, Some(id));
+            assert_eq!(h.app.editor.document.model(), &expected);
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.scene, scene);
+        }
     }
 }

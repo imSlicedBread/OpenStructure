@@ -41,7 +41,7 @@ it never silently omits them.
 
 Limitations: columns are vertical, rectangular and axis-aligned in world XY.
 Rotation, circular profiles, slanted columns, reusable types, wall/slab joins,
-section graphics, column schedules, IFC exchange, and visual/print production
+section graphics, column schedules, and visual/print production
 qualification are not implemented. This is an initial architectural object,
 not Revit-equivalent column authoring.
 
@@ -62,4 +62,9 @@ Focused automated evidence is in:
   coordinates, crop behavior and save/reopen at 1280×800 / 100% and
   1000×650 / 150%.
 
-These are headless egui tests, not native-window or physical print acceptance.
+Bounded IFC4 preserves a rectangular column's center, storey-relative base,
+dimensions, material and lifecycle. Independent IFC validation checks its
+world bounds and volume. See the [IFC column contract](ifc-roadmap.md#architectural-columns).
+
+The desktop evidence comes from headless egui tests. Native-window and
+physical print acceptance remain open.

@@ -116,24 +116,20 @@ impl DesktopApp {
                     .show(ui, |ui| {
                         ui.horizontal_top(|ui| match self.ribbon_tab {
                             RibbonTab::Architecture => {
-                                ribbon_group(ui, "Openings", |ui| {
-                                    self.opening_commands(ui);
-                                    if ui.add_enabled(self.plans.active.is_some() && self.selected.is_some_and(|id| self.editor.document.model().openings.contains_key(&id)), egui::Button::new("Opening Tag")).clicked() {
-                                        self.begin_opening_tag();
-                                    }
-                                });
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ribbon_group(ui, "Openings", |ui| self.opening_commands(ui));
                                 ribbon_group(ui, "Spaces", |ui| {
-                                    if command(ui, Icon::Room, "Room", true)
-                                        .on_hover_text(
-                                            "Place a named room inside an enclosed native wall boundary.",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.begin_room_placement();
-                                    }
-                                    if ui.add_enabled(self.plans.active.is_some(),egui::Button::new("Room Tag")).clicked() {
-                                        self.begin_room_tag();
-                                    }
+                                    ui.horizontal(|ui| {
+                                        if command(ui, Icon::Room, "Room", false)
+                                            .on_hover_text("Place a named room inside an enclosed native wall boundary.")
+                                            .clicked()
+                                        {
+                                            self.begin_room_placement();
+                                        }
+                                        if ui.add_enabled(self.plans.active.is_some(),egui::Button::new("Room Tag")).clicked() {
+                                            self.begin_room_tag();
+                                        }
+                                    });
                                     if ui.add_enabled(self.plans.active.is_some(), egui::Button::new("Room Separator"))
                                         .on_hover_text("Draw or edit a level-owned room boundary line.")
                                         .clicked()
@@ -142,12 +138,14 @@ impl DesktopApp {
                                     }
                                 });
                                 ribbon_group(ui, "Annotate", |ui| {
-                                    if ui.add_enabled(self.plans.active.is_some(), egui::Button::new("Detail Line")).clicked() {
-                                        self.begin_detail_line();
-                                    }
-                                    if ui.add_enabled(self.plans.active.is_some(), egui::Button::new("Text note")).clicked() {
-                                        self.begin_text_note(None);
-                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.add_enabled(self.plans.active.is_some(), egui::Button::new("Detail Line")).clicked() {
+                                            self.begin_detail_line();
+                                        }
+                                        if ui.add_enabled(self.plans.active.is_some(), egui::Button::new("Text note")).clicked() {
+                                            self.begin_text_note(None);
+                                        }
+                                    });
                                     ui.menu_button("Dimensions…", |ui| {
                                         for (label, layout) in [
                                             ("Aligned dimension", os_model::DimensionLayout::Aligned),
@@ -171,8 +169,22 @@ impl DesktopApp {
                                         }
                                     });
                                 });
+                                ribbon_group(ui, "Datum", |ui| {
+                                    if command(ui, Icon::Level, "Add level", true)
+                                        .on_hover_text("Add a level 3 m above the highest level.")
+                                        .clicked()
+                                    {
+                                        self.add_level();
+                                    }
+                                });
                                 ribbon_group(ui, "Build", |ui| {
                                     ui.horizontal(|ui| {
+                                        if command(ui, Icon::Wall, "Wall", false)
+                                            .on_hover_text("Create a wall from numeric endpoints in Properties.")
+                                            .clicked()
+                                        {
+                                            self.select(None);
+                                        }
                                         if ui.add_enabled(self.plans.active.is_some(), egui::Button::new("Roof")).clicked()
                                             && let Some(view) = self.plans.active { self.begin_roof(view); }
                                         if ui.add_enabled(self.plans.active.is_some(), egui::Button::new("Stair"))
@@ -181,32 +193,18 @@ impl DesktopApp {
                                             self.begin_stair(view);
                                         }
                                     });
-                                    if command(ui, Icon::Wall, "Wall", true)
-                                        .on_hover_text(
-                                            "Create a wall from numeric endpoints in Properties.",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.select(None);
-                                    }
-                                    if ui.add_enabled(self.plans.active.is_some() && self.plans.active_sheet.is_none(), egui::Button::new("Curtain"))
-                                        .on_hover_text("Place a native curtain system with two plan clicks.")
-                                        .clicked() && let Some(view) = self.plans.active {
-                                        self.begin_curtain(view);
-                                    }
-                                    if ui.add_enabled(self.plans.active.is_some() && self.plans.active_sheet.is_none(), egui::Button::new("Casework"))
-                                        .on_hover_text("Place a rectangular casework unit; repeated instances can share an editable project type.")
-                                        .clicked() && let Some(view) = self.plans.active {
-                                        self.begin_casework(view);
-                                    }
-                                });
-                                ribbon_group(ui, "Datum", |ui| {
-                                    if command(ui, Icon::Level, "Add level", true)
-                                        .on_hover_text("Add a level 3 m above the highest level.")
-                                        .clicked()
-                                    {
-                                        self.add_level();
-                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.add_enabled(self.plans.active.is_some() && self.plans.active_sheet.is_none(), egui::Button::new("Curtain"))
+                                            .on_hover_text("Place a native curtain system with two plan clicks.")
+                                            .clicked() && let Some(view) = self.plans.active {
+                                            self.begin_curtain(view);
+                                        }
+                                        if ui.add_enabled(self.plans.active.is_some() && self.plans.active_sheet.is_none(), egui::Button::new("Casework"))
+                                            .on_hover_text("Place a rectangular casework unit; repeated instances can share an editable project type.")
+                                            .clicked() && let Some(view) = self.plans.active {
+                                            self.begin_casework(view);
+                                        }
+                                    });
                                 });
                             }
                             RibbonTab::View => {
@@ -221,6 +219,26 @@ impl DesktopApp {
                                 ribbon_group(ui, "Schedules", |ui| {
                                     if ui.button("Door/window schedule").clicked() {
                                         self.opening_schedule.open = true;
+                                    }
+                                });
+                                ribbon_group(ui, "Opening tags", |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            self.can_tag_all_openings(),
+                                            egui::Button::new("Tag All Untagged…"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.begin_opening_tag_batch();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.can_tag_all_openings(),
+                                            egui::Button::new("Renumber openings…"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.begin_renumber_openings();
                                     }
                                 });
                             }

@@ -7,6 +7,7 @@ pub(super) struct State {
     pub mode: Option<Id>,
     pub claimed: bool,
     pub annotation: bool,
+    frame_on_entry: bool,
     drag: Option<Drag>,
 }
 struct Drag {
@@ -88,8 +89,52 @@ impl State {
         }
         if cancel || self.mode != active || !crop_available {
             self.mode = None;
+            self.frame_on_entry = false;
         }
     }
+
+    pub fn frame_if_needed(
+        &mut self,
+        context: PlanContext,
+        camera: &mut PlanCamera,
+        size: [f64; 2],
+    ) {
+        if self.mode != Some(context.view_id) || !std::mem::take(&mut self.frame_on_entry) {
+            return;
+        }
+        let crop = if self.annotation {
+            context.annotation_crop
+        } else {
+            context.crop
+        };
+        let Some(crop) = crop else {
+            return;
+        };
+        let padding = 24.0_f64.min(size[0] * 0.15).min(size[1] * 0.15);
+        let fits = [crop.min, crop.max].into_iter().all(|point| {
+            camera.project(point, size).is_ok_and(|screen| {
+                (padding..=size[0] - padding).contains(&screen.x)
+                    && (padding..=size[1] - padding).contains(&screen.y)
+            })
+        });
+        if fits {
+            return;
+        }
+        let width = crop.max.x - crop.min.x;
+        let height = crop.max.y - crop.min.y;
+        let candidate = PlanCamera {
+            center: Point2::new(crop.min.x + width * 0.5, crop.min.y + height * 0.5),
+            pixels_per_metre: camera
+                .pixels_per_metre
+                .min((size[0] - 2.0 * padding) / width)
+                .min((size[1] - 2.0 * padding) / height)
+                .clamp(0.001, 10_000.0),
+        };
+        if candidate.project(crop.min, size).is_ok() && candidate.project(crop.max, size).is_ok() {
+            *camera = candidate;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn input(
         &mut self,
@@ -316,6 +361,7 @@ impl DesktopApp {
         self.opening_draft = None;
         self.plans.crop.mode = view;
         self.plans.crop.annotation = false;
+        self.plans.crop.frame_on_entry = true;
     }
 
     pub(super) fn toggle_annotation_crop_edit(&mut self) {

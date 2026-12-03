@@ -1,0 +1,81 @@
+use os_model::{Model, SCHEMA_VERSION};
+use os_storage::migrate;
+use serde_json::{Value, json};
+
+const SCHEDULE: &str = "00000000-0000-4000-8000-000000000071";
+
+fn headers(value: &mut Value, version: u32) {
+    value["schema_version"] = version.into();
+    for (name, data) in value.as_object_mut().unwrap() {
+        if name == "project" {
+            data["header"]["schema_version"] = version.into();
+        } else if name != "extensions"
+            && let Some(map) = data.as_object_mut()
+        {
+            for entity in map
+                .values_mut()
+                .filter(|entity| entity.get("header").is_some())
+            {
+                entity["header"]["schema_version"] = version.into();
+            }
+        }
+    }
+}
+
+#[test]
+fn schedule_mark_sort_and_text_filters_require_schema_86_atomically() {
+    let mut current: Value =
+        serde_json::from_str(include_str!("fixtures/schema-41-schedule-filters.json")).unwrap();
+    migrate(&mut current, 41).unwrap();
+    assert_eq!(SCHEMA_VERSION, 86);
+    // Schema 85 Mark columns remain legal, and opaque metadata is untouched.
+    current["schedules"][SCHEDULE]["parameters"]["columns"] = json!(["Name", "Mark"]);
+    current["schedules"][SCHEDULE]["header"]["properties"]["opaque"] =
+        json!({"sort":"Mark", "filters":[{"kind":"text", "field":"mark"}]});
+    let mut old = current.clone();
+    headers(&mut old, 85);
+    let mut upgraded = old.clone();
+    migrate(&mut upgraded, 85).unwrap();
+    assert_eq!(upgraded, current);
+
+    for version in [41, 84, 85] {
+        for mark_sort in [false, true] {
+            let mut bad = old.clone();
+            headers(&mut bad, version);
+            let parameters = &mut bad["schedules"][SCHEDULE]["parameters"];
+            let expected = if mark_sort {
+                parameters["sort"] = "Mark".into();
+                "schedule Mark sort requires schema 86"
+            } else {
+                parameters["filters"] = json!([
+                    {"kind":"text", "field":"mark", "operator":"contains", "value":"D-"}
+                ]);
+                "schedule mark text filter requires schema 86"
+            };
+            let before = bad.clone();
+            assert!(
+                migrate(&mut bad, version)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(expected)
+            );
+            assert_eq!(bad, before);
+        }
+    }
+
+    let mut bad_header = old;
+    bad_header["project"]["header"]["schema_version"] = 84.into();
+    let before = bad_header.clone();
+    assert!(migrate(&mut bad_header, 85).is_err());
+    assert_eq!(bad_header, before);
+
+    current["schedules"][SCHEDULE]["parameters"]["sort"] = "Mark".into();
+    current["schedules"][SCHEDULE]["parameters"]["filters"] = json!([
+        {"kind":"text", "field":"mark", "operator":"starts_with", "value":"D-"}
+    ]);
+    let model: Model = serde_json::from_value(current.clone()).unwrap();
+    model.validate().unwrap();
+    let mut reopened = current.clone();
+    migrate(&mut reopened, 86).unwrap();
+    assert_eq!(reopened, current);
+}

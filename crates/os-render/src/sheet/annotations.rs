@@ -45,10 +45,10 @@ pub fn annotation_graphics(
         Ok(())
     };
     let line = |marks: &mut Vec<PaperMark>, a, b, width| -> Result<()> {
-        if let Some((a, b)) = clip_segment(a, b, bounds) {
-            if a.distance(b) > 1e-9 {
-                push_line(marks, a, b, stroke(width), viewport, Some(clip))?;
-            }
+        if let Some((a, b)) = clip_segment(a, b, bounds)
+            && a.distance(b) > 1e-9
+        {
+            push_line(marks, a, b, stroke(width), viewport, Some(clip))?;
         }
         Ok(())
     };

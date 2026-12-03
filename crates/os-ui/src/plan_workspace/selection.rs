@@ -1,5 +1,6 @@
 //! Transient native footprint selection. No document commands are submitted.
 use super::*;
+use os_core::ensure;
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -141,13 +142,310 @@ impl State {
 }
 
 impl DesktopApp {
+    pub(crate) fn focus_visible_opening(&mut self, view: Id, opening: Id) -> Result<bool> {
+        let context = self.editor.native_plan_context(view)?;
+        // Use current native visibility, even if the canvas is still refreshing.
+        let drawing = self.editor.native_drawing(view)?;
+        let mut points = drawing
+            .provider_lines(context)?
+            .iter()
+            .filter(|line| line.entity == opening)
+            .flat_map(|line| [line.start, line.end]);
+        let Some(first) = points.next() else {
+            return Ok(false);
+        };
+        let (min, max) = points.fold((first, first), |(min, max), point| {
+            (
+                Point2::new(min.x.min(point.x), min.y.min(point.y)),
+                Point2::new(max.x.max(point.x), max.y.max(point.y)),
+            )
+        });
+        self.cancel_plan_authoring_for_modal();
+        self.plans.active_sheet = None;
+        self.focus_plan(Some(view));
+        self.plans.cameras.entry(view).or_default().center =
+            Point2::new(min.x + (max.x - min.x) * 0.5, min.y + (max.y - min.y) * 0.5);
+        Ok(true)
+    }
+
     pub(super) fn select_area(&mut self, ids: BTreeSet<Id>) {
         let ids: BTreeSet<_> = super::groups::hits(self.editor.document.model(), ids)
             .into_iter()
             .collect();
+        self.set_selection_set(ids);
+    }
+
+    fn set_selection_set(&mut self, ids: BTreeSet<Id>) {
         // Property editors have a target only for a single-element selection.
         self.select((ids.len() == 1).then(|| *ids.first().expect("one selected item")));
         self.selected_ids = ids;
+    }
+
+    pub(crate) fn select_schedule_instances(&mut self, ids: BTreeSet<Id>) {
+        if self.editor.plugin_work_pending() {
+            self.report(
+                Err(Error::Invalid("Wait for pending document work".into())),
+                "",
+            );
+            return;
+        }
+        let model = self.editor.document.model();
+        let count = ids.len();
+        let grouped: BTreeSet<_> = model
+            .group_instances
+            .values()
+            .flat_map(|group| group.parameters.members.values().copied())
+            .collect();
+        let ids: BTreeSet<_> = ids
+            .into_iter()
+            .filter(|id| model.openings.contains_key(id) && !grouped.contains(id))
+            .collect();
+        if ids.is_empty() {
+            self.report(
+                Err(Error::Invalid(
+                    "No independent openings in this schedule row".into(),
+                )),
+                "",
+            );
+            return;
+        }
+        let selected = ids.len();
+        self.set_opening_set_selection(ids, true);
+        let message = if selected == count {
+            format!("Selected {selected} opening instance(s).")
+        } else {
+            format!(
+                "Selected {selected} of {count} opening instances. Group-owned or unavailable instances were skipped."
+            )
+        };
+        self.report(Ok(()), &message);
+    }
+
+    fn set_opening_set_selection(&mut self, ids: BTreeSet<Id>, project: bool) {
+        self.cancel_plan_authoring_for_modal();
+        self.set_selection_set(ids);
+        self.project_opening_selection = project;
+    }
+
+    pub(crate) fn opening_instance_selection_menu(&mut self, ui: &mut egui::Ui, type_id: Id) {
+        self.instance_scope_menu(ui, |app, scope| {
+            app.select_opening_type_instances(type_id, scope)
+        });
+    }
+
+    pub(crate) fn joined_wall_selection_control(&mut self, ui: &mut egui::Ui) {
+        let model = self.editor.document.model();
+        let selected = &self.selected_ids;
+        if selected.is_empty() || !selected.iter().all(|id| model.walls.contains_key(id)) {
+            return;
+        }
+        // A component can expand exactly when an edge crosses the selection boundary.
+        if !model.wall_joins.values().any(|join| {
+            let [a, b] = join.parameters.members();
+            selected.contains(&a) != selected.contains(&b)
+        }) {
+            return;
+        }
+        let label = if selected.len() == 1 {
+            "Select joined walls"
+        } else {
+            "Include joined walls"
+        };
+        if ui
+            .add_enabled(!self.editor.plugin_work_pending(), egui::Button::new(label))
+            .on_hover_text(
+                "Include every connected wall, including walls hidden in this view or phase.",
+            )
+            .on_disabled_hover_text("Wait for pending document work")
+            .clicked()
+        {
+            let (walls, _) = super::junctions::component(model, selected.iter().copied());
+            if !walls.iter().all(|id| {
+                model
+                    .walls
+                    .get(id)
+                    .is_some_and(|w| w.header.type_id == os_walls::WALL_TYPE)
+                    && model.group_instance_for_member(*id).is_none()
+            }) {
+                self.report(
+                    Err(Error::Invalid(
+                        "Joined selection contains a group-owned or non-native wall".into(),
+                    )),
+                    "",
+                );
+                return;
+            }
+            let added = walls.len() - selected.len();
+            let total = walls.len();
+            self.cancel_plan_authoring_for_modal();
+            self.set_selection_set(walls);
+            self.report(
+                Ok(()),
+                &format!(
+                    "Included {added} joined wall(s). {total} walls selected across all phases."
+                ),
+            );
+        }
+    }
+
+    pub(crate) fn wall_instance_selection_menu(&mut self, ui: &mut egui::Ui, type_id: Id) {
+        self.instance_scope_menu(ui, |app, view| {
+            let result = app.matching_wall_instances(type_id, view);
+            match result {
+                Ok(ids) => {
+                    let count = ids.len();
+                    let scope = if view.is_some() {
+                        "active floor plan"
+                    } else {
+                        "entire project"
+                    };
+                    app.cancel_plan_authoring_for_modal();
+                    app.set_selection_set(ids);
+                    app.report(
+                        Ok(()),
+                        &format!("Selected {count} wall instance(s) in the {scope}."),
+                    );
+                }
+                Err(e) => app.report(Err(e), ""),
+            }
+        });
+    }
+
+    fn matching_wall_instances(&self, type_id: Id, view: Option<Id>) -> Result<BTreeSet<Id>> {
+        ensure(
+            !self.editor.plugin_work_pending(),
+            "Wait for pending document work",
+        )?;
+        let model = self.editor.document.model();
+        let eligible = |id: &Id| {
+            model
+                .wall_type_assignments
+                .get(id)
+                .is_some_and(|a| a.type_id == type_id)
+                && model
+                    .walls
+                    .get(id)
+                    .is_some_and(|w| w.header.type_id == os_walls::WALL_TYPE)
+                && model.group_instance_for_member(*id).is_none()
+        };
+        let ids: BTreeSet<_> = if let Some(view) = view {
+            let context = self.editor.native_plan_context(view)?;
+            let drawing = self.editor.native_drawing(view)?;
+            let unavailable = drawing.unavailable(context)?;
+            drawing
+                .items(context)?
+                .iter()
+                .map(|i| i.entity)
+                .filter(|id| eligible(id) && !unavailable.contains(id))
+                .collect()
+        } else {
+            model
+                .wall_type_assignments
+                .keys()
+                .copied()
+                .filter(eligible)
+                .collect()
+        };
+        ensure(
+            !ids.is_empty(),
+            "No matching independent walls in this scope",
+        )?;
+        Ok(ids)
+    }
+
+    fn instance_scope_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        mut select: impl FnMut(&mut Self, Option<Id>),
+    ) {
+        let plan = self.plans.active.filter(|view| {
+            self.plans.active_sheet.is_none()
+                && self.editor.document.model().is_native_floor_plan(*view)
+        });
+        ui.menu_button("Select all instances", |ui| {
+            if ui
+                .add_enabled(plan.is_some(), egui::Button::new("Active floor plan"))
+                .on_hover_text("Select matching instances shown on this floor plan")
+                .clicked()
+                && let Some(view) = plan
+            {
+                select(self, Some(view));
+                ui.close();
+            }
+            if ui
+                .button("Entire project")
+                .on_hover_text("Include matching instances on other levels and hidden in plans")
+                .clicked()
+            {
+                select(self, None);
+                ui.close();
+            }
+        });
+    }
+
+    fn select_opening_type_instances(&mut self, type_id: Id, view: Option<Id>) {
+        match self.matching_opening_instances(type_id, view) {
+            Ok(ids) => {
+                let count = ids.len();
+                self.set_opening_set_selection(ids, view.is_none());
+                self.report(Ok(()), &format!("Selected {count} opening instance(s)."));
+            }
+            Err(error) => self.report(Err(error), ""),
+        }
+    }
+
+    fn matching_opening_instances(&self, type_id: Id, view: Option<Id>) -> Result<BTreeSet<Id>> {
+        let model = self.editor.document.model();
+        ensure(
+            !self.editor.plugin_work_pending(),
+            "Wait for pending document work",
+        )?;
+        ensure(
+            model.opening_types.contains_key(&type_id),
+            "Opening type is missing",
+        )?;
+        let grouped: BTreeSet<_> = model
+            .group_instances
+            .values()
+            .flat_map(|group| group.parameters.members.values().copied())
+            .collect();
+        let matches = |id: &Id| {
+            !grouped.contains(id)
+                && model
+                    .openings
+                    .get(id)
+                    .is_some_and(|opening| opening.parameters.type_id() == Some(type_id))
+        };
+        let ids: BTreeSet<_> = if let Some(view) = view {
+            ensure(
+                self.plans.active == Some(view)
+                    && self.plans.active_sheet.is_none()
+                    && model.is_native_floor_plan(view),
+                "Open a native floor plan",
+            )?;
+            // Re-derive the current view so a pending canvas refresh cannot select
+            // an opening that has just been cropped, hidden, or phased out.
+            let context = self.editor.native_plan_context(view)?;
+            let drawing = self.editor.native_drawing(view)?;
+            let unavailable = drawing.unavailable(context)?;
+            drawing
+                .provider_lines(context)?
+                .iter()
+                .map(|line| line.entity)
+                .filter(|id| {
+                    matches(id)
+                        && model.plan_hidden_opening_compatible(view, *id)
+                        && !unavailable.contains(id)
+                })
+                .collect()
+        } else {
+            model.openings.keys().copied().filter(matches).collect()
+        };
+        ensure(
+            !ids.is_empty(),
+            "No matching independent openings in this scope",
+        )?;
+        Ok(ids)
     }
 
     pub(super) fn validate_area_selection(&mut self, ctx: &egui::Context) {

@@ -43,7 +43,7 @@ fn schema_65_facade_migration_preserves_identity_metadata_and_rejects_smuggled_f
         .unwrap()
         .values_mut()
     {
-        ty["parameters"]["family"]["version"] = 10.into();
+        ty["parameters"]["family"]["version"] = 11.into();
         ty["parameters"]["family"]["extrusions"] = serde_json::json!([]);
     }
     let mut actual = old.clone();

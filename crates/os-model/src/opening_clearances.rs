@@ -32,6 +32,140 @@ impl OpeningClearance {
 }
 
 impl Model {
+    fn preserves_end_lock_on_split(&self, before: &Model, old: &Opening, new: &Opening) -> bool {
+        let id = old.id();
+        let Some(lock) = before.opening_clearances.get(&id) else {
+            return false;
+        };
+        let old_host = old.parameters.host;
+        let new_host = new.parameters.host;
+        let assignment = before.wall_type_assignments.get(&old_host);
+        if lock.end != ClearanceEnd::End
+            || self.opening_clearances.get(&id) != Some(lock)
+            || before.walls.contains_key(&new_host)
+            || self.wall_type_assignments.get(&old_host) != assignment
+            || self.wall_type_assignments.get(&new_host) != assignment
+        {
+            return false;
+        }
+        let (Some(original), Some(start), Some(end)) = (
+            before.walls.get(&old_host),
+            self.walls.get(&old_host),
+            self.walls.get(&new_host),
+        ) else {
+            return false;
+        };
+        let original = &original.parameters;
+        let start = &start.parameters;
+        let end = &end.parameters;
+        let station = match (original.path, start.path, end.path) {
+            (WallPath::Straight { .. }, WallPath::Straight { .. }, WallPath::Straight { .. }) => {
+                if start.start() != original.start()
+                    || end.end() != original.end()
+                    || start.end() != end.start()
+                {
+                    return false;
+                }
+                // Projection can round at large world coordinates. The outer
+                // endpoints and shared cut still have to be exactly retained.
+                let cut = start.end();
+                let station = original.path.project(cut);
+                let coordinate_scale = [original.start(), original.end()]
+                    .into_iter()
+                    .map(|point| point.x.abs().max(point.y.abs()))
+                    .fold(0.0, f64::max);
+                let tolerance = (4. * f64::EPSILON * coordinate_scale).max(1e-8);
+                let distance = original.path.point(station).distance(cut);
+                if !distance.is_finite() || distance > tolerance {
+                    return false;
+                }
+                station
+            }
+            (
+                WallPath::CircularArc {
+                    center,
+                    radius,
+                    start_angle_rad: original_angle,
+                    signed_sweep_rad: original_sweep,
+                },
+                WallPath::CircularArc {
+                    center: start_center,
+                    radius: start_radius,
+                    start_angle_rad: start_angle,
+                    signed_sweep_rad: start_sweep,
+                },
+                WallPath::CircularArc {
+                    center: end_center,
+                    radius: end_radius,
+                    start_angle_rad: end_angle,
+                    signed_sweep_rad: end_sweep,
+                },
+            ) => {
+                if center != start_center
+                    || center != end_center
+                    || radius != start_radius
+                    || radius != end_radius
+                    || original_angle != start_angle
+                    || !(radius.is_finite() && radius > 0.)
+                    || ![
+                        original_angle,
+                        original_sweep,
+                        start_sweep,
+                        end_angle,
+                        end_sweep,
+                    ]
+                    .iter()
+                    .all(|value| value.is_finite())
+                    || start_sweep.signum() != original_sweep.signum()
+                    || end_sweep.signum() != original_sweep.signum()
+                    || start_sweep.abs() >= original_sweep.abs()
+                    || end_sweep.abs() >= original_sweep.abs()
+                {
+                    return false;
+                }
+                // Compare analytic angles, not projected world points: atan2
+                // loses precision for small arcs at large world coordinates.
+                // The suffix start may be normalized across the +/-tau seam.
+                let tau = std::f64::consts::TAU;
+                let angle_tolerance = 32. * f64::EPSILON * tau;
+                let delta = (end_angle - (start_angle + start_sweep)).rem_euclid(tau);
+                if (start_sweep + end_sweep - original_sweep).abs() > angle_tolerance
+                    || delta.min(tau - delta) > angle_tolerance
+                {
+                    return false;
+                }
+                radius * start_sweep.abs()
+            }
+            _ => return false,
+        };
+        if !(station > 0.001 && original.length() - station > 0.001) {
+            return false;
+        }
+        let same_wall = |wall: &WallParams| {
+            let mut expected = original.clone();
+            expected.path = wall.path;
+            expected == *wall
+        };
+        if !same_wall(start) || !same_wall(end) {
+            return false;
+        }
+        let mut expected = old.parameters.clone();
+        expected.host = new_host;
+        expected.offset = new.parameters.offset;
+        let (Ok(old_resolved), Ok(new_resolved)) = (
+            before.resolve_opening(&old.parameters),
+            self.resolve_opening(&new.parameters),
+        ) else {
+            return false;
+        };
+        expected == new.parameters
+            && old_resolved.width == new_resolved.width
+            && old_resolved.offset >= station + 0.001
+            && lock
+                .offset(end.length(), new_resolved.width)
+                .is_ok_and(|offset| (offset - new.parameters.offset).abs() <= 1e-8)
+    }
+
     fn clearance_offset(&self, id: Id, lock: OpeningClearance) -> Result<f64> {
         let opening = self
             .openings
@@ -64,16 +198,17 @@ impl Model {
     /// Prepare a disposable candidate before validation/history or preview.
     /// Callers must discard the candidate on error. No live model is mutated.
     pub fn settle_opening_clearances(&mut self, before: &Model) -> Result<BTreeSet<Id>> {
-        // Removed openings also remove their owned constraint. Rehost is deliberately
-        // rejected even when an update attempts to clear the lock in the same edit.
+        // Rehost rejects locked openings even if the same edit clears the lock.
+        // An analytic subdivision can retain the original End on a new piece.
         self.opening_clearances
             .retain(|id, _| self.openings.contains_key(id));
         for id in before.opening_clearances.keys() {
             if let (Some(old), Some(new)) = (before.openings.get(id), self.openings.get(id)) {
                 ensure(
-                    old.parameters.host == new.parameters.host,
+                    old.parameters.host == new.parameters.host
+                        || self.preserves_end_lock_on_split(before, old, new),
                     format!(
-                        "Opening {id} has a clearance lock; unlock before rehosting or splitting its host"
+                        "Opening {id} has a clearance lock; the edit must preserve its locked host end"
                     ),
                 )?;
             }

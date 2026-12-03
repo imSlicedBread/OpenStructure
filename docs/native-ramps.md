@@ -36,12 +36,13 @@ Schema 60→61 adds the required `ramps` map. Migration rejects an ambiguous
 pre-existing key, inserts an empty map, advances native headers, and validates
 before adoption. Save/reopen preserves ramp, level, material, and entity
 identities. Native full-model plugins require API 56/schema 75; generic API 2
-and the `.osb` container version are unchanged. IFC export fails closed when a
-project contains ramps rather than silently omitting them.
+and the `.osb` container version are unchanged. Bounded IFC4 preserves the
+straight ramp's solid, both storeys, endpoints, width, thickness, material
+and lifecycle. See the [IFC flight contract](ifc-roadmap.md#straight-stairs-and-ramps).
 
 Only one straight slab is supported: there are no landings, turns, curbs,
 handrails, edge conditions, attached ramps, ramp assemblies, quantities or
-schedules, code checks, or IFC ramp exchange. The app does not claim Revit
+schedules, or code checks. The app does not claim Revit
 feature parity or physical-print/production visual qualification.
 
 ## Evidence
@@ -60,4 +61,5 @@ feature parity or physical-print/production visual qualification.
   placement, snapping, properties, cancellation, stale state, invalid input,
   split-scene regeneration, picking, and undo/redo at 1280×800 / 100% and
   1000×650 / 150%.
-- `crates/os-ifc/tests/exchange.rs`: fail-closed export coverage.
+- `crates/os-ifc/tests/exchange.rs`: straight flight round-trip and rejection
+  of invalid geometry or level references.

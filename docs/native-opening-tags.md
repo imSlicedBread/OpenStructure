@@ -1,8 +1,7 @@
 # Native door and window tags
 
 Model schema 31 adds persistent, view-owned tags for hosted native doors and
-windows. Schema 41 adds four persisted label presets. This is an incremental
-annotation feature, not a claim of Revit parity.
+windows. Schema 41 adds four persisted label presets and schema 85 adds Mark.
 
 ## Behavior
 
@@ -13,10 +12,9 @@ annotation feature, not a claim of Revit parity.
   selected and dragged; the Properties position field also moves a tag.
 - The label is derived at render time from current opening data. The Properties
   selector offers `Full` (instance · type/Legacy · dimensions), `Instance name`,
-  `Type and dimensions`, and `Dimensions only`; these are closed presets rather
-  than arbitrary text templates. Renaming the instance or type, or changing
-  inherited/overridden dimensions, updates the relevant label without changing
-  the tag identity.
+  `Type and dimensions`, `Dimensions only`, and `Mark`. Edits to the instance
+  name, type name, mark, or effective dimensions update the relevant label
+  while preserving tag identity.
 - A removed opening, missing host, invalid opening, or opening rehosted to a
   different level leaves the tag in place and displays an orphan diagnostic.
   Tags are not silently rebound to another opening. An orphan can still be
@@ -42,6 +40,118 @@ annotation feature, not a claim of Revit parity.
   clipped vector path before vector text in PDF. Long labels remain bounded.
   A tag-only plan remains renderable when its opening geometry is gone.
 
+## Marks and sequential numbering
+
+Set **Mark** on a selected door or window in Properties and choose **Apply
+mark**. An empty field clears the mark. To display the identifier, pick the
+**Mark** label preset on a tag or add **Mark** to a saved opening schedule.
+Click a saved schedule's Mark cell to edit it directly, or use **Edit mark** on
+a row in the live schedule. Instance names and type names remain separate fields.
+For doors and windows supported by the native IFC4 exchange, the Mark travels
+on the filling's IFC Tag attribute. See [hosted IFC exchange](ifc-roadmap.md#bounded-hosted-opening-contract).
+
+Enable **Number on placement** while placing or copying an opening to assign the
+next `D-001` or `W-001` style mark for that kind. The sequence continues above the
+highest matching numeric mark in the project across types and levels. You can
+seed it by setting a matching mark manually. With **Tag on placement** enabled,
+the same transaction creates a tag that displays the new Mark.
+
+Desktop tests at 1280×800/100% and 1000×650/150% cover manual editing, live
+schedule cells, repeat numbering, and undo and redo for the opening, mark, and
+tag together. Storage tests cover the schema 84 upgrade and save/reopen with a
+marked opening, a Mark tag, and a saved schedule.
+
+### Renumber existing openings
+
+Open **View → Opening tags → Renumber openings…** in a floor plan. Choose doors
+or windows and preview the current and proposed marks for all visible openings
+of that kind or for the selected openings. Set the prefix, starting number,
+minimum number of digits, and either left-to-right or top-to-bottom order.
+Use **Reverse** to number from the other end.
+
+The sequence uses the saved plan orientation. It skips marks held by other
+openings of the same kind across the project, including hidden openings and
+openings on other levels. Existing marks within the batch can be reassigned.
+Apply commits the preview in one undo step and refreshes live tags and
+schedules. Cancel or Escape leaves the marks as they were.
+
+After selecting openings through **Entire project** or a schedule quantity
+row, choose **Properties → Renumber marks across project…**. Choose doors or
+windows to preview that kind from the selection, including hidden openings
+and openings on other levels. The sequence sorts levels from lowest to
+highest elevation, with level IDs breaking elevation ties. Within each
+level it uses project X/Y coordinates and opening IDs to break position ties.
+**Reverse** reverses the full sequence. Same-kind marks outside the batch
+remain reserved. The command also works from 3D.
+
+Desktop tests at 100% and 150% scaling cover collision skipping, custom prefixes
+on selected openings, stale and canceled previews, repeat without changes,
+live tags and schedule cells, and undo and redo.
+
+### Review duplicate marks
+
+Expand **Review duplicate marks** in Schedules to find marks shared by multiple
+doors or multiple windows. The review uses the same uppercase comparison as
+renumbering and includes openings on every level, regardless of the current
+schedule filters or view visibility. **Select instances** selects the independent
+openings in the duplicate group so they can be inspected or renumbered together.
+The review leaves the marks and undo history untouched until you edit them.
+
+## Tag on placement
+
+
+While placing or copying a door or window in a floor plan, enable **Tag on
+placement** in the plan controls. Click to place or draw the opening width as
+usual. Each successful placement creates a live tag and its opening in one
+undo step. The option starts off for each tool session and stays on for repeats
+until you turn it off or exit the tool.
+
+The tool fits the label and leader within the saved annotation bounds and avoids
+other opening tags. If the tag cannot fit, the placement stays uncommitted. Move
+to a different position or turn the option off to place an untagged opening.
+
+Desktop coverage at 1280×800/100% and 1000×650/150% checks repeat placement for
+both categories, drawn width, copying, and one-step undo and redo. It also
+checks that a tag that cannot fit leaves a first-time opening, type, geometry,
+and history untouched.
+
+## Tag all untagged openings
+
+Open **View → Opening tags → Tag All Untagged…** in a floor plan. Choose
+**All visible openings** or **Selected openings**, and include doors, windows,
+or both. The tool previews
+new tags before **Apply opening tags**. Apply adds the batch in one undo step.
+Escape or **Cancel opening tags** discards the preview.
+
+The preview follows the saved view's range, phase, visibility, and model crop.
+An opening already tagged in the view keeps its existing tag, including when
+that label is outside the crop. Placement uses the view scale and annotation
+bounds, and reports candidates it cannot place. New tags use the existing live
+label and leader behavior and appear in the plan and sheet.
+
+The desktop acceptance test exercises the batch at 1280×800/100% and
+1000×650/150%. It covers selection scope, hidden and cropped symbols,
+existing off-crop tags, cancellation, stale preview, repeat, one-step history,
+and complete labels and leaders on a composed sheet. All 11 opening-tag
+desktop tests and the annotation-crop renderer test passed.
+
+## Tag by example
+
+Select a visible opening tag in the floor plan and choose **Tag by Example…**
+in Properties. Preview tags for visible openings of the same kind using the
+example's saved label preset. Use the target checklist to choose which openings
+to include. Each tag resolves its own opening's live data.
+
+Enable **Update existing tags** to apply the preset to tags already in the
+view. Their anchor positions and identities stay the same. Labels that would
+overlap another tag or exceed the annotation bounds are skipped. Apply commits
+all additions and updates in one undo step. Escape or **Cancel opening tags**
+discards the preview.
+
+Desktop acceptance at 1280×800/100% and 1000×650/150% covers target-kind and
+visibility filtering, an empty target list, opt-in updates, a stale example,
+live target labels, and one-step undo and redo.
+
 ## Storage and plugin compatibility
 
 The required `opening_tags` model map was added in schema 31. Schema 41 adds the
@@ -49,8 +159,9 @@ required `label_preset` enum. The explicit 40→41 migration sets existing tags
 to `Full`, rejects an ambiguous preexisting preset, advances native entity
 headers and validates atomically. Tests cover frozen schema-40 migration,
 ambiguity, malformed input, and non-default preset save/reopen. The tag
-introduction used API 12 / schema 31; current native full-model plugins use API
-55 / schema 74. Generic plugin API 2 and container 2 are unchanged. See
+introduction used API 12 / schema 31. The Mark preset and saved opening marks
+use native full-model API 65 / schema 85. Generic plugin API 2 and container 2
+retain their formats. See
 [file format](file-format.md) and [plugin API](plugin-api.md).
 
 ## Evidence and limitations

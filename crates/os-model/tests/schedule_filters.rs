@@ -136,3 +136,27 @@ fn schedule_filter_operators_use_lowercase_and_exact_numeric_boundaries() {
         }
     }
 }
+
+#[test]
+fn opening_mark_equality_can_compare_empty_and_room_sort_rejects_mark() {
+    use ScheduleTextOperator as T;
+    for (operator, valid) in [
+        (T::Equals, true),
+        (T::NotEquals, true),
+        (T::Contains, false),
+        (T::StartsWith, false),
+    ] {
+        let filter = ScheduleFilter::Text {
+            field: ScheduleTextField::Mark,
+            operator,
+            value: String::new(),
+        };
+        assert_eq!(filter.validate().is_ok(), valid);
+    }
+    let mut schedule = ScheduleParams::new("Opening marks", ScheduleCategory::All);
+    schedule.sort = ScheduleSort::Mark;
+    schedule.validate().unwrap();
+    let mut room = ScheduleParams::new("Rooms", ScheduleCategory::RoomFinish);
+    room.sort = ScheduleSort::Mark;
+    assert!(room.validate().is_err());
+}

@@ -22,7 +22,7 @@ fn authored_extrusions_frozen_model_and_package_migration_preserve_old_geometry_
     );
     for (key, ty) in frozen["opening_types"].as_object().unwrap() {
         let mut family = ty["parameters"]["family"].clone();
-        family["version"] = 10.into();
+        family["version"] = 11.into();
         family["extrusions"] = json!([]);
         assert_eq!(
             migrated["opening_types"][key]["parameters"]["family"],

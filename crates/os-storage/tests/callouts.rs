@@ -46,6 +46,7 @@ fn callout_frozen_schema73_migration_preserves_data_and_assigns_ordered_detail_n
         .unwrap()
         .remove("group_definitions");
     upgraded.as_object_mut().unwrap().remove("group_instances");
+    common::remove_opening_marks(&mut upgraded);
     upgraded["schema_version"] = 73.into();
     for (key, map) in upgraded.as_object_mut().unwrap() {
         if key == "project" {

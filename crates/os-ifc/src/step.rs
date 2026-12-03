@@ -1,5 +1,6 @@
 //! Bounded STEP subset tokenizer. This is not a general ISO 10303 implementation.
 use os_core::{Error, Id, Result, ensure};
+use os_model::LengthUnit;
 use std::collections::BTreeMap;
 
 const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
@@ -46,6 +47,9 @@ pub enum Value {
     Derived,
     Ref(u32),
     Number(f64),
+    Measure(LengthUnit, f64),
+    Integer(i64),
+    Label(String),
     Text(String),
     Enum(String),
     List(Vec<Value>),
@@ -246,6 +250,27 @@ impl Parser<'_> {
                     .map_err(|_| bad("invalid number"))?;
                 ensure(n.is_finite(), "IFC: non-finite number")?;
                 Ok(Value::Number(n))
+            }
+            b'A'..=b'Z' => {
+                let kind = self.word()?;
+                self.token(b"(")?;
+                let value = match kind.as_str() {
+                    "IFCLENGTHMEASURE" => {
+                        Value::Measure(LengthUnit::Metres, self.value(depth + 1)?.number()?)
+                    }
+                    "IFCREAL" => {
+                        Value::Measure(LengthUnit::Scalar, self.value(depth + 1)?.number()?)
+                    }
+                    "IFCINTEGER" => Value::Integer(
+                        self.word()?
+                            .parse()
+                            .map_err(|_| bad("invalid IFC integer"))?,
+                    ),
+                    "IFCLABEL" => Value::Label(self.string()?),
+                    _ => return Err(bad("unsupported typed STEP value")),
+                };
+                self.token(b")")?;
+                Ok(value)
             }
             _ => Err(bad(format!("unsupported STEP value at byte {}", self.at))),
         }

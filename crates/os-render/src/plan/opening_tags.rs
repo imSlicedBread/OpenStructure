@@ -165,28 +165,39 @@ impl PlanDrawing {
         self.items(current)?;
         Ok(&self.opening_tags)
     }
+
+    /// Remaining opening-tag capacity in this checked drawing.
+    pub fn available_opening_tags(&self, current: PlanContext) -> Result<usize> {
+        self.items(current)?;
+        Ok(MAX_PLAN_ELEMENTS.saturating_sub(self.opening_tag_graphics_count()))
+    }
+
+    fn opening_tag_graphics_count(&self) -> usize {
+        self.opening_tags
+            .len()
+            .saturating_add(self.items.len())
+            .saturating_add(self.lines.len())
+            .saturating_add(self.detail_segment_count)
+            .saturating_add(self.grids.len())
+            .saturating_add(self.floors.len())
+            .saturating_add(self.rooms.len())
+            .saturating_add(self.room_tags.len())
+            .saturating_add(
+                self.dimensions
+                    .iter()
+                    .map(PlanDimensionItem::graphic_count)
+                    .sum::<usize>(),
+            )
+            .saturating_add(self.angular_dimensions.len().saturating_mul(67))
+    }
+
     pub fn with_opening_tags(mut self, mut tags: Vec<PlanOpeningTag>) -> Result<Self> {
         ensure(
             self.opening_tags.is_empty(),
             "opening tags already attached",
         )?;
         ensure(
-            tags.len()
-                .saturating_add(self.items.len())
-                .saturating_add(self.lines.len())
-                .saturating_add(self.detail_segment_count)
-                .saturating_add(self.grids.len())
-                .saturating_add(self.floors.len())
-                .saturating_add(self.rooms.len())
-                .saturating_add(self.room_tags.len())
-                .saturating_add(
-                    self.dimensions
-                        .iter()
-                        .map(PlanDimensionItem::graphic_count)
-                        .sum::<usize>(),
-                )
-                .saturating_add(self.angular_dimensions.len().saturating_mul(67))
-                <= MAX_PLAN_ELEMENTS,
+            tags.len().saturating_add(self.opening_tag_graphics_count()) <= MAX_PLAN_ELEMENTS,
             "opening tags exceed plan graphics budget",
         )?;
         let mut pairs = BTreeSet::new();

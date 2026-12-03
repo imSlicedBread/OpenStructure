@@ -89,6 +89,50 @@ impl WallPath {
     pub fn is_straight(self) -> bool {
         matches!(self, Self::Straight { .. })
     }
+
+    /// Subdivide in the stored direction at an interior centerline station.
+    pub fn split_at(self, station: f64) -> Result<(Self, Self)> {
+        let length = self.length();
+        ensure(
+            station.is_finite()
+                && length.is_finite()
+                && station > 0.001
+                && length - station > 0.001,
+            "Split must leave more than 1 mm at both wall ends",
+        )?;
+        Ok(match self {
+            Self::Straight { start, end } => {
+                let cut = self.point(station);
+                (
+                    Self::Straight { start, end: cut },
+                    Self::Straight { start: cut, end },
+                )
+            }
+            Self::CircularArc {
+                center,
+                radius,
+                start_angle_rad,
+                signed_sweep_rad,
+            } => {
+                let first_sweep = signed_sweep_rad.signum() * station / radius;
+                let cut_angle = (start_angle_rad + first_sweep).rem_euclid(TAU);
+                (
+                    Self::CircularArc {
+                        center,
+                        radius,
+                        start_angle_rad,
+                        signed_sweep_rad: first_sweep,
+                    },
+                    Self::CircularArc {
+                        center,
+                        radius,
+                        start_angle_rad: cut_angle,
+                        signed_sweep_rad: signed_sweep_rad - first_sweep,
+                    },
+                )
+            }
+        })
+    }
     pub fn length(self) -> f64 {
         match self {
             Self::Straight { start, end } => start.distance(end),

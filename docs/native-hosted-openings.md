@@ -455,16 +455,21 @@ width edits retain the lock, including hidden placements. Fit still requires
 1 mm at host ends; overlap or invalid fit rejects the entire transaction.
 One initiating edit produces one undo step. Conflicting explicit moves report
 the lock, including moves combined with host edits. Unlock preserves geometry;
-the spacing distance field is disabled while unlocking. Rehost and the native
-Split tool require unlocking first. IDs, instance settings and associative
-references remain intact. Copy creates an unlocked placement.
+the spacing distance field is disabled while unlocking. Rehost requires
+unlocking first. Splitting a native straight or circular wall preserves the clearance when
+the opening stays on the segment containing its original locked end. A cut
+between the opening and its locked end is rejected. IDs, instance settings and
+associative references remain intact. Copy creates an unlocked placement by default.
+**Exact position → Lock clearance** can set a new lock on the copy.
 
 Type, property, batch and opening-grip candidate previews use the same settlement
 method. Wall gesture accent previews retain their existing limited display;
 dependent openings settle on commit. There is no neighbor constraint graph or
 general solver. Native `.osb` persists locks; schema 54→55 adds an empty lock map.
 Full-model native guests require API 39/schema 58; generic API 2 is unchanged.
-IFC export rejects locked documents because it cannot preserve the constraint.
+Bounded IFC4 preserves host-end locks for supported straight-wall openings.
+Reimport checks the lock against the placement and restores native settlement
+on later host or effective-width edits.
 
 Focused evidence: model/document/storage `tests/opening_clearances.rs` and
 `clearance_lock_spacing_ui_geometry_history_unlock_and_neighbor_guard` in
@@ -487,6 +492,13 @@ dimensions or **Mixed**, alongside **Inherited**, **Pinned**, **Legacy**, or
 **Mixed** value sources. A group has no invented primary instance. Different
 assigned types and mixed typed/legacy instances are supported.
 
+After **Select all instances → Entire project**, choose **Properties → Edit
+instances across project…** to use the same controls on up to 256 selected
+openings, including hidden instances and instances on other levels. The editor
+validates every affected host before the batch can apply. In a floor plan,
+the preview shows changed wall apertures and visible opening symbols without
+revealing hidden symbols. The editor also works from 3D.
+
 Each width, height, and window-sill field starts at **Keep unchanged**.
 **Set value** accepts decimal or scientific-notation metres (64 characters,
 finite values; width/height at least 1 mm and sill at least zero). For typed
@@ -496,10 +508,61 @@ For legacy instances it edits only that dimension in the existing definition.
 when every selected member is typed. If any member is legacy, the dialog
 disables Inherit and explains why. Entering a value never changes a shared type.
 
+**Adjust by** adds a signed distance in metres to each instance's effective
+width, height, or window sill. Different starting dimensions stay different.
+Nonzero changes pin the adjusted dimension on typed instances and update the
+legacy dimension on legacy instances. A zero adjustment preserves the stored
+value or inheritance. The batch rejects any result that fails host fit, overlap,
+or dimension validation. Width changes follow existing host-end clearance locks.
+
+For windows, **Set sill elevation** and **Set head elevation** take metres from
+project zero. The editor computes each sill from its host level. Head alignment
+uses the effective height after staged height edits, so it can line up windows
+with different heights without resizing them. A window already at the target
+keeps its existing sill setting. If any window would cross its host's base or
+top, the entire edit is rejected.
+
 Door hinge and swing are independent absolute choices in each host's stored
 Start → End frame, including reversed straight hosts and both arc directions.
 They default to Keep unchanged. Unchosen fields, IDs, hosts, offsets, tags,
 material settings and other metadata survive the edit.
+
+Choose **Flip hinge** or **Flip swing** to reverse each door's own stored
+orientation. Mixed selections retain their differences. For typed windows,
+**Flip pane side** swaps each left or right pane and preserves centered panes
+with their existing inheritance. **Flip lite side** swaps each effective fixed
+lite position when every selected opening has a fixed lite. Flipped panes and
+lites get instance overrides. Apply commits the validated batch in one undo step.
+
+**Pane position** is available when every selected opening is a typed window.
+Choose **Center**, **Left face**, or **Right face** relative to each host.
+**Fixed lite side** is available when every selected door or window has a
+fixed sidelight. **Start** and **End** refer to each wall's own direction,
+including circular hosts. Both controls start at **Keep unchanged**.
+An explicit choice pins the value even when it matches the type default.
+**Use type default** clears the chosen override on each instance so it follows
+its own assigned type.
+
+Enter **Move along host (m)** to shift the selected openings by a signed
+distance on each host's centerline. Positive moves toward each wall's End.
+Negative moves toward its Start. On curved walls the value is an arc length.
+Leave the field blank or enter zero to keep the current stations. A locked
+host-end clearance, out-of-bounds placement or overlap rejects the entire move.
+
+With three or more doors or windows selected on the same wall, check **Space
+evenly along host**. The first and last selected openings set the span. The
+editor moves the openings between them to create equal jamb-to-jamb gaps.
+It uses the effective widths after any staged dimension edits and measures
+along the wall centerline, including on arcs. A locked opening that would need
+to move, an overlap with another opening, or insufficient clearance rejects
+the batch. **Apply instances** saves the spacing in one undo step.
+
+**Opening pose → Close openings** sets the operating leaf or sash to zero
+degrees or zero travel. Both leaves of a paired door and both sashes of a
+paired casement close. Every selected opening must support pose editing.
+**Use default pose** clears explicit poses, including a pose stored on a host
+or profile that currently cannot display it. The default opens doors to 90°
+and closes windows. **Keep unchanged** preserves each stored pose.
 
 The dialog builds and validates a disposable whole-document candidate,
 including affected panels, wall apertures, fit, clearance and overlap. The plan
@@ -507,6 +570,7 @@ paints its candidate symbols and apertures while model, history, cached drawing
 and 3D remain unchanged. An invalid member blocks the whole batch with its ID.
 Apply revalidates and sends only changed instance commands in one transaction;
 plan and 3D regenerate, selection remains, and one undo/redo restores the batch.
+Apply and Cancel stay visible while the edit fields scroll.
 No chosen fields or identical results add no history. Cancel/Escape discard the
 draft. Selection, session, revision, view, provider or drawing changes cancel
 it; its pointer press stays owned through release.
@@ -516,7 +580,13 @@ real egui frames at 1280×800/100% and 1000×650/150%, covering common/Mixed
 Properties, heterogeneous types, mixed legacy instances, Set/Keep/Inherit,
 equal-default pins, absolute handing, preview immutability, atomic history,
 plan/scene regeneration, keyboard focus, stale contexts, fit/overlap rejection,
-and the 256-member bound. Native-window visual qualification remains open.
+and the 256-member bound. The same profiles exercise pane and sidelight pins,
+restore distinct assigned defaults, and reject selections with ineligible
+members. Relative flip tests cover opposite handing in a typed and legacy pair,
+inherited centered panes, and one-step undo/redo at both display scales.
+Batch pose tests cover single and paired doors, sliding and single or
+paired casements, rejection of a mixed-eligibility close, and reset of a dormant
+pose. Native-window visual qualification remains open.
 
 ## Draw opening width in plan
 
@@ -594,6 +664,24 @@ overlap, snapped center placement, type changes, repeat history, keyboard
 ownership, and both signed major-arc directions. This remains automated
 headless evidence; native-window visual and physical-print qualification are
 open.
+
+## Exact position while placing or copying
+
+Enable **Exact position** in the placement controls and choose **From start**
+or **From end**. Enter the clearance from that wall end to the nearest jamb in
+metres. Hover over a visible wall to choose the host and preview the opening at
+the entered distance. On a circular wall, the clearance follows the analytic
+centerline arc. **Exact width** can be used at the same time.
+
+An opening that overlaps another opening, fails to fit on the wall, or has its
+center outside the plan crop cannot be placed. Click the host to apply the
+preview in one undo step. The clearance sets the initial position by default.
+Enable **Lock clearance** to keep that distance on later wall or opening
+edits. The opening and lock are created and undone together. Copy starts
+with locking off, and enabling it applies the entered distance to the new
+opening. The setting stays active for repeat placement.
+Turn off **Exact position** to return to pointer positioning, or enable
+**Draw opening width** to use a drag for both position and width.
 
 ## Orientation while placing or copying
 
@@ -735,9 +823,9 @@ Evidence includes `two_bay_families.rs`, `two_bay_packages_v1_v2_upgrade_to_v3_s
 `two_bay_preview_all_instances_history_host_cut_and_leaf_hinges`, and
 `two_bay_controls_apply_cancel_and_history_at_both_dpis`.
 
-This is a fixed two-bay composition, not arbitrary/nested family authoring. IFC
-does not preserve the added lite/mullion family data: export rejects such a
-family without partial output or model mutation. See the [IFC roadmap](ifc-roadmap.md).
+The fixed two-bay composition round-trips through bounded IFC4 with its lite
+and mullion dimensions, material, authored primary operation and instance pins.
+General nested family authoring remains outside this scope. See the [IFC roadmap](ifc-roadmap.md).
 
 ## Per-instance lite side (schema 51)
 
@@ -817,6 +905,15 @@ share the same Group rows and counts, first-key Subtotal rows for two keys, and 
 Grand count (including zero for empty results). Only selected keys split groups:
 Level uses its UUID, Type uses its UUID, and Legacy Door/Legacy Window are separate
 Type buckets. Legacy dimensions split only when a dimension key is selected.
+
+In a saved schedule, **Select instances** selects the independent openings
+counted by a default quantity row or a configured Group, Subtotal, or Grand
+count row. A default quantity row matches kind, type ID and exact effective
+width, height and sill. Selection follows the schedule's filters and includes
+matching openings on other levels and hidden in the current view. OpenStructure reports any
+group-owned instances it skips. The action keeps the current view and creates
+no undo entry. A same-kind selection within the batch editor's limit can be
+edited through Properties.
 Numeric keys compare exact effective f64 values; signed zero compares equal.
 Group order is ascending UUID, Door before Window, Legacy before typed UUIDs, or
 numeric value, in saved key order. Instance rows retain the saved sort and UUID
@@ -1153,14 +1250,22 @@ apertures and the selected symbol; the old host closes and the new host opens.
 Only the paint stream is replaced. Model, history, cached drawing, picking and
 3D scene remain unchanged until commit.
 
+Enable **Exact position**, choose **From start** or **From end**, and enter the
+jamb clearance in metres. The distance follows the target wall's centerline,
+including on arcs, and uses the opening's effective width for end clearance.
+Click the visible target wall to apply the preview. The resulting opening center
+must be within the plan crop. Rehost requires unlocking an existing clearance
+constraint before moving the opening.
+
 Click recomputes and validates the final candidate, then submits one
 `Command::UpdateOpening`. Only host and first-jamb offset change; UUID, name,
 typed or legacy definition, hinge/swing and all other instance properties remain.
 Undo/redo restores both host walls and the opening in plan and 3D. An absent
 target, same host, invalid fit or overlap displays an error and leaves Rehost
-active after a click. Escape, lost pointer, outside release or changed document
-session/revision, view/settings, selection, provider activation/signature or
-drawing identity cancels the tool. A claimed press stays owned until pointer-up,
+active after a click. Escape, lost pointer, loss of window focus, a canvas press
+released outside, or changed document session/revision, view/settings,
+selection, provider activation/signature or drawing identity cancels the tool.
+A claimed canvas press stays owned until pointer-up,
 preventing delayed pan or selection; pointer-up clears ownership even outside
 the canvas or after leaving the plan.
 
@@ -1172,6 +1277,9 @@ Headless egui Rehost evidence in `crates/os-ui/src/plan_workspace/opening_tests.
 windows at 1280x800/100% and 1000x650/150%, including typed/legacy definitions,
 reversed target walls, painted preview geometry, unchanged picking/cache/scene,
 one-entry history, both-host regeneration, fit/overlap, and cancellation guards.
+The exact-clearance regression exercises a door on a clockwise arc and a
+window on a reversed straight wall at both DPI settings. It checks toolbar
+press ownership, overlap rejection, preview isolation, and single-step undo.
 This adds no schema/protocol changes or plugin-host support. Native manual
 visual qualification remains open.
 
@@ -1244,22 +1352,45 @@ partition wall elevation into convex linear regions; the same resolved family
 drives plan footprints, section contours, wall meshes and layer quantities. A
 thin leaf/pane has its own semantic entity for 3D and plan picking. This is not a
 welded boolean B-rep: internal partition faces remain in the combined mesh.
-`WallIfc` now exchanges the exact default rectangular door/window family through
+`WallIfc` exchanges supported rectangular and shaped doors/windows through
 IFC4 host voids and linked fillings. It preserves instance/type UUIDs and names,
 typed versus Legacy definitions, host, offset, sill, dimensions and all four door
-orientations. IFC host geometry is the full uncut source prism; void relationships
+orientations. Typed paired doors round-trip the active jamb
+and proportional leaf widths when all occurrences agree on the IFC type's local
+panel layout. Ordinary typed Fixed, Casement, and Sliding window operations
+round-trip. Paired casements preserve both sash operations and
+the center mullion. Off-center pairs using the standard IFC partition require
+the occurrence width to match its type. Sidelight families use a separate
+classification and preserve width overrides. Authored door angles, sliding
+fractions and casement angles round-trip
+through the native pose field and checked IFC filling geometry.
+IFC host geometry is the full uncut source prism; void relationships
 subtract full-thickness vertical-profile openings. Shared types requiring
-conflicting IFC operation values are rejected, never split or merged. Custom
-profiles/families, frames, noncenter pane alignment and unused types remain
-unsupported. Fillings have no IFC component Body; export requires acknowledgement
-of omitted panels/panes, family details and materials, and import reports default
-component regeneration. See the [IFC contract and orientation mapping](ifc-roadmap.md#bounded-hosted-opening-contract).
+conflicting IFC operation values are rejected, never split or merged. Bounded
+typed construction preserves component depth, frame width and depth, and
+window pane alignment, including inherited and explicitly pinned values.
+Supported opening types can round-trip before placement, with their materials
+and parameter bindings intact. Family form factors beyond the bounded type
+remain outside this exchange. Authored
+simple polygon components and full-depth polygon cut profiles on straight
+walls round-trip as editable type profiles. A shaped component can retain a
+rectangular void. Fillings include closed IFC tessellation of their native components
+at the authored pose. Supported panel, frame and sidelight material assignments round-trip
+with the material ID, density and opaque RGB. Import checks the filling meshes and
+their colors before regenerating native components. A supported host wall using the
+same material retains that shared assignment. Supported authored accessory
+profiles and material assignments round-trip, including attachment to a moving
+panel, leaf or sash. Shared Length and Scalar parameters, formulas, and opening
+type and accessory bindings round-trip through the bounded project property set.
+Export requires acknowledgement
+of omitted editable family data, native cut patterns and unsupported material
+assignments. See the [IFC contract and orientation mapping](ifc-roadmap.md#bounded-hosted-opening-contract).
 
 IFC evidence: `os-ifc/tests/exchange.rs` covers semantic round trips, type identity,
 reversed/rotated/elevated hosts, regenerated holes, malformed relationships and
 transforms, unsupported profiles/families and all-or-nothing model validation.
 The independent `validate_hosted.py` gate passed IFC4 EXPRESS and Open CASCADE
-geometry checks on 20 fixtures / 80 openings with IfcOpenShell 0.8.5. This does
+geometry checks on 32 fixtures / 128 openings with IfcOpenShell 0.8.5. This does
 not extend the existing wall-only viewer qualification to doors/windows.
 
 Door symbols add a quarter-circle from the closed leaf direction to the open tip,
@@ -1270,6 +1401,11 @@ use the same clipped segments. Clicking the leaf/arc selects the opening, while
 active placement retains precedence. Hinge/swing alter neither host apertures nor
 shared type dimensions. No animation, plugin protocol change, installed-plugin-host
 support or general mirror-tool behavior is introduced.
+
+Floor plans show door and window symbols above the cut as selectable overhead
+outlines when the visible height band intersects the opening. The band also
+clips authored profiles and accessory extrusions. Overhead lines stay out of
+semantic snaps and jamb dimensions. See [plan overhead lines](native-plan-overhead-lines.md).
 
 Automated evidence: `crates/os-document/src/tests/openings.rs` validates shared
 type assignment, atomic edit, conversion and history; `crates/os-storage/src/tests/openings.rs`
@@ -1300,10 +1436,13 @@ resolved type (or legacy instance dimensions), host level and wall, width, heigh
 sill in metres, and the complete stable instance ID. Rows sort by level name,
 kind, instance name, then ID. Values resolve from the current model every frame;
 type edits, undo/redo, and reopened projects require no stored schedule copies.
-Click any cell to select its opening and open a configured floor plan on its
-host level (lowest stable view ID when multiple plans exist). With no such plan,
-selection remains active and the schedule explains how to enable navigation.
-Existing view visibility and crop settings still govern viewport highlighting.
+Click a read-only cell to locate its opening on the host level. The schedule
+prefers the active floor plan when it shows the opening, then looks for another
+floor plan in stable view-ID order. It centers the visible opening symbol
+without changing the plan's zoom. Plan crop, range, phase and category or
+instance visibility determine which views qualify. If no floor plan shows
+the opening, the current view and camera stay in place and the status explains
+why navigation could not proceed.
 
 Each row has a separate **Edit name** action. Typing changes only a local draft;
 **Apply** submits one `Command::UpdateOpening` transaction and **Cancel**, Escape,
@@ -1311,6 +1450,16 @@ or closing the schedule discards the draft. That name editor leaves type,
 dimensions, host, and level read-only. A changed document session/revision cancels the editor, including
 changes caused by undo/redo. Invalid names display validation errors while retaining
 the draft and leaving model/history unchanged. A successful rename is one undo step.
+
+To edit a Mark, click its cell in a saved opening schedule. An empty Mark cell
+offers **Set mark…**. Schedules without a Mark column, including the live
+schedule, offer **Edit mark** beside the opening. **Apply mark** commits one
+instance edit, and an empty field clears the mark. **Cancel mark**, Escape,
+closing the schedule, or switching schedules discards the draft. Live opening
+tags and sheet tables resolve the committed Mark.
+The desktop test covers saved and live editing, validation and correction,
+clearing, no-op Apply, schedule switching, and one-step undo and redo at
+1280×800/100% and 1000×650/150%.
 
 Focused evidence in `crates/os-ui/src/opening_schedule.rs`:
 `resolved_rows_follow_type_history_and_archive_without_cached_data` covers typed
@@ -1326,8 +1475,8 @@ exercises actual egui row clicks with and without a plan at 1280×800/100% and
 undo/redo, validation rollback and correction, cancellation, and stale rejection.
 For saved Door and Window schedules, clicking Width or Height opens a transient
 metre-value cell editor; Window schedules also allow Sill, while Door sill stays
-zero and read-only. The existing instance-name action remains available. All,
-RoomFinish and other nonnumeric cells remain read-only. Typed edits pin the
+zero and read-only. Numeric editing is available in the saved Door and Window
+categories. Typed edits pin the
 instance override even when it equals the type value; **Inherit type value / reset
 override** clears it. Legacy openings update their own stored dimensions and have
 no inheritance control. Invalid or non-finite input and host-fit/clearance failures
@@ -1370,10 +1519,20 @@ up to 32 filters. Empty filters include all rows in the selected category;
 otherwise every rule must match (AND). Text fields Name, Type, Level and Host
 support Equals, NotEquals, Contains and StartsWith. Matching uses Rust lowercase
 mapping on both strings; accents and canonical Unicode forms are not normalized.
-Text must be trimmed, nonempty, at most 256 UTF-8 bytes and contain no controls.
+Text must be trimmed, at most 256 UTF-8 bytes and contain no controls. Empty
+values are accepted only for the Mark equality comparisons below.
 Numeric Width, Height and Sill rules support Equals, NotEquals, Less, LessOrEqual,
 Greater and GreaterOrEqual with finite f64 metre thresholds. Comparisons use
 live full-precision values, without tolerance or formatted-cell rounding.
+
+Schema 86 adds **Mark** to the saved text filters and sort choices. Mark uses
+the same case-insensitive filter operators. Leave the value empty with
+**Equals** to find unmarked openings, or with **Not equals** to find marked
+openings. Sort by Mark lists marked openings in lexical order, then unmarked
+openings. Stable instance IDs break ties. Live Mark edits update the schedule,
+sheet tables, and CSV results through the same row resolver.
+Native plugins require API 66 with schema 86. Schema 85 documents migrate
+without changing their existing schedule definitions.
 
 Category selection and filters run in `defined_rows` before the configured sort.
 That shared path drives the schedule window and `paper_table`, which supplies
@@ -1680,6 +1839,14 @@ shows the clear gap (spacing minus effective opening width), proposed copies
 appear in plan, and invalid batches report the first invalid copy index.
 Nonfinite input and distance/offset overflow are rejected.
 
+Choose **Fit to wall end** to set the clearance between the last copy's
+nearest jamb and the chosen wall endpoint. OpenStructure keeps the source
+fixed and divides the centerline distance to the last copy into equal spaces.
+The preview shows the calculated spacing and clear gap. On arcs, the
+calculation uses distance along the arc and the instance's effective width.
+An array that crosses the source, overlaps another opening, or fails the
+host's clearance checks cannot apply.
+
 Each copy receives a new UUID, the same host, and source offset plus or minus
 its index times spacing. Name, typed or legacy definition, type/family references,
 dimension overrides, hinge and swing are preserved. These are independent
@@ -1720,6 +1887,12 @@ split plan/scene regeneration, save/reopen, numeric bounds/overflow, existing an
 proposed opening collisions, host/family fit, tag limits, visibility, selection,
 provider/revision guards, Escape and pointer-loss ownership.
 
+Fit-to-end tests exercise the mode switch and exact input at both DPI
+settings, toward Start on a reversed straight wall and toward End on a
+clockwise major arc. They verify equal spacing, exact terminal clearance,
+width overrides, unchanged preview state, and one-step undo. A wrong-direction
+run or a collision at the final copy leaves the whole batch unapplied.
+
 Validation for this increment:
 
 - `cargo test -p os-ui --all-features -- --test-threads=1`: 289 unit tests and
@@ -1736,12 +1909,38 @@ newly exercised by these array tests.
 
 ## Reassign selected openings to a project type
 
+To collect instances of an existing type, select a typed opening or an opening
+type and choose **Properties → Select all instances**. **Active floor plan**
+selects independent matching openings shown on the current host-level plan,
+including those outside the current zoom. It respects the plan crop, phase,
+category visibility and hidden instances. **Entire project** also includes
+independent matching openings on other levels or hidden in views. Both scopes
+match the type ID and leave grouped members under their group owner's control.
+An empty result keeps the previous selection. Selection creates no document
+change or undo entry.
+
+After **Entire project**, choose **Properties → Change type across project…** to
+reassign up to 256 selected openings in one transaction. Every affected host,
+including hosts on other levels, must pass the same fit and geometry checks.
+A floor-plan preview updates visible wall apertures and opening symbols
+independently so hidden symbols stay hidden. When no floor plan is active, the
+dialog still validates the whole selection and reports the pending change count.
+Use **Edit instances across project…** for batch instance properties on the
+same project selection.
+
 Select 1–256 visible native doors or windows in their host-level floor plan,
 then use **Architecture → Change opening type…**. Shift-drag selection can
 collect a batch. Every member must be an opening of the same resolved kind;
 hidden, cropped-out, other-level, mixed-kind and non-opening members are rejected
 instead of skipped. The picker offers existing project types of that kind and
 includes stable UUIDs so duplicate names remain distinguishable.
+
+**Pick type from plan** hides the dialog while you choose a visible, typed
+opening of the same kind outside the target selection. The source contributes
+its project type. Its instance overrides, pose and metadata stay with the
+source. The dialog returns with the picked type and recomputes the whole-batch
+preview. Blank, wrong-kind and untyped picks leave the picker active. Escape
+discards the draft.
 
 Typed instances retain all overrides. Values that are inherited follow the
 destination type, including its family and materials. Legacy instances become
@@ -1772,9 +1971,25 @@ straight and both signed major-arc hosts, immutable painted previews, invalid
 batch rejection, no-op, cancellation/staleness, selection-preserving undo/redo
 and regenerated plan/3D. It also covers marquee input, duplicate-name UUID
 selection, preserved tags/dimensions with live resolution, and save/reopen.
+Source picking is exercised in the split view at both profiles with blank and
+untyped picks, Escape, preview before Apply, unchanged source and selection,
+and one-step undo for two target windows.
 This does not qualify native-window appearance or physical printing. General
 mixed-category bulk properties, formula-driven families and persistent
 constraints remain open.
+
+### Match a door or window type in plan
+
+Open **Snaps → Match Opening Type** and pick a typed door or window as the
+donor. Click the openings of the same kind you want to match. Click a staged
+target again to remove it. The preview shows the new symbols and host cuts.
+**Apply** commits the staged assignments together, and Escape cancels.
+
+The target keeps its host, location, handing, instance overrides, and attached
+tags. Inherited dimensions follow the donor type. Legacy targets keep their
+current effective width, height, and window sill as overrides. A target whose
+pose or fit conflicts with that type is rejected without clearing the other
+staged targets.
 
 ## Temporary opening spacing dimensions
 
@@ -1844,9 +2059,10 @@ opening pose** to select either sash and drag its free edge. The preview is
 temporary; release commits one `UpdateOpening` transaction, and undo/redo acts
 on both angles as one instance value. The opening UUID, host, type, dimensions,
 overrides, materials and unselected sash angle are preserved. Properties also
-allow exact numeric entry for both angles. Switching a shared type operation
-resets only incompatible saved instance poses when the user opts in; otherwise
-the type update fails without changing the document.
+allow exact numeric entry for both angles. Editing a shared type, applying a
+different type in plan, or replacing a type from a package can reset
+incompatible poses to Default with explicit consent. Compatible poses and
+other overrides stay intact.
 
 The family editor supports explicit `StartSash` and `EndSash` accessory
 attachments. Schema 83→84 upgrades family v10 to v11 and preserves existing
@@ -1861,9 +2077,10 @@ Evidence: `crates/os-model/src/openings.rs`,
 `crates/os-geometry/src/openings.rs`,
 `crates/os-ui/src/plan_workspace/opening_pose_tests.rs`,
 `crates/os-storage/tests/paired_casements.rs`, and
-`crates/os-ui/src/opening_type_tools.rs`. Curved hosts, custom profiles,
-collisions between moving sashes and other objects, animation, IFC exchange,
-and broad Revit parity remain outside this increment.
+`crates/os-ui/src/opening_type_tools.rs`. Bounded IFC4 exchanges the paired casement
+layout, mullion and both authored sash angles. See the [IFC exchange contract](ifc-roadmap.md#bounded-hosted-opening-contract).
+Curved hosts, custom profiles, collision handling, animation, and broader
+Revit parity remain open.
 
 Validation for temporary spacing:
 

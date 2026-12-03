@@ -10,20 +10,35 @@ const PROFILES: [(egui::Vec2, f32); 2] = [
 ];
 
 #[test]
-fn paired_doors_package_replace_explicit_reset_atomic_history_both_dpis() {
-    for (size, scale) in PROFILES {
+fn paired_opening_package_replace_explicit_reset_atomic_history_both_dpis() {
+    for ((size, scale), kind) in PROFILES
+        .into_iter()
+        .flat_map(|profile| [OpeningKind::Door, OpeningKind::Window].map(|kind| (profile, kind)))
+    {
         let directory = tempfile::tempdir().unwrap();
-        let path = source_package(
-            directory.path(),
-            "Single Door",
-            OpeningKind::Door,
-            0.9,
-            false,
-        );
+        let path = source_package(directory.path(), "Replacement type", kind, 0.9, false);
         let mut h = Harness::at_size(size, scale);
-        let mut target = sample_type("Paired Door", OpeningKind::Door, 0.9);
-        target.parameters.family.door_leaves = os_model::DoorLeaves::Paired {
-            active_fraction: 0.6,
+        let mut target = sample_type("Paired opening", kind, 0.9);
+        let open_state = match kind {
+            OpeningKind::Door => {
+                target.parameters.family.door_leaves = os_model::DoorLeaves::Paired {
+                    active_fraction: 0.6,
+                };
+                os_model::OpeningState::DoorPairAngles {
+                    active_degrees: 30.,
+                    inactive_degrees: 60.,
+                }
+            }
+            OpeningKind::Window => {
+                target.parameters.window_operation = os_model::WindowOperation::PairedCasement {
+                    start_fraction: 0.6,
+                    mullion_width: 0.04,
+                };
+                os_model::OpeningState::CasementPairAngles {
+                    start_degrees: 30.,
+                    end_degrees: 60.,
+                }
+            }
         };
         let tid = target.id();
         let wall = os_model::Wall::new(os_walls::WALL_TYPE, default_wall(h.app.active_level));
@@ -34,10 +49,7 @@ fn paired_doors_package_replace_explicit_reset_atomic_history_both_dpis() {
                 host: wall.id(),
                 offset: 1.,
                 definition: OpeningDefinition::Typed { type_id: tid },
-                open_state: os_model::OpeningState::DoorPairAngles {
-                    active_degrees: 30.,
-                    inactive_degrees: 60.,
-                },
+                open_state,
                 width_override: None,
                 height_override: None,
                 sill_override: None,
@@ -68,13 +80,17 @@ fn paired_doors_package_replace_explicit_reset_atomic_history_both_dpis() {
         h.click("Update selected compatible type");
         h.click("Import type");
         assert_eq!(h.app.editor.document.model(), &before);
-        h.click("Reset paired poses to Default");
+        h.click("Reset incompatible opening poses to Default");
         assert_eq!(h.app.editor.document.model(), &before);
         h.click("Import type");
         let after = h.app.editor.document.model().clone();
         assert_eq!(
             after.opening_types[&tid].parameters.family.door_leaves,
             os_model::DoorLeaves::Single
+        );
+        assert_eq!(
+            after.opening_types[&tid].parameters.window_operation,
+            os_model::WindowOperation::Fixed
         );
         assert_eq!(
             after.openings[&id].parameters.open_state,

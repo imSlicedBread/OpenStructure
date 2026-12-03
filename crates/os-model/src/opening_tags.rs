@@ -13,6 +13,7 @@ pub enum OpeningTagLabelPreset {
     InstanceName,
     TypeAndDimensions,
     DimensionsOnly,
+    Mark,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +82,10 @@ impl OpeningTagParams {
                         format!("{type_name} · {dimensions}")
                     }
                     OpeningTagLabelPreset::DimensionsOnly => dimensions,
+                    OpeningTagLabelPreset::Mark => model
+                        .opening_mark(self.opening)
+                        .unwrap_or("Unmarked")
+                        .to_owned(),
                 };
                 (label, None)
             }

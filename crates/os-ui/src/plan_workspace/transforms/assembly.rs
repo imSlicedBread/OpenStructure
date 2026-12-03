@@ -1,7 +1,8 @@
 //! Identity-preserving rigid transforms of complete native wall assemblies.
 use super::*;
-use os_geometry::rooms::{RoomFace, derive_faces};
-use os_model::{WallEndpoint, WallJoinParams};
+use os_geometry::rooms::{RoomFace, derive_path_faces};
+use os_model::{WallEndpoint, WallJoinParams, WallPath};
+use std::f64::consts::TAU;
 
 fn boundary_ids(face: &RoomFace) -> BTreeSet<Id> {
     face.key.as_signature().iter().map(|(id, _)| *id).collect()
@@ -37,14 +38,19 @@ impl Draft {
             id,
             drawing: app.plans.drawing.as_ref().unwrap().identity(),
             providers: plan_provider_signature(&app.editor),
-            adapter: WallGesture::begin_edit(&app.editor, view, id, WallEdit::Move)?,
+            adapter: None,
+            activation: app.editor.host.activation_id(os_walls::PLUGIN_ID),
             original: app.editor.document.model().clone(),
             align_targets: Vec::new(),
             mode,
             degrees: String::new(),
+            exact_length: String::new(),
             axis: None,
             pressed: false,
+            corner_press: None,
+            multiple: Default::default(),
             split_id: Id::new(),
+            split_join_id: Id::new(),
             assembly: Some(guard),
             ids: app.selected_ids.clone(),
         })
@@ -63,15 +69,20 @@ impl Draft {
                 )
             })?)?)?;
         let target = bounded(self.context.basis.plane_to_world(point)?)?;
-        let (axis_x, axis_y) = if self.mode == Mode::Rotate {
+        let (axis_x, axis_y, angle) = if self.mode == Mode::Rotate {
             let angle = if self.degrees.trim().is_empty() {
                 ensure(
                     origin.distance(target) > 1e-6,
                     "Choose a direction away from the pivot",
                 )?;
                 let wall = &self.original.walls[&self.id].parameters;
-                (target.y - origin.y).atan2(target.x - origin.x)
-                    - (wall.end().y - wall.start().y).atan2(wall.end().x - wall.start().x)
+                let heading = if wall.path.is_straight() {
+                    (wall.end().y - wall.start().y).atan2(wall.end().x - wall.start().x)
+                } else {
+                    let tangent = wall.path.tangent(0.0);
+                    tangent.y.atan2(tangent.x)
+                };
+                (target.y - origin.y).atan2(target.x - origin.x) - heading
             } else {
                 let degrees = self
                     .degrees
@@ -82,15 +93,22 @@ impl Draft {
                 (degrees % 360.).to_radians()
             };
             let (sin, cos) = angle.sin_cos();
-            (cos, sin)
+            (cos, sin, angle)
         } else {
             let length = origin.distance(target);
             ensure(length > 1e-6, "Mirror axis must have two distinct points")?;
-            (
+            let (x, y) = (
                 (target.x - origin.x) / length,
                 (target.y - origin.y) / length,
-            )
+            );
+            (x, y, y.atan2(x))
         };
+        if self.mode == Mode::Rotate && angle == 0.0 {
+            return Ok(Candidate {
+                model: self.original.clone(),
+                commands: Vec::new(),
+            });
+        }
         let transform = |p: Point2| -> Result<Point2> {
             let (x, y) = (p.x - origin.x, p.y - origin.y);
             bounded(if self.mode == Mode::Rotate {
@@ -109,8 +127,34 @@ impl Draft {
         let mut transformed_walls = BTreeMap::new();
         for &id in &self.ids {
             let mut parameters = self.original.walls[&id].parameters.clone();
-            *parameters.path.straight_start_mut()? = transform(parameters.start())?;
-            *parameters.path.straight_end_mut()? = transform(parameters.end())?;
+            parameters.path = match parameters.path {
+                WallPath::Straight { start, end } => WallPath::Straight {
+                    start: transform(start)?,
+                    end: transform(end)?,
+                },
+                WallPath::CircularArc {
+                    center,
+                    radius,
+                    start_angle_rad,
+                    signed_sweep_rad,
+                } => {
+                    let (start, sweep) = if self.mode == Mode::Mirror {
+                        (
+                            (2.0 * angle - start_angle_rad).rem_euclid(TAU),
+                            -signed_sweep_rad,
+                        )
+                    } else {
+                        ((start_angle_rad + angle).rem_euclid(TAU), signed_sweep_rad)
+                    };
+                    WallPath::CircularArc {
+                        center: transform(center)?,
+                        radius,
+                        start_angle_rad: start,
+                        signed_sweep_rad: sweep,
+                    }
+                }
+            };
+            super::super::wall_set_copy::check_path(parameters.path)?;
             transformed_walls.insert(id, parameters);
         }
         // Tee validity intentionally requires exact point equality. Evaluating
@@ -166,7 +210,7 @@ impl Draft {
         let geometry = document.preview_commands(commands.clone())?;
         let level = self.original.walls[&self.id].parameters.level;
         let faces = |model: &Model| {
-            derive_faces(&model.room_boundary_segments(level)?).map_err(|e| {
+            derive_path_faces(&model.room_boundary_paths(level)?).map_err(|e| {
                 Error::Invalid(format!("Cannot resolve assembly room boundaries: {e:?}"))
             })
         };

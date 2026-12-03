@@ -276,7 +276,10 @@ fn schedule_phases_statuses_hosts_categories_and_report_parity() {
                 encode_quantities(&rows).unwrap()
             );
             assert_eq!(
-                quantities(&rows).iter().map(|q| q.count).sum::<usize>(),
+                quantities(&rows)
+                    .iter()
+                    .map(|q| q.members.len())
+                    .sum::<usize>(),
                 expected_ids.len()
             );
             use os_render::sheet::{PaperRect, SheetPage, append_schedule_table};

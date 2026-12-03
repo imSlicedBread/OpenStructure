@@ -4,7 +4,11 @@ use crate::plan_gesture::WallGesture;
 use os_core::ensure;
 use os_model::{DoorSwing, Model, WindowPanePosition};
 mod assembly;
+mod corner;
+#[path = "transforms/fillet_rooms.rs"]
+pub(super) mod room_checks;
 mod split;
+mod trim_multiple;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -12,6 +16,25 @@ pub(super) enum Mode {
     Mirror,
     Align,
     Split,
+    Corner,
+    Fillet,
+    TrimMultiple,
+    TrimAndJoin,
+    MatchWallType,
+    MatchOpeningType,
+}
+
+impl Mode {
+    pub(super) fn is_wall_batch(self) -> bool {
+        matches!(
+            self,
+            Self::TrimMultiple | Self::TrimAndJoin | Self::MatchWallType | Self::MatchOpeningType
+        )
+    }
+
+    fn picks_two_walls(self) -> bool {
+        matches!(self, Self::Corner | Self::Fillet)
+    }
 }
 
 pub(super) struct Draft {
@@ -19,14 +42,19 @@ pub(super) struct Draft {
     id: Id,
     drawing: Id,
     providers: Vec<(String, Id)>,
-    adapter: WallGesture,
+    adapter: Option<WallGesture>,
+    activation: Option<Id>,
     original: Model,
     align_targets: Vec<os_render::plan::PlanItem>,
     pub mode: Mode,
     pub degrees: String,
+    pub exact_length: String,
     pub axis: Option<Point2>,
     pressed: bool,
+    corner_press: Option<Id>,
+    multiple: trim_multiple::Batch,
     split_id: Id,
+    split_join_id: Id,
     assembly: Option<super::wall_set_move::Draft>,
     ids: BTreeSet<Id>,
 }
@@ -38,7 +66,20 @@ pub(super) struct Candidate {
 
 impl Draft {
     pub fn begin(app: &DesktopApp, mode: Mode) -> Result<Self> {
-        if app.selected_ids.len() > 1 && matches!(mode, Mode::Rotate | Mode::Mirror) {
+        if mode.picks_two_walls() || mode.is_wall_batch() {
+            return Self::begin_corner(app, mode);
+        }
+        if matches!(mode, Mode::Rotate | Mode::Mirror)
+            && (app.selected_ids.len() > 1
+                || app.selected.is_some_and(|id| {
+                    app.editor
+                        .document
+                        .model()
+                        .walls
+                        .get(&id)
+                        .is_some_and(|wall| !wall.parameters.path.is_straight())
+                }))
+        {
             return Self::begin_assembly(app, mode);
         }
         ensure(
@@ -68,22 +109,23 @@ impl Draft {
             .get(&id)
             .ok_or_else(|| Error::Invalid("Select a native wall".into()))?;
         ensure(
-            wall.parameters.path.is_straight(),
-            "split, align, rotate and mirror tools currently require a straight wall; edit circular walls in Properties",
+            wall.parameters.path.is_straight() || mode == Mode::Split,
+            "Align requires a straight wall",
         )?;
         ensure(
             wall.header.type_id == os_walls::WALL_TYPE,
-            "Select a native straight wall",
+            "Select a native wall",
         )?;
         ensure(
             context.show_walls && drawing.items(context)?.iter().any(|i| i.entity == id),
             "Selected wall is hidden or outside the crop",
         )?;
         ensure(
-            !model
-                .wall_joins
-                .values()
-                .any(|j| j.parameters.members().contains(&id)),
+            mode == Mode::Split
+                || !model
+                    .wall_joins
+                    .values()
+                    .any(|j| j.parameters.members().contains(&id)),
             "Wall transforms are unavailable for joined walls",
         )?;
         // Split preserves world geometry and explicitly remaps references. Rigid
@@ -123,20 +165,48 @@ impl Draft {
             "Finish or cancel the pending plugin command",
         )?;
         Self::provider_compatible(model, id, mode, installed, 1)?;
-        #[cfg(feature = "external-plugins")]
-        let adapter = if installed {
-            WallGesture::begin_edit_installed(&app.editor, view, id, WallEdit::Move)?
-        } else {
-            WallGesture::begin_edit(&app.editor, view, id, WallEdit::Move)?
-        };
-        #[cfg(not(feature = "external-plugins"))]
-        let adapter = WallGesture::begin_edit(&app.editor, view, id, WallEdit::Move)?;
+        let adapter =
+            if !wall.parameters.path.is_straight() {
+                ensure(
+                    model.is_native_floor_plan(view)
+                        && app.editor.host.manifests().any(|m| {
+                            m.id == os_walls::PLUGIN_ID && m.entrypoint == "builtin:os-walls"
+                        }),
+                    "Circular splits require a floor plan and the bundled Wall provider",
+                )?;
+                None
+            } else {
+                #[cfg(feature = "external-plugins")]
+                if installed {
+                    Some(WallGesture::begin_edit_installed(
+                        &app.editor,
+                        view,
+                        id,
+                        WallEdit::Move,
+                    )?)
+                } else {
+                    Some(WallGesture::begin_edit(
+                        &app.editor,
+                        view,
+                        id,
+                        WallEdit::Move,
+                    )?)
+                }
+                #[cfg(not(feature = "external-plugins"))]
+                Some(WallGesture::begin_edit(
+                    &app.editor,
+                    view,
+                    id,
+                    WallEdit::Move,
+                )?)
+            };
         Ok(Self {
             context,
             id,
             drawing: drawing.identity(),
             providers: plan_provider_signature(&app.editor),
             adapter,
+            activation: app.editor.host.activation_id(os_walls::PLUGIN_ID),
             original: model.clone(),
             // Snapshot only visible footprints; current() invalidates this snapshot
             // whenever the drawing, document, view, or provider changes.
@@ -147,9 +217,13 @@ impl Draft {
             },
             mode,
             degrees: String::new(),
+            exact_length: String::new(),
             axis: None,
             pressed: false,
+            corner_press: None,
+            multiple: Default::default(),
             split_id: Id::new(),
+            split_join_id: Id::new(),
             assembly: None,
             ids: app.selected_ids.clone(),
         })
@@ -192,11 +266,15 @@ impl Draft {
         if let Some(assembly) = &self.assembly {
             return assembly.current(app);
         }
-        self.adapter.current(&app.editor, app.plans.active)
+        self.adapter
+            .as_ref()
+            .is_none_or(|adapter| adapter.current(&app.editor, app.plans.active))
+            && app.plans.active == Some(self.context.view_id)
+            && app.editor.native_plan_context(self.context.view_id).ok() == Some(self.context)
+            && app.editor.host.activation_id(os_walls::PLUGIN_ID) == self.activation
             && app.plans.active_sheet.is_none()
-            && app.selected == Some(self.id)
-            && app.selected_ids.len() == 1
-            && app.selected_ids.contains(&self.id)
+            && app.selected_ids == self.ids
+            && app.selected == self.ids.contains(&self.id).then_some(self.id)
             && app.editor.document.session_id() == self.context.session_id
             && app.editor.document.revision() == self.context.model_revision
             && plan_provider_signature(&app.editor) == self.providers
@@ -209,9 +287,16 @@ impl Draft {
     }
 
     pub fn candidate(&self, point: Point2) -> Result<Candidate> {
+        ensure(
+            !self.mode.is_wall_batch(),
+            "Use Apply to commit staged source walls",
+        )?;
         ensure(point.is_finite(), "Invalid transform point")?;
         if self.assembly.is_some() {
             return self.assembly_candidate(point);
+        }
+        if self.mode.picks_two_walls() {
+            return self.corner_candidate(point);
         }
         if self.mode == Mode::Split {
             return self.split_candidate(point);
@@ -220,7 +305,15 @@ impl Draft {
         let mut wall = original.clone();
         let world = self.context.basis.plane_to_world(point)?;
         match self.mode {
-            Mode::Split => unreachable!("split uses a compound candidate"),
+            Mode::MatchOpeningType
+            | Mode::MatchWallType
+            | Mode::TrimAndJoin
+            | Mode::TrimMultiple
+            | Mode::Corner
+            | Mode::Fillet
+            | Mode::Split => {
+                unreachable!("split uses a compound candidate")
+            }
             Mode::Align => {
                 ensure(
                     self.context.show_walls && point_in_plan_crop(self.context, point),
@@ -333,6 +426,12 @@ impl Draft {
             Mode::Mirror => "Mirror wall",
             Mode::Align => "Align wall",
             Mode::Split => "Split wall",
+            Mode::Corner => "Trim/Extend to Corner",
+            Mode::Fillet => "Fillet",
+            Mode::TrimMultiple => "Trim/Extend Multiple",
+            Mode::TrimAndJoin => "Trim/Extend and Join",
+            Mode::MatchOpeningType => "Match Opening Type",
+            Mode::MatchWallType => "Match Wall Type",
         }
     }
 
@@ -345,21 +444,27 @@ impl Draft {
         if self.assembly.is_some() {
             return self.commit_assembly(app, candidate);
         }
-        let parameters = candidate.model.walls[&self.id].parameters.clone();
+
         #[cfg(feature = "external-plugins")]
-        if self.adapter.is_installed() {
+        if let Some(adapter) = self
+            .adapter
+            .as_ref()
+            .filter(|adapter| adapter.is_installed())
+        {
             Self::provider_compatible(&self.original, self.id, self.mode, true, 1)?;
+            let parameters = candidate.model.walls[&self.id].parameters.clone();
             let (draft, context, view) =
-                self.adapter
-                    .installed_parameters(&app.editor, app.plans.active, parameters)?;
+                adapter.installed_parameters(&app.editor, app.plans.active, parameters)?;
             return app.submit_installed_wall(draft, context, view);
         }
-        if candidate.commands.len() == 1 {
+        if matches!(self.mode, Mode::Split | Mode::Corner | Mode::Fillet) {
+            self.commit_native(app, candidate.commands)
+        } else if candidate.commands.len() == 1 {
             app.editor.wall_command(
                 self.label(),
                 os_plugin_api::Request::EditWall {
                     id: self.id,
-                    parameters,
+                    parameters: candidate.model.walls[&self.id].parameters.clone(),
                 },
             )
         } else {
@@ -370,6 +475,43 @@ impl Draft {
         }
     }
 
+    fn preflight_native(
+        &self,
+        app: &DesktopApp,
+        commands: &[Command],
+    ) -> Result<(Editor, PlanDrawing)> {
+        let mut staged = Editor::new()?;
+        staged.document = Document::from_model(self.original.clone())?;
+        staged.scene = app.editor.scene.clone();
+        staged.pending_geometry = app.editor.pending_geometry.clone();
+        staged.document.execute(self.label(), commands.to_vec())?;
+        if matches!(self.mode, Mode::TrimMultiple | Mode::TrimAndJoin) {
+            room_checks::validate_trim(&self.original, staged.document.model(), commands)?;
+        }
+        staged.regenerate()?;
+        let drawing = if matches!(
+            self.mode,
+            Mode::TrimAndJoin | Mode::MatchWallType | Mode::MatchOpeningType
+        ) {
+            // The canvas uses the frozen live context to read this disposable plan.
+            let mut snapshot = staged.plan_snapshot(self.context.view_id)?;
+            snapshot.context = self.context;
+            snapshot.derive()?
+        } else {
+            staged.native_drawing(self.context.view_id)?
+        };
+        Ok((staged, drawing))
+    }
+
+    fn commit_native(&self, app: &mut DesktopApp, commands: Vec<Command>) -> Result<()> {
+        ensure(self.current(app), "Wall transform is stale")?;
+        let (staged, _) = self.preflight_native(app, &commands)?;
+        app.editor.document.execute(self.label(), commands)?;
+        app.editor.scene = staged.scene;
+        app.editor.pending_geometry = staged.pending_geometry;
+        Ok(())
+    }
+
     fn paint(
         &self,
         candidate: &Candidate,
@@ -377,6 +519,16 @@ impl Draft {
         camera: PlanCamera,
         rect: egui::Rect,
     ) -> Result<()> {
+        if self.mode.picks_two_walls() {
+            for command in &candidate.commands {
+                if let Command::UpdateWall { id, .. } = command {
+                    self.paint_wall(candidate, painter, camera, rect, *id)?;
+                } else if let Command::AddWall(wall) = command {
+                    self.paint_wall(candidate, painter, camera, rect, wall.id())?;
+                }
+            }
+            return Ok(());
+        }
         if self.assembly.is_some() {
             for &id in &self.ids {
                 self.paint_wall(candidate, painter, camera, rect, id)?;
@@ -398,24 +550,60 @@ impl Draft {
         rect: egui::Rect,
         id: Id,
     ) -> Result<()> {
-        let native = os_geometry::walls::NativeWall::from_model(&candidate.model, id)?;
-        let drawing = PlanDrawing::from_segmented_prisms(
-            self.context,
-            &BTreeMap::from([(id, native.cells()?)]),
-            vec![],
-        )?;
-        let mut lines: Vec<_> = drawing
-            .items(self.context)?
-            .iter()
-            .flat_map(|i| i.outline())
-            .collect();
-        for opening in candidate
-            .model
-            .openings
-            .values()
-            .filter(|o| o.parameters.host == id)
-        {
-            let resolved = candidate.model.resolve_opening(&opening.parameters)?;
+        let mut model = std::borrow::Cow::Borrowed(&candidate.model);
+        let visibility = if self.mode.picks_two_walls() {
+            let settings = model.views[&self.context.view_id]
+                .parameters
+                .plan
+                .ok_or_else(|| Error::Invalid("Corner preview plan settings are missing".into()))?;
+            let phase = settings
+                .target_phase
+                .or_else(|| model.latest_phase())
+                .ok_or_else(|| Error::Invalid("Corner preview plan phase is missing".into()))?;
+            // Match the plan snapshot: a phase-hidden neighbor contributes
+            // neither a physical station adjustment nor a contact seam.
+            for (join_id, join) in &candidate.model.wall_joins {
+                let members = join.parameters.members();
+                if members.contains(&id) {
+                    for member in members {
+                        if !settings
+                            .phase_filter
+                            .includes(candidate.model.phase_status(member, phase)?)
+                        {
+                            model.to_mut().wall_joins.remove(join_id);
+                            break;
+                        }
+                    }
+                }
+            }
+            Some((settings, phase))
+        } else {
+            None
+        };
+        let mut native = os_geometry::walls::NativeWall::from_model(&model, id)?;
+        if visibility.is_some() {
+            native.openings.clear();
+        }
+        let mut lines = Vec::new();
+        for opening in model.openings.values().filter(|o| o.parameters.host == id) {
+            let resolved = model.resolve_opening(&opening.parameters)?;
+            if let Some((settings, phase)) = visibility {
+                if !settings
+                    .phase_filter
+                    .includes(model.phase_status(opening.id(), phase)?)
+                {
+                    continue;
+                }
+                native.openings.push(resolved.clone());
+                if !settings.visibility.shows_opening(resolved.kind)
+                    || model
+                        .plan_hidden_openings
+                        .get(&self.context.view_id)
+                        .is_some_and(|hidden| hidden.contains(&opening.id()))
+                {
+                    continue;
+                }
+            }
             lines.extend(
                 crate::opening_tools::plan_symbol(
                     opening.id(),
@@ -428,7 +616,25 @@ impl Draft {
                 .map(|l| (l.start, l.end)),
             );
         }
-        for (a, b) in lines {
+        let mut drawing = wall_preview_drawing(&native, self.context)?;
+        if visibility.is_some() {
+            let seams = native
+                .seams()
+                .into_iter()
+                .map(|(a, b)| {
+                    Ok((
+                        self.context.basis.world_to_plane(a)?,
+                        self.context.basis.world_to_plane(b)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            drawing = drawing.without_wall_seams(&BTreeMap::from([(id, seams)]))?;
+        }
+        let outlines = drawing
+            .items(self.context)?
+            .iter()
+            .flat_map(|item| item.outline());
+        for (a, b) in outlines.chain(lines) {
             paint_line(painter, camera, rect, self.context, a, b)?;
         }
         Ok(())
@@ -520,6 +726,37 @@ fn wall_align_geometry_parallel_tolerance_and_perpendicular_translation() {
         assert!(alignment_shift(a, b, c, d).is_err());
     }
     assert!(alignment_shift(a, b, Point2::new(0.0, 1.0), Point2::new(1.0, 1.000000005)).is_ok());
+}
+
+pub(super) fn wall_preview_drawing(
+    wall: &os_geometry::walls::NativeWall,
+    context: PlanContext,
+) -> Result<PlanDrawing> {
+    if wall.parameters.path.is_straight() {
+        return PlanDrawing::from_segmented_prisms(
+            context,
+            &BTreeMap::from([(wall.entity, wall.cells()?)]),
+            vec![],
+        );
+    }
+    let footprints = wall
+        .layer_plan_footprints(context.range, context.basis, context.crop)?
+        .into_iter()
+        .flat_map(|(layer, footprints)| {
+            let surface = os_geometry::SurfaceIdentity {
+                layer: layer.id,
+                material: layer.material,
+            };
+            footprints
+                .into_iter()
+                .map(move |footprint| (surface, footprint))
+        })
+        .collect();
+    PlanDrawing::from_layered_footprints(
+        context,
+        &BTreeMap::from([(wall.entity, footprints)]),
+        vec![],
+    )
 }
 
 pub(super) fn paint_line(
@@ -619,10 +856,20 @@ impl DesktopApp {
                 )
                 .ok()
         });
+        if draft.mode.is_wall_batch() {
+            draft.multiple_frame(self, ctx, point, painter, camera, rect);
+            self.plans.transform = Some(draft);
+            return;
+        }
         if point.is_some() && ctx.input(|i| i.pointer.primary_pressed()) {
             draft.pressed = true;
+            if draft.mode.picks_two_walls() {
+                draft.corner_press = point.and_then(|p| draft.corner_pick(p).ok());
+            }
         }
-        let candidate = point.map(|p| draft.candidate(p));
+        let candidate = point
+            .filter(|_| !draft.mode.picks_two_walls() || draft.axis.is_some())
+            .map(|p| draft.candidate(p));
         let message = match &candidate {
             Some(Ok(candidate)) => draft
                 .paint(candidate, painter, camera, rect)
@@ -633,14 +880,48 @@ impl DesktopApp {
             }
             _ => None,
         };
-        if let (Some(a), Some(b)) = (draft.axis, point) {
+        if !draft.mode.picks_two_walls()
+            && let (Some(a), Some(b)) = (draft.axis, point)
+        {
             let _ = paint_line(painter, camera, rect, draft.context, a, b);
         }
         let prompt = match draft.mode {
+            Mode::MatchOpeningType
+            | Mode::MatchWallType
+            | Mode::TrimMultiple
+            | Mode::TrimAndJoin => {
+                unreachable!("batch handles its own picks")
+            }
+            Mode::Corner | Mode::Fillet if draft.axis.is_none() => {
+                "Click the portion of the first wall to keep."
+            }
+            Mode::Fillet => {
+                "Click the second wall portion to create the tangent arc. Escape cancels."
+            }
+            Mode::Corner => match &candidate {
+                Some(Ok(preview))
+                    if preview.model.wall_joins.contains_key(&draft.split_join_id) =>
+                {
+                    "Click to create a Corner join. The first wall owns the corner."
+                }
+                Some(Ok(_)) => "Click to meet at the centerlines only.",
+                _ => "Click the portion of the second wall to keep. Escape cancels.",
+            },
+            Mode::Split if !draft.exact_length.trim().is_empty() => {
+                "Split: click the selected wall to apply the station. Escape cancels."
+            }
             Mode::Split => "Split: click an interior station on the selected wall. Escape cancels.",
             Mode::Align => "Align centerlines: click a parallel reference wall. Escape cancels.",
             Mode::Rotate if draft.assembly.is_some() && draft.axis.is_none() => {
                 "Rotate walls: click the pivot. Escape cancels."
+            }
+            Mode::Rotate
+                if !draft.original.walls[&draft.id]
+                    .parameters
+                    .path
+                    .is_straight() =>
+            {
+                "Rotate walls: point along the new start tangent. Exact degrees: Snaps → Wall transforms."
             }
             Mode::Rotate if draft.assembly.is_some() => {
                 "Rotate walls: point toward the primary wall's new direction. Exact degrees: Snaps → Wall transforms."
@@ -667,7 +948,23 @@ impl DesktopApp {
         if draft.pressed && ctx.input(|i| i.pointer.primary_released()) {
             draft.pressed = false;
             if let Some(point) = point {
-                if (draft.mode == Mode::Mirror || draft.assembly.is_some()) && draft.axis.is_none()
+                if draft.mode.picks_two_walls() {
+                    let pick = draft.corner_pick(point).ok();
+                    if pick.is_some()
+                        && draft.corner_press.take() == pick
+                        && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary))
+                    {
+                        if draft.axis.is_none() {
+                            draft.axis = Some(point);
+                        } else if matches!(candidate, Some(Ok(_))) {
+                            let result = draft.commit(self, point);
+                            self.report(result, &format!("{} applied.", draft.label()));
+                            ctx.request_repaint();
+                            return;
+                        }
+                    }
+                } else if (draft.mode == Mode::Mirror || draft.assembly.is_some())
+                    && draft.axis.is_none()
                 {
                     draft.axis = Some(point);
                 } else {

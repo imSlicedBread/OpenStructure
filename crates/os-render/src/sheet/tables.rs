@@ -5,6 +5,8 @@ pub struct PaperTable {
     pub heading: String,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// Full-width lines following the instance grid.
+    pub footer: Vec<String>,
 }
 
 const TEXT_MM: f64 = 2.5;
@@ -31,42 +33,34 @@ fn text_width(text: &str, context: &str) -> Result<f64> {
     Ok(text.chars().count() as f64 * TEXT_MM * 1.05)
 }
 
-pub fn append_schedule_table(
-    mut page: SheetPage,
-    rect: PaperRect,
-    table: &PaperTable,
-) -> Result<SheetPage> {
-    rect.validate()?;
-    ensure(
-        rect.max_mm.x <= page.width_mm && rect.max_mm.y <= page.height_mm,
-        "schedule table page overflow",
-    )?;
+struct TableLayout {
+    size_mm: Point2,
+    widths: Vec<f64>,
+    grid_width: f64,
+    marks_needed: usize,
+}
+
+fn table_layout(table: &PaperTable) -> Result<TableLayout> {
     ensure(
         !table.columns.is_empty() && table.columns.len() <= 8,
         "schedule column overflow: requires 1 to 8 columns",
     )?;
-    ensure(
-        table.rows.len() <= 10_000,
-        "schedule row budget exceeds 10000",
-    )?;
+    let row_count = table.rows.len().saturating_add(table.footer.len());
+    ensure(row_count <= 10_000, "schedule row budget exceeds 10000")?;
     ensure(
         table.rows.iter().all(|r| r.len() == table.columns.len()),
         "schedule row has mismatched column count",
     )?;
-    let required_height = TITLE_MM + ROW_MM * (table.rows.len() + 1) as f64;
-    let height = rect.max_mm.y - rect.min_mm.y;
-    ensure(
-        required_height <= height,
-        format!(
-            "schedule row overflow: {} rows need {required_height:.2} mm height; available {height:.2} mm",
-            table.rows.len()
-        ),
-    )?;
+    let required_height = TITLE_MM + ROW_MM * (row_count + 1) as f64;
     ensure(
         !table.heading.trim().is_empty(),
         "schedule heading is empty",
     )?;
-    let heading_width = text_width(&table.heading, "heading")? + 2.0 * PAD_MM;
+    let mut spanning_width = text_width(&table.heading, "heading")?;
+    for (index, text) in table.footer.iter().enumerate() {
+        spanning_width = spanning_width.max(text_width(text, &format!("footer {}", index + 1))?);
+    }
+    spanning_width += 2.0 * PAD_MM;
     let mut widths = Vec::with_capacity(table.columns.len());
     for (index, column) in table.columns.iter().enumerate() {
         let mut width = text_width(column, &format!("column {} heading", index + 1))?;
@@ -78,26 +72,69 @@ pub fn append_schedule_table(
         }
         widths.push(width + 2.0 * PAD_MM);
     }
-    let required_width: f64 = widths.iter().sum();
-    let width = rect.max_mm.x - rect.min_mm.x;
-    ensure(
-        required_width.max(heading_width) <= width,
-        format!(
-            "schedule column/heading overflow: need {:.2} mm width; available {width:.2} mm. Enlarge the table or reduce saved columns/text",
-            required_width.max(heading_width)
-        ),
-    )?;
+    let grid_width: f64 = widths.iter().sum();
     let marks_needed = 1
         + table.columns.len() * (table.rows.len() + 1)
-        + table.rows.len()
+        + row_count
+        + table.footer.len()
         + 3
         + table.columns.len()
         + 1;
     ensure(
+        marks_needed <= MAX_SHEET_MARKS,
+        "schedule mark budget overflow",
+    )?;
+    Ok(TableLayout {
+        size_mm: Point2::new(grid_width.max(spanning_width), required_height),
+        widths,
+        grid_width,
+        marks_needed,
+    })
+}
+
+/// Minimum paper size in millimetres for the checked title, rows and footer.
+pub fn minimum_schedule_size(table: &PaperTable) -> Result<Point2> {
+    Ok(table_layout(table)?.size_mm)
+}
+
+pub fn append_schedule_table(
+    mut page: SheetPage,
+    rect: PaperRect,
+    table: &PaperTable,
+) -> Result<SheetPage> {
+    rect.validate()?;
+    ensure(
+        rect.max_mm.x <= page.width_mm && rect.max_mm.y <= page.height_mm,
+        "schedule table page overflow",
+    )?;
+    let TableLayout {
+        size_mm,
+        mut widths,
+        grid_width,
+        marks_needed,
+    } = table_layout(table)?;
+    let row_count = table.rows.len() + table.footer.len();
+    let width = rect.max_mm.x - rect.min_mm.x;
+    let height = rect.max_mm.y - rect.min_mm.y;
+    ensure(
+        size_mm.y <= height,
+        format!(
+            "schedule row overflow: {row_count} rows need {:.2} mm height; available {height:.2} mm",
+            size_mm.y
+        ),
+    )?;
+    ensure(
+        size_mm.x <= width,
+        format!(
+            "schedule column/heading overflow: need {:.2} mm width; available {width:.2} mm. Enlarge the table or reduce saved columns/text",
+            size_mm.x
+        ),
+    )?;
+    ensure(
         page.marks.len().saturating_add(marks_needed) <= MAX_SHEET_MARKS,
         "schedule mark budget overflow",
     )?;
-    let extra = (width - required_width) / widths.len() as f64;
+    let extra = (width - grid_width) / widths.len() as f64;
     for value in &mut widths {
         *value += extra;
     }
@@ -129,14 +166,22 @@ pub fn append_schedule_table(
             x += widths[index];
         }
     }
+    let footer_top = rect.min_mm.y + TITLE_MM + (table.rows.len() + 1) as f64 * ROW_MM;
+    for (row, text) in table.footer.iter().enumerate() {
+        label(
+            rect.min_mm.x + PAD_MM,
+            footer_top + row as f64 * ROW_MM + 4.0,
+            text,
+        )?;
+    }
     let stroke = Some(PaperStroke {
         color: PaperColor::BLACK,
         width_mm: 0.18,
         dashed: false,
     });
-    let bottom = rect.min_mm.y + required_height;
+    let bottom = rect.min_mm.y + size_mm.y;
     for y in std::iter::once(rect.min_mm.y)
-        .chain((0..=table.rows.len() + 1).map(|row| rect.min_mm.y + TITLE_MM + row as f64 * ROW_MM))
+        .chain((0..=row_count + 1).map(|row| rect.min_mm.y + TITLE_MM + row as f64 * ROW_MM))
     {
         marks.push(path_mark(
             vec![Point2::new(rect.min_mm.x, y), Point2::new(rect.max_mm.x, y)],
@@ -148,13 +193,13 @@ pub fn append_schedule_table(
     }
     let mut x = rect.min_mm.x;
     for index in 0..=widths.len() {
-        let top = if index == 0 || index == widths.len() {
-            rect.min_mm.y
+        let (top, end) = if index == 0 || index == widths.len() {
+            (rect.min_mm.y, bottom)
         } else {
-            rect.min_mm.y + TITLE_MM
+            (rect.min_mm.y + TITLE_MM, footer_top)
         };
         marks.push(path_mark(
-            vec![Point2::new(x, top), Point2::new(x, bottom)],
+            vec![Point2::new(x, top), Point2::new(x, end)],
             false,
             stroke,
             None,
@@ -177,6 +222,7 @@ mod tests {
             heading: "Doors".into(),
             columns: vec!["Name".into()],
             rows: vec![vec!["D01".into()]],
+            footer: vec![],
         }
     }
     fn rect() -> PaperRect {
@@ -206,6 +252,34 @@ mod tests {
                 .contains("row overflow")
         );
     }
+    #[test]
+    fn full_width_footer_counts_toward_fit_and_ends_column_dividers() {
+        let page = SheetPage::new(420.0, 297.0, vec![]).unwrap();
+        let mut data = table();
+        data.columns.push("Area (m²)".into());
+        data.rows[0].push("12.00".into());
+        data.footer.push("Area subtotal: 12.00 m²".into());
+        assert!(
+            append_schedule_table(page.clone(), rect(), &data)
+                .unwrap_err()
+                .to_string()
+                .contains("row overflow")
+        );
+        let mut placement = rect();
+        placement.max_mm.y += ROW_MM;
+        let composed = append_schedule_table(page, placement, &data).unwrap();
+        assert!(composed.marks().iter().any(|m| matches!(&m.kind,
+            PaperMarkKind::Text { text, baseline_mm, .. }
+            if text == &data.footer[0] && baseline_mm.y == rect().max_mm.y + 4.0)));
+        assert!(composed.marks().iter().any(|m| matches!(&m.kind,
+            PaperMarkKind::Path { points_mm, .. }
+            if points_mm.len() == 2
+                && points_mm[0].x == points_mm[1].x
+                && points_mm[0].x > placement.min_mm.x
+                && points_mm[0].x < placement.max_mm.x
+                && points_mm[1].y == rect().max_mm.y)));
+    }
+
     #[test]
     fn width_encoding_page_and_mark_limits_fail_explicitly() {
         let page = SheetPage::new(420.0, 297.0, vec![]).unwrap();

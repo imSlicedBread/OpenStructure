@@ -178,29 +178,7 @@ impl OpeningTypeDraft {
     }
 
     fn state_compatible_with_type(&self, state: OpeningState) -> bool {
-        match state {
-            OpeningState::Default => true,
-            OpeningState::DoorAngle(_) => self.kind == OpeningKind::Door,
-            OpeningState::DoorPairAngles { .. } => {
-                self.kind == OpeningKind::Door
-                    && matches!(self.family.door_leaves, os_model::DoorLeaves::Paired { .. })
-            }
-            OpeningState::SlidingFraction(_) => {
-                self.kind == OpeningKind::Window
-                    && self.window_operation == os_model::WindowOperation::Sliding
-            }
-            OpeningState::CasementAngle(_) => {
-                self.kind == OpeningKind::Window
-                    && self.window_operation == os_model::WindowOperation::Casement
-            }
-            OpeningState::CasementPairAngles { .. } => {
-                self.kind == OpeningKind::Window
-                    && matches!(
-                        self.window_operation,
-                        os_model::WindowOperation::PairedCasement { .. }
-                    )
-            }
-        }
+        state.matches_type(self.kind, self.family.door_leaves, self.window_operation)
     }
 
     fn has_incompatible_poses(&self, editor: &Editor) -> bool {

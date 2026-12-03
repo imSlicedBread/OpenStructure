@@ -47,6 +47,17 @@ active plan cancels a draft. Preview does not edit model state or regenerate the
 3D scene; committed edits regenerate through the existing scene path. Existing
 ceilings can be selected in the reflected plan or Project Browser and edited.
 
+**Copy to level** can copy ceilings attached to rooms in a selected wall
+assembly. Enable **Include enclosed rooms** and **Include room-linked ceilings**.
+Each copied ceiling keeps its level-relative underside offset and opening
+loops and resolves its live boundary from the copied room. See the
+[wall assembly copy workflow](native-wall-set-copy.md#copy-aligned-to-another-level).
+
+With **Include enclosed rooms** enabled, **Move to level** relocates each
+room-linked ceiling with its room. The ceiling and room keep their IDs
+and the link stays live. See the
+[wall assembly move workflow](native-wall-set-copy.md#move-aligned-to-another-level).
+
 This is an initial native horizontal-ceiling slice, not Revit parity. Slope/
 compound assemblies, ceiling grids, fixtures, MEP coordination, ceiling
 schedules/quantities, generic plugin

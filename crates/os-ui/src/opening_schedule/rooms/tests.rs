@@ -35,11 +35,11 @@ pub(crate) fn fixture() -> (DesktopApp, Id, Id, Id, Id) {
         .document
         .execute("Room boundary", commands)
         .unwrap();
-    let faces = derive_faces(
+    let faces = derive_path_faces(
         &app.editor
             .document
             .model()
-            .room_boundary_segments(level)
+            .room_boundary_paths(level)
             .unwrap(),
     )
     .unwrap();
@@ -69,6 +69,45 @@ pub(crate) fn fixture() -> (DesktopApp, Id, Id, Id, Id) {
     app.opening_schedule.session = Some(app.editor.document.session_id());
     app.opening_schedule.selected = Some(schedule_id);
     (app, rooms[0], schedule_id, view, partition)
+}
+
+#[test]
+fn room_area_subtotal_counts_only_resolved_schedule_rows() {
+    let (mut app, first, schedule, _, _) = fixture();
+    let definition = app.editor.document.model().schedules[&schedule]
+        .parameters
+        .clone();
+    let ctx = egui::Context::default();
+    let check = |app: &mut DesktopApp, area: &str, missing: Option<&str>| {
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.room_schedule_rows(ui, &definition));
+        });
+        let has = |label| {
+            output.shapes.iter().any(|shape|
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label))
+        };
+        assert!(has(area), "missing subtotal {area}");
+        if let Some(missing) = missing {
+            assert!(has(missing));
+        }
+    };
+    check(&mut app, "Area subtotal: 24.00 m²", None);
+    let mut parameters = app.editor.document.model().rooms[&first].parameters.clone();
+    parameters.boundary_signature[0].0 = Id::new();
+    app.editor
+        .command(
+            "Break accepted boundary",
+            Command::UpdateRoom {
+                id: first,
+                parameters,
+            },
+        )
+        .unwrap();
+    check(
+        &mut app,
+        "Area subtotal: 12.00 m²",
+        Some("Rooms without a resolved area: 1"),
+    );
 }
 
 #[test]
@@ -111,13 +150,13 @@ fn phased_room_finish_rows_use_target_topology_and_demolished_rooms_previous_are
         )
         .unwrap();
 
-    let segments = app
+    let paths = app
         .editor
         .document
         .model()
-        .room_boundary_segments_at_phase(level, target)
+        .room_boundary_paths_at_phase(level, target)
         .unwrap();
-    let faces = derive_faces(&segments).unwrap();
+    let faces = derive_path_faces(&paths).unwrap();
     let seed = Point2::new(2.0, 1.0);
     let signature = faces.assign_seed(seed).unwrap().key.as_signature().to_vec();
     let undo_entries = app.editor.document.history_stats().undo_entries;

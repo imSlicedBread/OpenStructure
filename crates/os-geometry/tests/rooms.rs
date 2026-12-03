@@ -19,6 +19,7 @@ fn closed_rectangle_area_and_key_are_order_and_direction_independent() {
     let original = derive_faces(&walls).unwrap();
     assert_eq!(original.faces.len(), 1);
     assert_eq!(original.faces[0].area_m2, 80.0);
+    assert_eq!(original.faces[0].polygon_area_m2, None);
     assert!(original.diagnostics.is_empty());
     for rotation in 0..walls.len() {
         let mut shuffled = walls.clone();
@@ -258,4 +259,255 @@ fn translated_small_room_area_avoids_large_coordinate_cancellation() {
         }
     }
     assert!((derive_faces(&walls).unwrap().faces[0].area_m2 - 0.008).abs() < 1e-10);
+}
+
+#[test]
+fn semicircle_and_split_diameter_persist_three_logical_sides_in_either_direction() {
+    use os_model::WallPath;
+    use std::f64::consts::PI;
+    let arc_id = Id::new();
+    let upper_id = Id::new();
+    let lower_id = Id::new();
+    for origin in [0., 900_000.] {
+        let center = Point2::new(origin, origin);
+        let radius = 2.;
+        // From bottom to top around the right-hand semicircle. Its chords
+        // change lexicographic direction at the rightmost point.
+        let arc = |start_angle_rad, signed_sweep_rad| WallPath::CircularArc {
+            center,
+            radius,
+            start_angle_rad,
+            signed_sweep_rad,
+        };
+        let right = arc(-PI / 2., PI);
+        let line = |start, end| WallPath::Straight { start, end };
+        let faces = derive_path_faces(&[
+            (arc_id, right),
+            (upper_id, line(right.end(), center)),
+            (lower_id, line(center, right.start())),
+        ])
+        .unwrap();
+        assert_eq!(faces.faces.len(), 1);
+        assert!(faces.diagnostics.is_empty());
+        let seed = Point2::new(origin + 1., origin);
+        let face = faces.assign_seed(seed).unwrap();
+        let exact = PI * radius * radius / 2.;
+        assert!((exact - face.area_m2).abs() < 1e-11);
+        let polygon_area = face.polygon_area_m2.unwrap();
+        assert!(polygon_area < exact && exact - polygon_area < 0.007);
+        let (first, second) = right.split_at(1.125).unwrap();
+        let split = derive_path_faces(&[
+            (arc_id, first),
+            (Id::new(), second),
+            (upper_id, line(right.end(), center)),
+            (lower_id, line(center, right.start())),
+        ])
+        .unwrap();
+        let split_face = split.assign_seed(seed).unwrap();
+        assert!(split_face.polygon_area_m2.is_some());
+        assert!((split_face.area_m2 - face.area_m2).abs() < 1e-9);
+        let signature = face.key.as_signature();
+        assert_eq!(signature.len(), 3);
+        assert!(signature.contains(&(arc_id, true)));
+        assert!(signature.contains(&(upper_id, false)));
+        assert!(signature.contains(&(lower_id, false)));
+        let saved = FaceKey::from_signature(signature).unwrap();
+        let reverse = derive_path_faces(&[
+            (lower_id, line(right.start(), center)),
+            (upper_id, line(center, right.end())),
+            (arc_id, arc(PI / 2., -PI)),
+        ])
+        .unwrap();
+        let reversed = reverse.resolve_seed(seed, &saved).unwrap();
+        assert!(reversed.polygon_area_m2.is_some());
+        assert!((reversed.area_m2 - exact).abs() < 1e-11);
+
+        // Halfway along a display chord, on the analytic side of the chord.
+        let half_step = PI / (2. * right.display_segments(0.).unwrap() as f64);
+        let angle = -PI / 2. + half_step;
+        for r in [radius - 0.00025, radius, radius + 0.00025] {
+            let near = Point2::new(origin + r * angle.cos(), origin + r * angle.sin());
+            assert_eq!(faces.assign_seed(near), Err(SeedDiagnostic::OnBoundary));
+        }
+        assert_eq!(
+            faces.assign_seed(Point2::new(origin - 1., origin)),
+            Err(SeedDiagnostic::NotEnclosed)
+        );
+    }
+}
+
+#[test]
+fn path_faces_share_straight_results_and_bound_expanded_work() {
+    use os_model::WallPath;
+    let walls = rectangle();
+    let paths: Vec<_> = walls
+        .iter()
+        .map(|&(id, start, end)| (id, WallPath::Straight { start, end }))
+        .collect();
+    assert_eq!(derive_path_faces(&paths), derive_faces(&walls));
+
+    let arc = WallPath::CircularArc {
+        center: Point2::default(),
+        radius: 2000.,
+        start_angle_rad: 0.,
+        signed_sweep_rad: std::f64::consts::PI,
+    };
+    let count = arc.display_segments(0.).unwrap();
+    let excess: Vec<_> = (0..=4096 / count).map(|_| (Id::new(), arc)).collect();
+    assert_eq!(
+        derive_path_faces(&excess),
+        Err(BoundaryDiagnostic::ResourceLimit)
+    );
+    let id = Id::new();
+    assert_eq!(
+        derive_path_faces(&[(id, arc), (id, arc)]),
+        Err(BoundaryDiagnostic::DuplicateBoundary(id))
+    );
+}
+
+#[test]
+fn path_solver_rejects_an_enclosed_face_with_an_unpersistable_key() {
+    use os_model::WallPath;
+    let arc = WallPath::CircularArc {
+        center: Point2::default(),
+        radius: 1.,
+        start_angle_rad: 0.,
+        signed_sweep_rad: -1.5 * std::f64::consts::PI,
+    };
+    let mid = Point2::new(
+        (arc.start().x + arc.end().x) / 2.,
+        (arc.start().y + arc.end().y) / 2.,
+    );
+    assert_eq!(
+        derive_path_faces(&[
+            (Id(Default::default()), arc),
+            (
+                Id::new(),
+                WallPath::Straight {
+                    start: arc.end(),
+                    end: mid
+                }
+            ),
+            (
+                Id::new(),
+                WallPath::Straight {
+                    start: mid,
+                    end: arc.start()
+                }
+            ),
+        ]),
+        Err(BoundaryDiagnostic::AmbiguousTopology)
+    );
+}
+
+#[test]
+fn two_side_arc_face_is_omitted_without_losing_an_unrelated_room() {
+    use os_model::WallPath;
+    let walls = rectangle();
+    let expected = derive_faces(&walls).unwrap();
+    let mut paths: Vec<_> = walls
+        .into_iter()
+        .map(|(id, start, end)| (id, WallPath::Straight { start, end }))
+        .collect();
+    let arc = WallPath::CircularArc {
+        center: Point2::new(20., 2.),
+        radius: 2.,
+        start_angle_rad: 0.,
+        signed_sweep_rad: std::f64::consts::PI,
+    };
+    let arc_id = Id::new();
+    let chord_id = Id::new();
+    assert!(FaceKey::from_signature(&[(arc_id, false), (chord_id, true)]).is_none());
+    paths.extend([
+        (arc_id, arc),
+        (
+            chord_id,
+            WallPath::Straight {
+                start: arc.end(),
+                end: arc.start(),
+            },
+        ),
+    ]);
+    let result = derive_path_faces(&paths).unwrap();
+    assert_eq!(result.faces, expected.faces);
+    assert_eq!(
+        result
+            .resolve_seed(Point2::new(5., 4.), &expected.faces[0].key)
+            .unwrap(),
+        &expected.faces[0]
+    );
+    assert_eq!(
+        result.assign_seed(Point2::new(20., 3.)),
+        Err(SeedDiagnostic::NotEnclosed)
+    );
+}
+
+#[test]
+fn partition_through_arc_uses_chord_areas_for_partial_runs() {
+    use os_model::WallPath;
+    let arc = WallPath::CircularArc {
+        center: Point2::default(),
+        radius: 2.,
+        start_angle_rad: 0.,
+        signed_sweep_rad: std::f64::consts::PI,
+    };
+    let line = |start, end| (Id::new(), WallPath::Straight { start, end });
+    let mut paths = vec![
+        (Id::new(), arc),
+        line(arc.end(), Point2::default()),
+        line(Point2::default(), arc.start()),
+    ];
+    let full = derive_path_faces(&paths).unwrap().faces[0]
+        .polygon_area_m2
+        .unwrap();
+    paths.push(line(Point2::default(), Point2::new(0., 3.)));
+    let split = derive_path_faces(&paths).unwrap();
+    assert_eq!(split.faces.len(), 2);
+    for face in &split.faces {
+        assert_eq!(face.polygon_area_m2, None);
+        assert!((face.area_m2 - full * 0.5).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn shallow_concave_arc_subtracts_segment_area_and_accounts_for_lattice_seams() {
+    use os_model::WallPath;
+    let theta = 0.0001;
+    let radius = 990_000.;
+    let arc = WallPath::CircularArc {
+        center: Point2::new(0., -radius),
+        radius,
+        start_angle_rad: std::f64::consts::FRAC_PI_2 + theta / 2.,
+        signed_sweep_rad: -theta,
+    };
+    let a = arc.start();
+    let b = arc.end();
+    let peak = Point2::new(0., 3.);
+    // Almost coincident at the top; the tiny gap adds a horizontal closing edge.
+    let left = Point2::new(-0.4e-6, peak.y);
+    let right = Point2::new(0.4e-6, peak.y);
+    let faces = derive_path_faces(&[
+        (Id::new(), arc),
+        (
+            Id::new(),
+            WallPath::Straight {
+                start: b,
+                end: right,
+            },
+        ),
+        (
+            Id::new(),
+            WallPath::Straight {
+                start: left,
+                end: a,
+            },
+        ),
+    ])
+    .unwrap();
+    let face = faces.assign_seed(Point2::new(0., 1.)).unwrap();
+    let height = peak.y - a.y;
+    let trapezoid = ((b.x - a.x) + (right.x - left.x)) * height / 2.;
+    let correction = radius * radius * theta.powi(3) / 12. * (1. - theta * theta / 20.);
+    assert!(face.polygon_area_m2.is_some());
+    assert!((face.area_m2 - (trapezoid - correction)).abs() < 1e-10);
 }

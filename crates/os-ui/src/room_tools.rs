@@ -1,9 +1,109 @@
 //! Native room placement and single-transaction property edits.
 use crate::Editor;
 use os_core::{Error, Id, Point2, Result, ensure};
-use os_document::Command;
+use os_document::{Command, Document};
 use os_geometry::rooms::FaceKey;
-use os_model::{Room, RoomParams};
+use os_model::{Model, Room, RoomParams};
+
+fn present_in_phase(model: &Model, id: Id, phase: Id) -> bool {
+    matches!(
+        model.phase_status(id, phase),
+        Ok(os_model::PhaseStatus::Existing
+            | os_model::PhaseStatus::New
+            | os_model::PhaseStatus::Temporary)
+    )
+}
+
+pub(super) fn room_in_face(
+    model: &Model,
+    level: Id,
+    phase: Id,
+    signature: &[(Id, bool)],
+    except: Option<Id>,
+) -> Option<Id> {
+    model
+        .rooms
+        .values()
+        .find(|room| {
+            Some(room.id()) != except
+                && room.parameters.level == level
+                && room.parameters.boundary_signature == signature
+                && present_in_phase(model, room.id(), phase)
+        })
+        .map(|room| room.id())
+}
+
+pub(super) fn repair_boundary(
+    editor: &mut Editor,
+    id: Id,
+    view: Id,
+    phase: Id,
+    seed: Point2,
+    signature: Vec<(Id, bool)>,
+) -> Result<()> {
+    let model = editor.document.model();
+    let room = model
+        .rooms
+        .get(&id)
+        .ok_or_else(|| Error::Invalid("Room is missing".into()))?;
+    let level = room.parameters.level;
+    ensure(
+        present_in_phase(model, id, phase),
+        "Room is unavailable in this plan phase",
+    )?;
+    ensure(
+        room_in_face(model, level, phase, &signature, Some(id)).is_none(),
+        "This space already has a room",
+    )?;
+    let paths = model.room_boundary_paths_at_phase(level, phase)?;
+    let key = FaceKey::from_signature(&signature)
+        .ok_or_else(|| Error::Invalid("Room face has an invalid boundary signature".into()))?;
+    os_geometry::rooms::derive_path_faces(&paths)
+        .map_err(|error| Error::Invalid(format!("Room boundaries are unresolved: {error:?}")))?
+        .resolve_seed(seed, &key)
+        .map_err(|error| Error::Invalid(format!("Choose a point inside the room: {error:?}")))?;
+    let mut parameters = room.parameters.clone();
+    parameters.seed = seed;
+    parameters.boundary_signature = signature;
+    let command = Command::UpdateRoom { id, parameters };
+    let mut staged = Editor::new()?;
+    staged.document = Document::from_model(model.clone())?;
+    staged.scene = editor.scene.clone();
+    staged.pending_geometry = editor.pending_geometry.clone();
+    staged
+        .document
+        .execute("Repair room boundary", vec![command.clone()])?;
+    preflight_linked_ceilings(staged.document.model(), id, phase)?;
+    staged.regenerate()?;
+    staged.native_drawing(view)?;
+    editor
+        .document
+        .execute("Repair room boundary", vec![command])?;
+    editor.scene = staged.scene;
+    editor.pending_geometry = staged.pending_geometry;
+    Ok(())
+}
+
+pub(super) fn preflight_linked_ceilings(candidate: &Model, id: Id, phase: Id) -> Result<()> {
+    let mut resolver = os_geometry::ceilings::CeilingResolver::default();
+    for ceiling in candidate.ceilings.values().filter(|ceiling| {
+        ceiling.parameters.boundary_room == Some(id)
+            && present_in_phase(candidate, ceiling.id(), phase)
+    }) {
+        let effective = resolver
+            .effective_parameters_at_phase(candidate, &ceiling.parameters, phase)?
+            .ok_or_else(|| {
+                Error::Invalid(
+                    "Linked ceiling or its openings do not fit the new room boundary".into(),
+                )
+            })?;
+        os_geometry::ceilings::ceiling_mesh(
+            &effective,
+            candidate.levels[&effective.level].parameters.elevation,
+        )?;
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 pub(super) fn create_at(
@@ -22,11 +122,25 @@ pub(super) fn create_at_in_phase(
     boundary_signature: Vec<(Id, bool)>,
     created_in: Option<Id>,
 ) -> Result<Id> {
-    ensure(
-        FaceKey::from_signature(&boundary_signature)
-            .is_some_and(|key| key.as_signature() == boundary_signature),
-        "room face has an invalid boundary signature",
-    )?;
+    let key = FaceKey::from_signature(&boundary_signature)
+        .filter(|key| key.as_signature() == boundary_signature)
+        .ok_or_else(|| Error::Invalid("Room face has an invalid boundary signature".into()))?;
+    if let Some(phase) = created_in {
+        let paths = editor
+            .document
+            .model()
+            .room_boundary_paths_at_phase(level, phase)?;
+        if paths.iter().any(|(_, path)| !path.is_straight()) {
+            os_geometry::rooms::derive_path_faces(&paths)
+                .map_err(|reason| {
+                    Error::Invalid(format!("Room boundaries are unresolved: {reason:?}"))
+                })?
+                .resolve_seed(seed, &key)
+                .map_err(|reason| {
+                    Error::Invalid(format!("Choose a point inside the room: {reason:?}"))
+                })?;
+        }
+    }
     let number = next_number(editor, level);
     let room = Room::new(
         "core.room",

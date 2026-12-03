@@ -16,6 +16,8 @@ pub(super) struct State {
     date: String,
     recipients: String,
     path: String,
+    set_pdf_path: String,
+    set_pdf: Option<SetPdf>,
     pending: Option<Pending>,
     archived: Option<IssueBundle>,
 }
@@ -26,7 +28,170 @@ struct Pending {
     review_revision: Option<u64>,
 }
 
+struct SetPdf {
+    set: Id,
+    active_sheet: Option<Id>,
+    session: Id,
+    revision: u64,
+    providers: Vec<(String, Id)>,
+    pages: usize,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    replace: bool,
+}
+
+impl SetPdf {
+    fn current(&self, app: &DesktopApp, set: Id, layout_dirty: bool) -> bool {
+        self.set == set
+            && self.active_sheet == app.plans.active_sheet
+            && self.session == app.editor.document.session_id()
+            && self.revision == app.editor.document.revision()
+            && self.providers == plan_provider_signature(&app.editor)
+            && app.set_pdf_layout_clean(layout_dirty)
+    }
+}
+
 impl DesktopApp {
+    fn set_pdf_layout_clean(&self, layout_dirty: bool) -> bool {
+        !layout_dirty
+            && !self
+                .plans
+                .sheet_draft
+                .as_ref()
+                .is_some_and(sheet_layout::Draft::dirty)
+    }
+
+    fn drawing_set_pdf(&self, id: Id) -> Result<(usize, Vec<u8>)> {
+        let model = self.editor.document.model();
+        let set = model
+            .sheet_sets
+            .get(&id)
+            .ok_or_else(|| Error::Invalid("Drawing set is missing".into()))?;
+        let pages: Vec<_> = set
+            .sheets
+            .iter()
+            .map(|id| {
+                let parameters = &model
+                    .sheets
+                    .get(id)
+                    .ok_or_else(|| Error::Invalid("A sheet in the drawing set is missing".into()))?
+                    .parameters;
+                self.sheet_page_for(parameters).map_err(|error| {
+                    Error::Invalid(format!("Sheet {}: {error}", parameters.number))
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok((pages.len(), SheetPage::ordered_pdf(&pages)?))
+    }
+
+    fn prepare_drawing_set_pdf(&self, set: Id, path: &str, layout_dirty: bool) -> Result<SetPdf> {
+        os_core::ensure(
+            self.set_pdf_layout_clean(layout_dirty),
+            "Apply or reset the paper layout before exporting the set",
+        )?;
+        let path = std::path::absolute(sheet_pdf_path(path)?)
+            .map_err(|error| Error::Storage(error.to_string()))?;
+        let (pages, bytes) = self.drawing_set_pdf(set)?;
+        Ok(SetPdf {
+            set,
+            active_sheet: self.plans.active_sheet,
+            session: self.editor.document.session_id(),
+            revision: self.editor.document.revision(),
+            providers: plan_provider_signature(&self.editor),
+            pages,
+            bytes,
+            replace: path.exists(),
+            path,
+        })
+    }
+
+    fn export_drawing_set_pdf(&self, pending: &SetPdf, set: Id, layout_dirty: bool) -> Result<()> {
+        os_core::ensure(
+            pending.current(self, set, layout_dirty),
+            "Drawing set changed. Prepare the current PDF again.",
+        )?;
+        let (_, bytes) = self.drawing_set_pdf(set)?;
+        os_core::ensure(
+            bytes == pending.bytes,
+            "Drawing graphics changed. Prepare the current PDF again.",
+        )?;
+        write_sheet_pdf(&pending.path, &pending.bytes, pending.replace)
+    }
+
+    fn drawing_set_pdf_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut State,
+        set: Id,
+        layout_dirty: bool,
+    ) {
+        let clean = self.set_pdf_layout_clean(layout_dirty);
+        if state
+            .set_pdf
+            .as_ref()
+            .is_some_and(|pdf| !pdf.current(self, set, layout_dirty))
+        {
+            state.set_pdf = None;
+            ui.colored_label(
+                theme::ERROR,
+                "Drawing set PDF cancelled. Prepare the current PDF again.",
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Drawing set PDF path");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.set_pdf_path)
+                    .id(egui::Id::new("drawing_set_pdf_path"))
+                    .hint_text("drawing-set.pdf")
+                    .char_limit(1024),
+            )
+            .labelled_by(label.id);
+            if ui
+                .add_enabled(clean, egui::Button::new("Prepare drawing set PDF"))
+                .clicked()
+            {
+                state.set_pdf = None;
+                match self.prepare_drawing_set_pdf(set, &state.set_pdf_path, layout_dirty) {
+                    Ok(pending) => state.set_pdf = Some(pending),
+                    Err(error) => self.report(Err(error), ""),
+                }
+            }
+        });
+        let Some(mut pending) = state.set_pdf.take() else {
+            return;
+        };
+        ui.label(format!(
+            "{} ordered pages · {}",
+            pending.pages,
+            pending.path.display()
+        ));
+        if pending.replace {
+            ui.colored_label(theme::ERROR, "The existing PDF will be replaced.");
+        }
+        let mut cancel = false;
+        let mut export = false;
+        ui.horizontal(|ui| {
+            export = ui
+                .button(if pending.replace {
+                    "Replace drawing set PDF"
+                } else {
+                    "Export drawing set PDF"
+                })
+                .clicked();
+            cancel = ui.button("Cancel PDF export").clicked();
+        });
+        if export && !pending.replace && pending.path.exists() {
+            // Require a second confirmation when the target appeared after preparation.
+            pending.replace = true;
+            state.set_pdf = Some(pending);
+        } else if export {
+            let result = self.export_drawing_set_pdf(&pending, set, layout_dirty);
+            self.report(result, "Exported the ordered drawing set PDF.");
+        } else if !cancel {
+            state.set_pdf = Some(pending);
+        }
+    }
+
     fn preflight_drawing_issue(&self, id: Id) -> Result<Pending> {
         let doc = &self.editor.document;
         let model = doc.model();
@@ -154,7 +319,7 @@ impl DesktopApp {
         )
     }
 
-    pub(super) fn drawing_issues_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn drawing_issues_ui(&mut self, ui: &mut egui::Ui, layout_dirty: bool) {
         if ui.button("Drawing sets and issues").clicked() {
             self.plans.issues.open = true;
         }
@@ -205,6 +370,7 @@ impl DesktopApp {
                 if changed && self.editor.document.model().sheet_sets.get(&set.id) != Some(&set) {
                     let result = self.editor.command("Edit ordered drawing set",Command::PutSheetSet(set.clone())); self.report(result,"Drawing set updated.");
                 }
+                self.drawing_set_pdf_controls(ui, &mut state, set.id, layout_dirty);
                 ui.separator();
                 ui.label("New issue metadata (date YYYY-MM-DD; recipients separated by semicolons)");
                 for (label,value) in [("Revision",&mut state.revision),("Description",&mut state.description),("Date",&mut state.date),("Recipients",&mut state.recipients)] {
@@ -254,6 +420,9 @@ impl DesktopApp {
             }
         });
         state.open = open;
+        if !open {
+            state.set_pdf = None;
+        }
         self.plans.issues = state;
     }
 }

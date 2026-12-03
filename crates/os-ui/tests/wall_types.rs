@@ -307,7 +307,17 @@ fn openings_cut_every_layer_and_plan_section_mesh_quantities_reconcile() {
         .iter()
         .filter(|i| i.entity == ids[0])
         .collect();
-    close(items.iter().map(|i| i.footprint.area()).sum(), 0.9);
+    use os_geometry::plan::PlanRole;
+    let area = |role| {
+        items
+            .iter()
+            .filter(|i| i.footprint.role == role)
+            .map(|i| i.footprint.area())
+            .sum::<f64>()
+    };
+    close(area(PlanRole::Cut), 0.9);
+    close(area(PlanRole::Overhead), 0.3);
+    close(area(PlanRole::Projected) + area(PlanRole::Depth), 0.0);
     assert_eq!(
         items
             .iter()
@@ -325,6 +335,16 @@ fn openings_cut_every_layer_and_plan_section_mesh_quantities_reconcile() {
         drawing.pick(ctx, Point2::new(1.5, 0.)).unwrap(),
         Some(ids[0])
     );
+    for material in mids {
+        assert!(items.iter().any(|i| {
+            i.footprint.role == PlanRole::Overhead
+                && i.surface.material == Some(material)
+                && i.footprint.contains(Point2::new(
+                    1.5,
+                    if material == mids[0] { -0.1 } else { 0.1 },
+                ))
+        }));
+    }
     let level = e.document.model().walls[&ids[0]].parameters.level;
     let section = e
         .create_section_view(
@@ -601,16 +621,16 @@ fn compound_butt_corner_tee_contact_clearance_and_atomic_type_propagation() {
 }
 
 #[test]
-fn native_solid_and_ifc_exports_refuse_typed_walls() {
+fn ifc_round_trips_typed_walls_and_rectangular_solid_stays_bounded() {
+    use os_ifc::IfcAdapter;
+
     let (e, _, ids, _, _) = fixture();
     let before = e.document.model().clone();
-    assert!(
-        os_ifc::WallIfc
-            .export_report(&before)
-            .unwrap_err()
-            .to_string()
-            .contains("compound")
-    );
+    let ifc = os_ifc::WallIfc.export_report(&before).unwrap();
+    let imported = os_ifc::WallIfc.import(&ifc.value).unwrap();
+    assert_eq!(imported.wall_types, before.wall_types);
+    assert_eq!(imported.walls, before.walls);
+    assert_eq!(imported.materials, before.materials);
     assert!(
         e.host
             .request(

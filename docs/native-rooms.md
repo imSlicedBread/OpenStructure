@@ -9,7 +9,7 @@ native document transactions. Escape exits placement without changing the model.
 Room identity is stable. The model stores the level, seed point, labels, and a
 canonical directed cycle of boundary UUIDs; it does not store a frozen
 polygon or area. Boundaries and areas re-derive from same-level native straight
-wall centerlines and level-owned room separation lines. Every boundary ID is
+and circular wall centerlines and level-owned room separation lines. Every boundary ID is
 globally unique, so the existing `(UUID, direction)` signature represents either
 source without changing legacy wall-only room data. The persisted cycle is a
 topology signature, so endpoint/length edits with the same enclosing boundaries
@@ -18,8 +18,33 @@ instead of silently assigning the seed to a different face. Such boundary edits
 remain allowed, and undo can restore the prior enclosure. Hosted doors and
 windows remain part of their host wall boundary.
 
+To recover an unresolved room, select it in the Project Browser or floor plan
+and choose **Repair room boundary** in Properties. Click an unoccupied
+enclosure on its floor plan. The tool checks the current physical phase and
+the replacement enclosure before updating the seed and boundary signature in
+one undo step. The original room ID, number, name, finishes, lifecycle and
+tags carry over. Room-linked ceiling geometry and the plan drawing are
+preflighted before publication. Escape or a stale context cancels the draft.
+
+Circular boundaries use chords with at most 1 mm sagitta for enclosure and
+fill. For rooms bounded by complete centerline paths, the area calculation
+integrates the circular segments analytically. The plan, schedules and sheet
+labels use that measurement. Faces whose boundaries use interior portions of
+paths retain the chord-based area. A continuous arc in a face contributes one directed wall UUID to its
+signature. To avoid assigning a seed on either side of a chord approximation,
+placement rejects the band within the chord tolerance of the true arc.
+Curved rooms require at least three distinct boundary elements under the
+existing room format. Exact curve intersections remain open. Splitting a
+circular room boundary updates the room's directed
+wall references in the same transaction. It checks the old enclosure against
+the replacement in the active phase, the room's creation phase and the
+unphased model wherever the old enclosure resolves. The seed and room identity
+stay in place. The split checks linked ceilings in the active phase before
+applying. Retessellation can slightly change the fill polygon. The analytic
+area of a full-path enclosure is stable through subdivision.
+
 Room boundaries are phase-aware without changing the room schema. A plan's
-target phase includes physically Existing, New and Temporary straight walls and
+target phase includes physically Existing, New and Temporary walls and
 separators; Demolished, Future and PreviouslyDemolished boundaries do not
 enclose current space. This physical topology is independent of the plan's
 graphic Phase filter, so hiding linework cannot change room area. Rooms placed
@@ -58,7 +83,7 @@ release preserves the saved position. Browser selection focuses the owning view,
 and cropped orphan tags remain reachable there.
 
 The face solver is deterministic on a 1 µm coordinate lattice. It accepts at most
-1,024 combined wall and separator segments and 16,384 split entries, with coordinates within ±1,000,000
+1,024 wall and separator paths, 4,096 segments after expanding arcs, and 16,384 split entries, with coordinates within ±1,000,000
 m. It nodes segment intersections and T-junctions. Collinear overlaps, nested
 loops/holes, ambiguous topology, and resource-limit cases produce diagnostics;
 open dangling chains do not prevent closed faces from being used. Plugin-defined
@@ -74,7 +99,14 @@ map and updated native headers. Automated evidence covers geometry, face
 identity, room command history/invalidation, frozen migrations, room-tag
 orphaning and save/reopen, and egui placement/move/selection/cancel/undo at
 1280×800/100% and 1000×650/150%. Native manual visual inspection has not been
-performed.
+performed. Curved boundary placement is exercised at both DPI settings with
+a hosted door, window, and two separators. The room keeps three source IDs
+through save/reopen and undoes in one step.
+
+**Copy to level** and **Move to level** can carry a room's separation lines
+when every boundary wall is selected and **Include enclosed rooms** is checked.
+A copied divider is shared by all copied rooms that use it. Moving a divider
+requires moving all the rooms that use it. See the [level transfer workflow](native-wall-set-copy.md).
 
 Not implemented: curved/layered/plugin hosts, holes,
 wall-finish area offsets, finish-material quantities, legends, or IFC room
@@ -139,6 +171,13 @@ enclosure preserves the room and finish codes, shows a diagnostic, and leaves
 Area blank. It never publishes zero as an unresolved area. The schedule window,
 sheet preview and vector PDF use the same rows and explicit fit checks. See
 [sheet preview](native-sheet-preview.md).
+
+When Area is visible, the schedule window and the sheet footer show the subtotal
+of resolved areas and count rows without a resolved area. The subtotal sums the measured
+values before rounding. **Export CSV** on a saved Room Finish schedule uses
+the same phase, column order, row order and finish text as its sheet table.
+Areas appear in m² to two decimals and unresolved areas are blank. Export
+previews the columns and row count before writing a UTF-8 CSV of the instance rows.
 
 Schema 32→33 atomically initializes all three required nullable fields to null,
 preserving IDs, boundary signatures and legacy schedule definitions. Native

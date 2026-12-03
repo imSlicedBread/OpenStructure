@@ -769,10 +769,14 @@ impl Harness {
         h
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
+        self.frame_with_modifiers(events, egui::Modifiers::NONE);
+    }
+    fn frame_with_modifiers(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
         self.time += 1.0 / 60.0;
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
             time: Some(self.time),
+            modifiers,
             events,
             ..Default::default()
         };
@@ -1090,8 +1094,10 @@ fn endpoint_drag_preview_commit_identity_properties_and_history() {
                 .collect();
             assert!(
                 preview_lines.contains(&[a, b]),
-                "scale={scale} mode={mode:?} expected={:?} got={preview_lines:?}",
-                [a, b]
+                "scale={scale} mode={mode:?} canvas={:?} content={:?} pointer={p:?} expected={:?} got={preview_lines:?}",
+                h.app.plans.canvas_rect,
+                h.ctx.content_rect(),
+                [a, b],
             );
             h.release(p);
             h.clean();
@@ -2093,7 +2099,11 @@ fn opening_jamb_anchor_hit_radius_and_hidden_crop_precedence_are_logical_pixels(
                     "radius is in logical points at {scale}"
                 );
             } else {
-                assert!(result.is_err(), "12.01 pt must miss at {scale}");
+                let picked = result.map(|anchor| anchor.reference);
+                assert!(
+                    picked.is_err(),
+                    "12.01 pt must miss at {scale}: {picked:?}, {camera:?}"
+                );
             }
         }
 

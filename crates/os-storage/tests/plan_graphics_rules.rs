@@ -1,3 +1,5 @@
+mod common;
+
 #[path = "../../os-model/tests/support/plan_graphics_rules.rs"]
 mod support;
 use os_document::Document;
@@ -18,6 +20,9 @@ fn schema82() -> Value {
     wire
 }
 fn versions(wire: &mut Value, version: u32) {
+    if version < 85 {
+        common::remove_opening_marks(wire);
+    }
     wire["schema_version"] = version.into();
     for (name, data) in wire.as_object_mut().unwrap() {
         if name == "project" {
@@ -38,13 +43,17 @@ fn rule_schema82_migration_is_exact_strict_and_atomic() {
     let mut wire = before.clone();
     migrate(&mut wire, 82).unwrap();
     assert_eq!(wire["plan_graphics_rules"], json!({}));
-    assert_eq!(wire["schema_version"], 83);
+    assert_eq!(wire["schema_version"], SCHEMA_VERSION);
     serde_json::from_value::<Model>(wire.clone())
         .unwrap()
         .validate()
         .unwrap();
     wire.as_object_mut().unwrap().remove("plan_graphics_rules");
     versions(&mut wire, 82);
+    for ty in wire["opening_types"].as_object_mut().unwrap().values_mut() {
+        assert_eq!(ty["parameters"]["family"]["version"], 11);
+        ty["parameters"]["family"]["version"] = 10.into();
+    }
     assert_eq!(
         wire, before,
         "only the declared map/header changes are allowed"

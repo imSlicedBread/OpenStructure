@@ -1,3 +1,5 @@
+mod common;
+
 use os_core::Id;
 use os_model::*;
 use os_storage::{drawing_issue::IssueBundle, migrate};
@@ -123,6 +125,7 @@ fn drawing_issue_schema70_migration_is_explicit_atomic_and_preserves_native_data
     old.as_object_mut().unwrap().remove("group_definitions");
     old.as_object_mut().unwrap().remove("group_instances");
     old.as_object_mut().unwrap().remove("plan_graphics_rules");
+    common::remove_opening_marks(&mut old);
     old["schema_version"] = 70.into();
     for (name, data) in old.as_object_mut().unwrap() {
         if name == "project" {

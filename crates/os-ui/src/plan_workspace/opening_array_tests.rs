@@ -380,3 +380,155 @@ fn opening_array_visibility_selection_provider_and_revision_guards() {
         }
     }
 }
+
+#[test]
+fn opening_array_fit_from_source_to_last_jamb_at_both_dpis() {
+    for profile in 0..PROFILES.len() {
+        for toward_end in [false, true] {
+            let (mut h, id) = fixture(OpeningKind::Window, true, false, toward_end, profile);
+            if toward_end {
+                let mut model = h.app.editor.document.model().clone();
+                model.walls.get_mut(&h.wall).unwrap().parameters.path =
+                    os_model::WallPath::CircularArc {
+                        center: Point2::default(),
+                        radius: 2.,
+                        start_angle_rad: 0.75,
+                        signed_sweep_rad: -1.5 * std::f64::consts::PI,
+                    };
+                h.app.editor.document = Document::from_model(model).unwrap();
+                h.app.editor.pending_geometry.extend([h.wall, id]);
+                h.app.editor.regenerate().unwrap();
+                h.app.plans.poll(&h.app.editor);
+                h.app.focus_plan(Some(h.view));
+                h.app.select(Some(id));
+                h.settle();
+            }
+            let before = h.app.editor.document.model().clone();
+            let scene = h.app.editor.scene.clone();
+            let history = h.app.editor.document.history_stats();
+            let source = &before.openings[&id].parameters;
+            let width = before.resolve_opening(source).unwrap().width;
+            assert_eq!(source.width_override, Some(width));
+            let length = before.walls[&h.wall].parameters.length();
+            h.app.begin_opening_array();
+            let draft = h.app.plans.opening_array.as_mut().unwrap();
+            assert!(draft.last_clearance.is_none());
+            draft.count = 4;
+            draft.spacing = 1.5;
+            draft.toward_end = toward_end;
+            h.frame(vec![]);
+            h.frame(vec![]);
+            h.text_click("Fit to wall end");
+            h.text_click("Fixed spacing");
+            let draft = h.app.plans.opening_array.as_ref().unwrap();
+            assert!(draft.last_clearance.is_none());
+            let fixed = draft.preview(&before).unwrap();
+            assert!(fixed.error.is_none(), "{:?}", fixed.error);
+            let sign = if toward_end { 1. } else { -1. };
+            assert_eq!(
+                fixed.openings[2].parameters.offset,
+                source.offset + sign * 4.5
+            );
+
+            h.text_click("Fit to wall end");
+            let field = egui::Id::new("opening_array_last_clearance");
+            let response = h.ctx.read_response(field).expect("last clearance field");
+            h.click(response.rect.center());
+            assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+            h.frame(vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    },
+                },
+                egui::Event::Text("0.375".into()),
+            ]);
+            h.frame(vec![]);
+            let draft = h.app.plans.opening_array.as_ref().unwrap();
+            assert_eq!(draft.last_clearance.as_deref(), Some("0.375"));
+            let fitted = draft.preview(&before).unwrap();
+            assert!(fitted.error.is_none(), "{:?}", fitted.error);
+            let last = if toward_end {
+                length - width - 0.375
+            } else {
+                0.375
+            };
+            let step = (last - source.offset) / 3.;
+            assert!((fitted.gap - (step.abs() - width)).abs() < 1e-10);
+            let expected = [source.offset + step, source.offset + 2. * step, last];
+            assert_eq!(fitted.openings.len(), expected.len());
+            for (opening, station) in fitted.openings.iter().zip(expected) {
+                assert!((opening.parameters.offset - station).abs() < 1e-10);
+            }
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            assert_eq!(h.app.editor.scene, scene);
+            h.text_click("Apply array");
+            h.settle();
+            let after = h.app.editor.document.model();
+            assert_eq!(after.openings.len(), 4, "{}", h.app.status);
+            assert_eq!(after.openings[&id], before.openings[&id]);
+            for station in expected {
+                let placed = after
+                    .openings
+                    .values()
+                    .find(|o| o.id() != id && (o.parameters.offset - station).abs() < 1e-10)
+                    .expect("fitted copy at expected station");
+                let mut params = source.clone();
+                params.offset = placed.parameters.offset;
+                assert_eq!(placed.parameters, params);
+            }
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.editor.undo().unwrap();
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.scene, scene);
+        }
+    }
+}
+
+#[test]
+fn opening_array_fit_rejects_reversed_run_and_final_collision_without_partial_copies() {
+    let (mut h, id) = fixture(OpeningKind::Window, false, false, true, 0);
+    let mut obstacle = Opening::new(
+        "core.opening",
+        h.app.editor.document.model().openings[&id]
+            .parameters
+            .clone(),
+    );
+    obstacle.parameters.offset = 6.25;
+    h.app
+        .editor
+        .command("Occupy final array station", Command::AddOpening(obstacle))
+        .unwrap();
+    h.settle();
+    h.app.select(Some(id));
+    let before = h.app.editor.document.model().clone();
+    let history = h.app.editor.document.history_stats();
+    let revision = h.app.editor.document.revision();
+    let scene = h.app.editor.scene.clone();
+    h.app.begin_opening_array();
+    // From Start, 4.5 m is ahead of the source: both copies would fit if the
+    // direction were ignored. From End, only the final copy hits the obstacle.
+    for (toward_end, clearance) in [(false, "4.5"), (true, "0.75")] {
+        let draft = h.app.plans.opening_array.as_mut().unwrap();
+        draft.count = 3;
+        draft.toward_end = toward_end;
+        draft.last_clearance = Some(clearance.into());
+        assert!(!matches!(draft.preview(&before), Ok(p) if p.error.is_none()));
+        assert!(h.app.apply_opening_array().is_err());
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        assert_eq!(h.app.editor.document.revision(), revision);
+        assert_eq!(h.app.editor.scene, scene);
+    }
+}

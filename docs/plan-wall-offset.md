@@ -18,6 +18,23 @@ Exact offsets avoid a large-origin endpoint roundtrip. Nonfinite, zero/tiny,
 below-coordinate-precision and stale drafts reject without mutation. Geometry
 is checked before committing one history entry. Previews consume no history.
 
+## Circular wall offset
+
+**Offset wall** also creates a concentric copy of a visible native circular
+wall on the active plan level. The pointer sets the new radius. **Offset (m)**
+sets the signed centerline distance instead: positive offsets to the left,
+which means inward on a counterclockwise arc and outward on a clockwise arc.
+The original center, start angle, sweep, and wall parameters carry over.
+Typed walls retain their compound assignment and flip. The copy has its own
+UUID and has no hosted openings, tags, or dimensions. An invalid inner radius
+or an arc that exceeds the geometry budget cannot commit.
+
+The curved preview uses the existing plan drawing path, and one click creates
+the wall in one undo step. Tests cover both sweep signs in a rotated plan,
+untyped material and typed assignment preservation, rejected radius and stale
+inputs, and transient preview with split 2D/3D regeneration at both DPI settings.
+Installed Wall providers still use the existing straight-wall contract.
+
 ## Verification
 
 - Controller test covers signed offsets of a diagonal wall at million-metre
@@ -29,7 +46,7 @@ is checked before committing one history entry. Previews consume no history.
 - Full offline all-feature workspace tests, strict Clippy, formatting and
   default workspace build are checked for this checkpoint.
 
-Native-window inspection, curve/general-entity offsets, repeated offsets,
+Native-window inspection of curved offsets, general-entity offsets, repeated offsets,
 face-relative references and independent plugin gestures remain open. No file
 format, dependency or plugin API change; D and E01 remain incomplete.
 

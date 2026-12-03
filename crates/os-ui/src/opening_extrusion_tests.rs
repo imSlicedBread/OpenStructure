@@ -252,6 +252,7 @@ fn authored_extrusions_real_egui_handle_grille_draft_apply_invalid_cancel_histor
 
 #[test]
 fn authored_extrusions_owner_material_cross_view_sheet_pdf_save_ifc_and_type_duplicate() {
+    use os_ifc::IfcAdapter;
     use os_render::sheet::{PaperMarkKind, PaperSheetInfo, PaperViewport, compose_view_sheet};
     for kind in [OpeningKind::Door, OpeningKind::Window] {
         let (mut e, ty, id, host) = fixture(kind);
@@ -438,14 +439,16 @@ fn authored_extrusions_owner_material_cross_view_sheet_pdf_save_ifc_and_type_dup
                 )));
             }
         }
-        assert!(
-            os_ifc::WallIfc
-                .export_report(e.document.model())
-                .unwrap_err()
-                .to_string()
-                .contains("authored opening extrusions")
-        );
         let original = e.document.model().clone();
+        let ifc = os_ifc::WallIfc.export_report(&original).unwrap();
+        let imported = os_ifc::WallIfc.import(&ifc.value).unwrap();
+        assert_eq!(imported.opening_types[&ty], original.opening_types[&ty]);
+        assert_eq!(imported.openings[&id], original.openings[&id]);
+        assert_eq!(imported.materials[&material], original.materials[&material]);
+        assert_eq!(
+            imported.length_parameters[&pid],
+            original.length_parameters[&pid]
+        );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("authored.osb");
         e.save(&path).unwrap();

@@ -3,7 +3,7 @@ use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: u32 = 84;
+pub const SCHEMA_VERSION: u32 = 86;
 mod groups;
 pub use groups::*;
 mod drafting;
@@ -24,6 +24,8 @@ mod parameter_formulas;
 pub use parameter_formulas::*;
 mod opening_lengths;
 pub use opening_lengths::*;
+mod opening_marks;
+pub use opening_marks::validate_opening_mark;
 mod opening_clearances;
 pub use opening_clearances::*;
 mod wall_path;
@@ -430,6 +432,8 @@ pub struct Model {
     pub casework_types: BTreeMap<Id, CaseworkType>,
     pub casework: BTreeMap<Id, Casework>,
     pub openings: BTreeMap<Id, Opening>,
+    /// Saved instance identifiers, independent of display names and types.
+    pub opening_marks: BTreeMap<Id, String>,
     /// At most one host-end clearance constraint per native opening.
     pub opening_clearances: BTreeMap<Id, OpeningClearance>,
     pub opening_types: BTreeMap<Id, OpeningType>,
@@ -536,6 +540,7 @@ impl Model {
             casework_types: BTreeMap::new(),
             casework: BTreeMap::new(),
             openings: BTreeMap::new(),
+            opening_marks: BTreeMap::new(),
             opening_clearances: BTreeMap::new(),
             opening_types: BTreeMap::new(),
             length_parameters: BTreeMap::new(),
@@ -627,6 +632,7 @@ impl Model {
         validate_wall_joins(self)?;
         check_map!(openings, "core.opening");
         check_map!(opening_types, "core.opening_type");
+        opening_marks::validate(self)?;
         check_map!(length_parameters, "core.length_parameter");
         self.validate_opening_lengths()?;
         self.validate_opening_clearances()?;

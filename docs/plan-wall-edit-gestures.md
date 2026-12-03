@@ -9,6 +9,10 @@ destination click. Resize takes one destination click and preserves the opposite
 endpoint exactly. Distance/length is in metres; angle is in degrees relative to
 the active plan basis. Escape or Cancel wall discards the draft.
 
+Exact length, angle and offset inputs stay with their labels at the start of
+the wall toolbar. A fully specified edit bypasses snap acquisition. The plan
+shows the exact preview even when nearby intersections exceed the snap budget.
+
 Previews are transient plan axes, not committed walls or live 3D solids. The
 original wall remains until a valid click-tool commit or endpoint-drag release. Snapping excludes the edited wall
 after choosing the move base, and throughout resize. The exclusion is part of
@@ -51,6 +55,8 @@ No dependency, API or file-format version changed in this checkpoint.
 
 Selected native straight walls expose start/end circles only when the wall is in
 the checked visible drawing and that endpoint is inside both crop and canvas.
+The gesture controls share the plan toolbar's wrapping layout to keep the
+canvas in place during endpoint drags on compact displays.
 Circle radius is 6.0 logical points; hit testing uses a 10.0 logical-point
 Euclidean radius, choosing the nearest endpoint and then start on a tie.
 
@@ -88,7 +94,7 @@ Validation commands (from the project root):
 
 ```powershell
 cargo test -p os-ui --all-features --locked --offline --target-dir work/endpoint-handles-astra
-$env:OPENSTRUCTURE_WALL_TEST_PLUGIN = 'C:\fKey Labs\OpenStructure\outputs\rust-wall-install'
+$env:OPENSTRUCTURE_WALL_TEST_PLUGIN = Join-Path (Get-Location) 'outputs/rust-wall-install'
 cargo test -p os-ui --all-features --locked --offline --target-dir work/endpoint-handles-astra --lib -- --ignored --nocapture
 ```
 
@@ -189,8 +195,104 @@ world-position preservation for typed doors/windows, split-scene regeneration,
 and one-step undo/redo. The invalid-fit test confirms no partial model/history
 change; the installed guest test covers a bounded-worker Trim/Extend-end commit
 and Escape cancellation. These are headless UI assertions, not native-window
-visual inspection. E01.18 remains partial; arbitrary entities, multi-wall trim,
-auto-join and native visual acceptance remain open.
+visual inspection.
+
+### Two-wall corner trim and extend
+
+Use **Snaps → Wall transforms → Trim/Extend to Corner**. Each click chooses
+the part of its wall to keep. The tool intersects both infinite centerlines,
+moves the opposite endpoints to that point, and preserves the stored wall
+directions. Both walls can extend to reach a corner beyond their current ends.
+Compatible right-angle walls receive a native corner join in the same
+transaction, with the first wall as owner. Other angle or profile combinations
+share the centerline endpoint. Existing joints at untouched ends are preserved.
+The preview uses the same candidate as the commit, including hosted opening
+positions and clearance locks. Phase-excluded openings are omitted from both
+the preview cuts and symbols. Category and per-opening hiding suppress the
+symbols while retaining the cuts. Escape cancels the preview.
+
+The geometry regression covers trim/trim, extend/extend, mixed edits, reversed
+axes, and degenerate or parallel inputs. The desktop regression uses the
+menu and both canvas clicks at 1280×800/100% and 1000×650/150%. It checks scene
+and history isolation during preview, Escape and stale-drawing cancellation,
+split 2D/3D regeneration after commit, and one-step undo/redo. An invalid
+hosted-opening fit rejects both wall edits in the same transaction.
+The joined preview suppresses the contact seam in the accent outline. The
+join UUID stays stable from preview through undo/redo. Regressions also cover
+an existing join at the opposite end, shared-endpoint fallback for oblique
+or unequal walls, and rejection for a third contact, short wall or opening
+inside the join trim.
+
+E01.18 remains partial. This workflow covers one pair of native straight walls
+per operation. Repeated boundaries, other entity types, arbitrary-angle
+junction geometry, installed providers, and native visual acceptance remain open.
+
+### Trim or extend several walls to one boundary
+
+**Snaps → Wall transforms → Trim/Extend Multiple** freezes one visible finite
+straight or circular-arc boundary. Each source click chooses the part to keep.
+A second click on a staged source removes it. **Apply** commits the preview in
+a single undo step.
+Escape, a changed drawing, or a changed document cancels the draft.
+
+The desktop tests use the real menu and canvas at both DPI profiles. They
+stage a trim and an extension, remove and add a source, reject a finite
+boundary miss, and verify preview isolation and undo/redo. A separate test
+verifies that an opening hidden in the plan still blocks an invalid trim.
+
+On a curved boundary, the first pick selects the nearest valid crossing by
+distance along the arc. A two-DPI test selects each crossing in turn with the
+same source pick and checks exact endpoints, preview isolation and undo. The
+geometry regression covers both sweep directions, tangency, endpoint crossings,
+equal-distance picks, and crossings outside the finite sweep.
+
+A curved source can meet a straight or curved boundary. It retains the same
+circle, sweep direction, and opposite endpoint. Moving the start adjusts
+unlocked opening offsets by signed arc length. The both-DPI regression verifies
+unchanged door and window jambs, locked-opening settlement, and one-step undo.
+The geometry tests cover source extension, circle-to-circle intersections,
+and a pair of nearly concentric circles with two distinct crossings.
+
+Batch edits can trim a wall tail while preserving the authored room, its seed,
+tags, and linked ceiling. The candidate checks all rooms on the edited level
+in applicable phases. Trimming away a room side or extending an unrelated
+wall across an enclosure rejects the pick and preserves the staged preview.
+An extension can close an unassigned enclosure on the same level as an
+authored room. Tests verify that the new enclosure can receive a room and that
+the existing room's seed, boundary, and stored properties stay intact.
+
+### Create T-junctions during batch trim or extend
+
+**Snaps → Wall transforms → Trim/Extend and Join** stages native Tee joins at
+the boundary's exact host stations. Compatible straight branch walls meet the
+interior of the straight host, whose authored path stays fixed. The preview
+uses both the host and branch geometry from the candidate. Apply commits all
+endpoint and join changes in one undo step.
+
+The desktop regression stages two branches and compares the host's preview
+with the committed drawing. It checks stable join IDs, exact contact on a
+rotated host, and one-step undo/redo at both DPI profiles. A competing branch
+and a branch that would intersect a hidden host door both leave the accepted
+preview intact.
+
+### Native wall fillet
+
+**Snaps → Wall transforms → Fillet** uses an exact centerline radius and the
+same two retained-side picks as the corner tool. The draft previews the
+shortened or extended straight walls and the tangent circular wall. One
+transaction creates the arc and updates both hosts and any opening offsets.
+
+The geometry test covers acute and obtuse tangency in both sweep directions
+and the radius limits. The desktop test enters the radius through the
+toolbar at 1280×800/100% and 1000×650/150%, checks the candidate and committed
+model, and verifies one-step undo/redo. The typed-wall fixture checks the
+resolved thickness, layer orientation, and atomic rejection when a setback
+would cut into a hosted door. See the [wall editing guide](native-wall-edits.md#fillet-walls).
+
+Room tests verify the rounded area, stable room identity and seed, retained
+tags, linked ceiling regeneration, and undo/redo. Two rooms sharing a partition
+both use the new arc, each in its own direction. A consumed room seed or ceiling
+opening rejects the entire transaction.
 
 ## Native wall Align — 2026-09-27 automated evidence
 
@@ -223,22 +325,31 @@ visual acceptance and Revit parity are not implemented.
 
 ## Native wall Split — 2026-09-27 automated evidence
 
-Select one visible native straight wall and choose **Snaps → Wall transforms →
-Split wall**, then click an interior station in its visible footprint. The pick
-is projected onto the wall centerline using the plan basis; generic snaps do not
-move the cut off axis. Both segments must exceed 1 mm. Picks and projected cuts
-outside the crop are rejected. The start segment retains the original UUID;
+Select one visible native straight or circular wall and choose **Snaps → Wall
+transforms → Split wall**. Click inside the wall's visible footprint to cut at
+the projected centerline station. To cut at an exact distance, enter **Split
+station (m)** before clicking the wall. The distance follows the centerline
+from the stored start, including arc length on circular walls. Clear the field
+to return to pointer placement. Both segments must exceed 1 mm, and both the
+pick and the cut must be inside the crop. The start segment retains the original UUID;
 exactly one new wall receives the end segment, copied header metadata, wall
 parameters, and type assignment including `flipped`.
 
 The isolated candidate validates the complete Document transaction. Openings
 before the cut stay unchanged; openings after it retain their UUID and parameters
-except for the new host and offset minus the split station. Cuts through openings
-or their 1 mm end clearance are rejected. Opening tags retain their UUID target
+except for the new host and local offset. An End lock follows an opening onto
+the end segment, and a Start lock stays with an opening on the start segment.
+Cuts through openings, their 1 mm end clearance, or between an opening and its
+locked end are rejected. Opening tags retain their UUID target
 and independent world position. Every source-End dimension reference, including
 additional chain/baseline anchors, maps to new-wall End; source-Start references
 remain. Affected dimensions must resolve before and after, retain physical
 anchors, and have valid layouts; angular geometry is also compared.
+
+Circular splits use an analytic centerline station and retain the original
+circle and signed sweep direction on both fragments. The preview and commit
+check both host meshes and their openings. A dimension that measures the
+whole arc blocks the split so its measurement cannot silently shrink.
 
 For each affected room, the source directed edge becomes the two segment edges
 in traversal order. Directions follow quantized coordinate order, not wall
@@ -250,9 +361,10 @@ or unsupported room/dimension remap rejects the whole candidate.
 Preview paints both candidate segments without changing the document, history,
 or scene. Release commits one native transaction and regenerates 2D/3D. The
 transform claims input before grips, selection, and pan. Escape, pointer loss,
-and stale selection/view/document/drawing/provider context cancel. Explicit
-butt/corner/tee joins and all installed Wall providers are unsupported; their
-single-command protocol cannot submit the compound split. No schema or protocol
+and stale selection/view/document/drawing/provider context cancel. Straight
+splits retain existing Butt, Corner, and Tee joins and connect the fragments
+with a Butt join. Installed Wall providers cannot submit the compound split
+through their single-command protocol. No schema or protocol
 changes were made. Multi-wall and general entity splits remain open.
 
 `cargo test -p os-ui --all-features --lib wall_split -- --nocapture` passes six

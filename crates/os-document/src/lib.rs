@@ -289,9 +289,20 @@ pub enum Command {
     },
     RemoveRoom(Id),
     AddOpening(Opening),
+    /// Insert a prepared copy with its source's stored lifecycle, including
+    /// the absence of an explicit lifecycle on legacy openings.
+    #[serde(skip)]
+    AddOpeningCopy {
+        source: Id,
+        opening: Opening,
+    },
     UpdateOpening {
         id: Id,
         parameters: OpeningParams,
+    },
+    SetOpeningMark {
+        id: Id,
+        mark: Option<String>,
     },
     RemoveOpening(Id),
     AddWall(Wall),
@@ -346,6 +357,16 @@ pub struct Document {
     history: HistoryStore,
     events: Vec<ChangeEvent>,
     revision: u64,
+}
+
+fn remap_level_relationship(header: &mut os_model::Header, old: Id, new: Id) {
+    if old != new
+        && let Some(levels) = header.relationships.get_mut("level")
+    {
+        for level in levels.iter_mut().filter(|id| **id == old) {
+            *level = new;
+        }
+    }
 }
 
 fn phaseable_ids(model: &Model) -> BTreeSet<Id> {
@@ -522,8 +543,23 @@ impl Document {
         let mut explicit_hidden = BTreeMap::new();
         let mut explicit_plan_element_overrides = BTreeMap::new();
         let mut explicit_plan_graphics_rules = BTreeMap::new();
+        let mut openings_with_implicit_lifecycle = BTreeSet::new();
         for command in commands {
             let command = match command {
+                Command::AddOpeningCopy { source, opening } => {
+                    ensure(
+                        self.model.openings.contains_key(&source),
+                        "Copy source opening is missing",
+                    )?;
+                    if let Some(lifecycle) = self.model.element_lifecycles.get(&source) {
+                        candidate
+                            .element_lifecycles
+                            .insert(opening.id(), *lifecycle);
+                    } else {
+                        openings_with_implicit_lifecycle.insert(opening.id());
+                    }
+                    Command::AddOpening(opening)
+                }
                 Command::DuplicateGroupInstance { id, translation } => {
                     let source = group_instance(&candidate, id)?;
                     Command::DuplicateGroupInstancePrepared {
@@ -1090,11 +1126,16 @@ impl Document {
                     id
                 }
                 Command::UpdateCeiling { id, parameters } => {
-                    candidate
+                    let element = candidate
                         .ceilings
                         .get_mut(&id)
-                        .ok_or_else(|| Error::Invalid("ceiling missing".into()))?
-                        .parameters = parameters;
+                        .ok_or_else(|| Error::Invalid("ceiling missing".into()))?;
+                    remap_level_relationship(
+                        &mut element.header,
+                        element.parameters.level,
+                        parameters.level,
+                    );
+                    element.parameters = parameters;
                     id
                 }
                 Command::RemoveCeiling(id) => {
@@ -1371,11 +1412,16 @@ impl Document {
                     id
                 }
                 Command::UpdateRoomSeparationLine { id, parameters } => {
-                    candidate
+                    let line = candidate
                         .room_separation_lines
                         .get_mut(&id)
-                        .ok_or_else(|| Error::Invalid("room separation line missing".into()))?
-                        .parameters = parameters;
+                        .ok_or_else(|| Error::Invalid("room separation line missing".into()))?;
+                    remap_level_relationship(
+                        &mut line.header,
+                        line.parameters.level,
+                        parameters.level,
+                    );
+                    line.parameters = parameters;
                     id
                 }
                 Command::RemoveRoomSeparationLine(id) => {
@@ -1528,17 +1574,23 @@ impl Document {
                     id
                 }
                 Command::UpdateRoom { id, parameters } => {
-                    candidate
+                    let element = candidate
                         .rooms
                         .get_mut(&id)
-                        .ok_or_else(|| Error::Invalid("room missing".into()))?
-                        .parameters = parameters;
+                        .ok_or_else(|| Error::Invalid("room missing".into()))?;
+                    remap_level_relationship(
+                        &mut element.header,
+                        element.parameters.level,
+                        parameters.level,
+                    );
+                    element.parameters = parameters;
                     id
                 }
                 Command::RemoveRoom(id) => {
                     ensure(candidate.rooms.remove(&id).is_some(), "room missing")?;
                     id
                 }
+                Command::AddOpeningCopy { .. } => unreachable!("prepared above"),
                 Command::AddOpening(opening) => {
                     let id = opening.id();
                     ensure(
@@ -1554,6 +1606,16 @@ impl Document {
                         .get_mut(&id)
                         .ok_or_else(|| Error::Invalid("opening missing".into()))?
                         .parameters = parameters;
+                    id
+                }
+                Command::SetOpeningMark { id, mark } => {
+                    ensure(candidate.openings.contains_key(&id), "opening missing")?;
+                    if let Some(mark) = mark {
+                        os_model::validate_opening_mark(&mark)?;
+                        candidate.opening_marks.insert(id, mark);
+                    } else {
+                        candidate.opening_marks.remove(&id);
+                    }
                     id
                 }
                 Command::RemoveOpening(id) => {
@@ -1620,11 +1682,16 @@ impl Document {
                     id
                 }
                 Command::UpdateWall { id, parameters } => {
-                    candidate
+                    let wall = candidate
                         .walls
                         .get_mut(&id)
-                        .ok_or_else(|| Error::Invalid("wall missing".into()))?
-                        .parameters = parameters;
+                        .ok_or_else(|| Error::Invalid("wall missing".into()))?;
+                    remap_level_relationship(
+                        &mut wall.header,
+                        wall.parameters.level,
+                        parameters.level,
+                    );
+                    wall.parameters = parameters;
                     id
                 }
                 Command::AddLevel(level) => {
@@ -1945,6 +2012,9 @@ impl Document {
             changed.insert(id);
         }
         let current_phaseable = phaseable_ids(&candidate);
+        candidate
+            .opening_marks
+            .retain(|id, _| candidate.openings.contains_key(id));
         // Validate requested replacements against the complete graph before
         // lifecycle cleanup. Bad user input must never become a partial success.
         for (view, hidden) in &explicit_hidden {
@@ -1996,6 +2066,9 @@ impl Document {
             .latest_phase()
             .ok_or_else(|| Error::Invalid("project has no phases".into()))?;
         for id in current_phaseable.difference(&original_phaseable) {
+            if openings_with_implicit_lifecycle.contains(id) {
+                continue;
+            }
             candidate
                 .element_lifecycles
                 .entry(*id)

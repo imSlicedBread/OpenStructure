@@ -1,6 +1,5 @@
 use super::*;
-#[path = "../../../os-model/tests/support/plan_graphics_rules.rs"]
-mod support;
+use crate::plan_graphics_rules_test_support as support;
 use os_model::PlanRuleCategory;
 use os_render::sheet::PaperMarkKind;
 

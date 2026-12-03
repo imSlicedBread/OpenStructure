@@ -32,6 +32,9 @@ Select a marker to edit bounds, move it, repair a reference-only target, choose
 an explicit destination viewport, or open parent, target or referenced sheet.
 **Edit target crop** opens the existing Section settings editor, including
 station/elevation limits and scale. Removing a marker keeps its target.
+Drawing or moving a marker becomes available once the parent section has its
+current drawing.
+
 Drafts do not modify model/history; Escape, focus/pointer loss, navigation,
 camera/layout changes and stale document revisions discard the draft.
 

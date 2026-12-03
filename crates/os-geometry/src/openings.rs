@@ -200,9 +200,9 @@ pub fn component_solids(
     Ok(solids)
 }
 
-/// Two sliding sash tracks (ten solids), a lite and five frame bars need at
-/// most sixteen solids with the currently supported native families.
-pub const MAX_OPENING_COMPONENT_SOLIDS: usize = 16 + os_model::OpeningFamily::MAX_EXTRUSIONS;
+/// A paired casement with a side lite has ten sash solids, a center mullion,
+/// one fixed pane and five frame bars.
+pub const MAX_OPENING_COMPONENT_SOLIDS: usize = 17 + os_model::OpeningFamily::MAX_EXTRUSIONS;
 
 /// Closed additive solids in authored order. The frame is the same physical
 /// panel transform used above, including hinge, swing, pane position and pose.
@@ -532,6 +532,10 @@ pub fn pose_handle_for_leaf(
     p.validate_host(wall)?;
     let to_world = |point: Point2| world(wall, point.x, point.y);
     if p.kind == OpeningKind::Door {
+        os_core::ensure(
+            matches!(leaf, PoseLeaf::Active | PoseLeaf::Inactive),
+            "invalid door leaf identity",
+        )?;
         let primary = if let Some(leaves) = door_pair(p)? {
             // Clear resolved leaves keep their identity and effective angles.
             // Do not revalidate a derived leaf's inherited accessory definitions
@@ -879,14 +883,17 @@ pub(crate) fn radial_regions_mesh(
     let count = wall
         .path
         .display_segments((wall.thickness / 2.).max(min.abs()).max(max.abs()))?;
-    let mut stations: Vec<_> = (0..=count)
-        .map(|i| wall.length() * i as f64 / count as f64)
+    let length = wall.length();
+    let mut stations: Vec<_> = (0..count)
+        .map(|i| length * i as f64 / count as f64)
         .collect();
+    // The final grid station must coincide exactly with the authored host end.
+    stations.push(length);
     stations.extend(regions.iter().flatten().map(|p| p.x));
     ensure(
         stations
             .iter()
-            .all(|s| s.is_finite() && *s >= 0. && *s <= wall.length()),
+            .all(|s| s.is_finite() && *s >= 0. && *s <= length),
         "radial profile exceeds host stations",
     )?;
     stations.sort_by(f64::total_cmp);
@@ -1369,6 +1376,38 @@ pub fn cut_plan_spans(
     profile_plan_spans(p, &p.family.cut_profile, elevation, cut, depth)
 }
 
+/// Project only the portion of an opening component within an absolute
+/// vertical band. Returned intervals use normalized opening stations.
+pub fn projected_plan_spans(
+    p: &ResolvedOpening,
+    elevation: f64,
+    bottom: f64,
+    top: f64,
+) -> Result<Vec<(f64, f64)>> {
+    p.family.validate_for(p.width, p.height, p.kind)?;
+    let profile = p.family.component_profile(p.width, p.height, p.kind);
+    projected_spans(
+        &profile,
+        (bottom - elevation - p.sill) / p.height,
+        (top - elevation - p.sill) / p.height,
+    )
+}
+
+/// Same projection for the host aperture, which can have a different profile.
+pub fn projected_cut_plan_spans(
+    p: &ResolvedOpening,
+    elevation: f64,
+    bottom: f64,
+    top: f64,
+) -> Result<Vec<(f64, f64)>> {
+    p.family.validate_for(p.width, p.height, p.kind)?;
+    projected_spans(
+        &p.family.cut_profile,
+        (bottom - elevation - p.sill) / p.height,
+        (top - elevation - p.sill) / p.height,
+    )
+}
+
 fn profile_plan_spans(
     p: &ResolvedOpening,
     profile: &[Point2],
@@ -1385,17 +1424,31 @@ fn profile_plan_spans(
     if cut < top {
         return Ok(section_spans(profile, cut));
     }
-    // Projection is the union of triangle projections clipped to view depth.
+    projected_spans(profile, low, f64::INFINITY)
+}
+
+fn projected_spans(profile: &[Point2], low: f64, high: f64) -> Result<Vec<(f64, f64)>> {
+    if low >= high {
+        return Ok(Vec::new());
+    }
+    // The union of clipped triangle projections handles concave profiles
+    // without filling gaps between disconnected portions of the vertical band.
     let mut spans = Vec::new();
     for triangle in triangulate_floor(profile)? {
         let ring = triangle.map(|i| profile[i as usize]);
+        // Keep the depth-boundary section used by existing below-cut symbols.
+        if ring.iter().all(|pt| pt.y < low) || ring.iter().all(|pt| pt.y >= high) {
+            continue;
+        }
         let mut xs = Vec::new();
         for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)).take(3) {
-            if a.y >= low {
+            if (low..=high).contains(&a.y) {
                 xs.push(a.x);
             }
-            if (a.y < low && b.y > low) || (b.y < low && a.y > low) {
-                xs.push(a.x + (low - a.y) * (b.x - a.x) / (b.y - a.y));
+            for bound in [low, high] {
+                if (a.y < bound && b.y > bound) || (b.y < bound && a.y > bound) {
+                    xs.push(a.x + (bound - a.y) * (b.x - a.x) / (b.y - a.y));
+                }
             }
         }
         if !xs.is_empty() {
@@ -1453,6 +1506,37 @@ fn section_spans(profile: &[Point2], height: f64) -> Vec<(f64, f64)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn projected_spans_clip_both_bounds_and_keep_disconnected_intervals() {
+        let taper = [
+            Point2::new(0.4, 0.0),
+            Point2::new(0.6, 0.0),
+            Point2::new(1.0, 1.0),
+            Point2::new(0.0, 1.0),
+        ];
+        let spans = projected_spans(&taper, 0.1, 0.5).unwrap();
+        assert_eq!(spans.len(), 1);
+        assert!((spans[0].0 - 0.2).abs() < 1e-10);
+        assert!((spans[0].1 - 0.8).abs() < 1e-10);
+        assert_eq!(projected_spans(&taper, 1.0, 1.2).unwrap(), vec![(0.0, 1.0)]);
+        assert!(projected_spans(&taper, -0.2, 0.0).unwrap().is_empty());
+
+        let bridged = [
+            Point2::new(0.0, 0.0),
+            Point2::new(0.25, 0.0),
+            Point2::new(0.25, 0.75),
+            Point2::new(0.75, 0.75),
+            Point2::new(0.75, 0.0),
+            Point2::new(1.0, 0.0),
+            Point2::new(1.0, 1.0),
+            Point2::new(0.0, 1.0),
+        ];
+        assert_eq!(
+            projected_spans(&bridged, 0.1, 0.5).unwrap(),
+            vec![(0.0, 0.25), (0.75, 1.0)]
+        );
+    }
+
     fn sash_fixture() -> (ResolvedOpening, WallParams) {
         let id = os_core::Id::new();
         (
@@ -1489,6 +1573,33 @@ mod tests {
                 material: None,
             },
         )
+    }
+
+    #[test]
+    fn radial_grid_accepts_exact_host_bounds_in_both_sweep_directions() {
+        let (_, mut wall) = sash_fixture();
+        wall.thickness = 0.24;
+        for degrees in [-32.0_f64, 32.0] {
+            wall.path = os_model::WallPath::CircularArc {
+                center: Point2::default(),
+                radius: 11.3,
+                start_angle_rad: 0.,
+                signed_sweep_rad: degrees.to_radians(),
+            };
+            let length = wall.length();
+            let half = wall.thickness / 2.;
+            let mesh = |start, end| {
+                let region = rect_profile(start, 0., end, wall.height);
+                radial_regions_mesh(&wall, 0., &[region], -half, half)
+            };
+            assert!(mesh(0., length).unwrap().signed_volume() > 0.);
+            for (start, end) in [(0.0_f64.next_down(), length), (0., length.next_up())] {
+                assert!(matches!(
+                    mesh(start, end),
+                    Err(os_core::Error::Invalid(message)) if message == "radial profile exceeds host stations"
+                ));
+            }
+        }
     }
 
     #[test]
@@ -1538,6 +1649,9 @@ mod tests {
                                 }
                                 WindowOperation::Sliding => {
                                     os_model::OpeningState::SlidingFraction(v)
+                                }
+                                WindowOperation::PairedCasement { .. } => {
+                                    unreachable!("paired casements have separate geometry coverage")
                                 }
                             };
                             p.open_state = state(0.);
@@ -2040,6 +2154,45 @@ mod tests {
                     .unwrap()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn paired_casement_with_side_lite_supports_all_accessory_slots() {
+        use os_model::{LiteSide, OpeningAttachment, OpeningExtrusion, OpeningFamily, SideLite};
+        let (mut p, wall) = sash_fixture();
+        p.window_operation = WindowOperation::PairedCasement {
+            start_fraction: 0.6,
+            mullion_width: 0.04,
+        };
+        p.family.frame_width = 0.04;
+        p.family.side_lite = Some(SideLite {
+            side: LiteSide::Start,
+            width_fraction: 0.2,
+            mullion_width: 0.04,
+            material: None,
+        });
+        for index in 0..OpeningFamily::MAX_EXTRUSIONS {
+            let mut solid = OpeningExtrusion::new(format!("Accessory {index}"));
+            solid.attachment = if index % 2 == 0 {
+                OpeningAttachment::StartSash
+            } else {
+                OpeningAttachment::EndSash
+            };
+            p.family.extrusions.push(solid);
+        }
+        let closed = component_solids(&p, &wall, 0.).unwrap();
+        p.open_state = os_model::OpeningState::CasementPairAngles {
+            start_degrees: 45.,
+            end_degrees: 0.,
+        };
+        let posed = component_solids(&p, &wall, 0.).unwrap();
+        assert_eq!(closed.len(), MAX_OPENING_COMPONENT_SOLIDS);
+        assert_eq!(posed.len(), closed.len());
+        assert_eq!(posed[0], closed[0]);
+        assert_eq!(posed[6..17], closed[6..17]);
+        for (index, (before, after)) in closed[17..].iter().zip(&posed[17..]).enumerate() {
+            assert_eq!(before == after, index % 2 == 1);
         }
     }
 

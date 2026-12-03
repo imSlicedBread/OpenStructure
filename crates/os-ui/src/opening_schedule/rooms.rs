@@ -1,6 +1,6 @@
 //! Live room intent and topology resolution shared by the schedule window and paper table.
 use super::*;
-use os_geometry::rooms::{FaceKey, SeedDiagnostic, derive_faces};
+use os_geometry::rooms::{FaceKey, SeedDiagnostic, derive_path_faces};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -42,11 +42,11 @@ pub(super) fn rows(model: &Model, definition: &ScheduleParams) -> Result<Vec<Roo
         };
         let topology_key = (p.level, boundary_phase);
         if let std::collections::btree_map::Entry::Vacant(entry) = levels.entry(topology_key) {
-            let segments = match boundary_phase {
-                Some(phase) => model.room_boundary_segments_at_phase(p.level, phase),
-                None => model.room_boundary_segments(p.level),
+            let paths = match boundary_phase {
+                Some(phase) => model.room_boundary_paths_at_phase(p.level, phase),
+                None => model.room_boundary_paths(p.level),
             }?;
-            entry.insert(derive_faces(&segments));
+            entry.insert(derive_path_faces(&paths));
         }
         let resolved = match &levels[&topology_key] {
             Err(error) => Err(format!("Room boundary derivation failed: {error:?}")),
@@ -146,6 +146,25 @@ impl RoomRow {
     }
 }
 
+pub(super) fn area_summary(rows: &[RoomRow], columns: &[ScheduleColumn]) -> Vec<String> {
+    if !columns.contains(&ScheduleColumn::Area) {
+        return vec![];
+    }
+    let (area, count) = rows
+        .iter()
+        .filter_map(|row| row.area)
+        .fold((0.0, 0), |(sum, count), area| (sum + area, count + 1));
+    let mut summary = Vec::new();
+    if count > 0 {
+        summary.push(format!("Area subtotal: {area:.2} m²"));
+    }
+    let unresolved = rows.len() - count;
+    if unresolved > 0 {
+        summary.push(format!("Rooms without a resolved area: {unresolved}"));
+    }
+    summary
+}
+
 impl DesktopApp {
     pub(super) fn select_schedule_room(&mut self, id: Id) {
         let Some(room) = self.editor.document.model().rooms.get(&id) else {
@@ -174,6 +193,9 @@ impl DesktopApp {
             Ok(rows) => {
                 if rows.is_empty() {
                     ui.label("No rooms.");
+                }
+                for line in area_summary(&rows, &definition.columns) {
+                    ui.label(line);
                 }
                 if rows.iter().any(|r| {
                     Some(r.id) == self.selected

@@ -44,6 +44,33 @@ pub enum OpeningState {
     },
 }
 
+impl OpeningState {
+    pub fn matches_type(
+        self,
+        kind: OpeningKind,
+        door_leaves: crate::DoorLeaves,
+        window_operation: WindowOperation,
+    ) -> bool {
+        match self {
+            Self::Default => true,
+            Self::DoorAngle(_) => kind == OpeningKind::Door,
+            Self::DoorPairAngles { .. } => {
+                kind == OpeningKind::Door && matches!(door_leaves, crate::DoorLeaves::Paired { .. })
+            }
+            Self::SlidingFraction(_) => {
+                kind == OpeningKind::Window && window_operation == WindowOperation::Sliding
+            }
+            Self::CasementAngle(_) => {
+                kind == OpeningKind::Window && window_operation == WindowOperation::Casement
+            }
+            Self::CasementPairAngles { .. } => {
+                kind == OpeningKind::Window
+                    && matches!(window_operation, WindowOperation::PairedCasement { .. })
+            }
+        }
+    }
+}
+
 /// Jamb relative to the host's stored start-to-end direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DoorHinge {
@@ -337,49 +364,28 @@ impl ResolvedOpening {
     }
 
     pub fn validate_open_state(&self) -> Result<()> {
-        let valid = match self.open_state {
+        let in_range = match self.open_state {
             OpeningState::Default => true,
             OpeningState::CasementPairAngles {
                 start_degrees,
                 end_degrees,
-            } => {
-                self.kind == OpeningKind::Window
-                    && matches!(
-                        self.window_operation,
-                        WindowOperation::PairedCasement { .. }
-                    )
-                    && [start_degrees, end_degrees]
-                        .iter()
-                        .all(|v| v.is_finite() && (0. ..=90.).contains(v))
             }
-            OpeningState::DoorPairAngles {
-                active_degrees,
-                inactive_degrees,
-            } => {
-                self.kind == OpeningKind::Door
-                    && matches!(self.family.door_leaves, crate::DoorLeaves::Paired { .. })
-                    && [active_degrees, inactive_degrees]
-                        .iter()
-                        .all(|v| v.is_finite() && (0. ..=90.).contains(v))
-            }
-            OpeningState::DoorAngle(v) => {
-                self.kind == OpeningKind::Door && v.is_finite() && (0. ..=90.).contains(&v)
-            }
-            OpeningState::SlidingFraction(v) => {
-                self.kind == OpeningKind::Window
-                    && self.window_operation == WindowOperation::Sliding
-                    && v.is_finite()
-                    && (0. ..=1.).contains(&v)
-            }
-            OpeningState::CasementAngle(v) => {
-                self.kind == OpeningKind::Window
-                    && self.window_operation == WindowOperation::Casement
-                    && v.is_finite()
-                    && (0. ..=90.).contains(&v)
-            }
+            | OpeningState::DoorPairAngles {
+                active_degrees: start_degrees,
+                inactive_degrees: end_degrees,
+            } => [start_degrees, end_degrees]
+                .iter()
+                .all(|v| (0. ..=90.).contains(v)),
+            OpeningState::DoorAngle(v) | OpeningState::CasementAngle(v) => (0. ..=90.).contains(&v),
+            OpeningState::SlidingFraction(v) => (0. ..=1.).contains(&v),
         };
         ensure(
-            valid,
+            in_range
+                && self.open_state.matches_type(
+                    self.kind,
+                    self.family.door_leaves,
+                    self.window_operation,
+                ),
             "opening state is out of range or incompatible with its kind/operation; reset incompatible poses to Default before changing the type",
         )
     }

@@ -2,8 +2,12 @@
 use super::wall_set_move::Candidate;
 use os_core::{Error, Id, Point2, Result, ensure};
 use os_document::{Command, Document};
-use os_model::{Header, Model, WallEndpoint, WallJoinParams};
+use os_model::{Header, Model, WallEndpoint, WallJoinParams, WallPath};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "wall_level_copy_rooms.rs"]
+pub(super) mod enclosed_rooms;
+use enclosed_rooms::RoomCopies;
 
 const MAX_DEPENDENTS: usize = 4096;
 const MAX_COORDINATE: f64 = 1e6;
@@ -16,23 +20,41 @@ pub(super) struct Identities {
     openings: BTreeMap<Id, Id>,
     joins: BTreeMap<Id, Id>,
     pub(super) tags: BTreeMap<Id, Id>,
+    pub(super) dimensions: BTreeMap<Id, Id>,
+    source_view: Id,
+    positioned_view: Option<Id>,
+    room_copies: std::cell::OnceCell<std::result::Result<RoomCopies, String>>,
     clearances: usize,
 }
 
 impl Identities {
     pub(super) fn new(model: &Model, ids: &BTreeSet<Id>, view: Id) -> Result<Self> {
-        Self::with_tags(model, ids, view, true)
+        Self::build(model, ids, view, false, None)
     }
 
-    pub(super) fn with_tags(
+    pub(super) fn for_positioned_paste(
+        model: &Model,
+        ids: &BTreeSet<Id>,
+        source: Id,
+        destination: Id,
+    ) -> Result<Self> {
+        Self::build(model, ids, source, false, Some(destination))
+    }
+
+    pub(super) fn for_level_copy(model: &Model, ids: &BTreeSet<Id>, view: Id) -> Result<Self> {
+        Self::build(model, ids, view, true, None)
+    }
+
+    fn build(
         model: &Model,
         ids: &BTreeSet<Id>,
         view: Id,
-        copy_tags: bool,
+        cross_level: bool,
+        positioned_view: Option<Id>,
     ) -> Result<Self> {
         ensure(
             (1..=64).contains(&ids.len()),
-            "Copy walls requires 1–64 native straight walls",
+            "Copy walls requires 1–64 native walls",
         )?;
         let plan = model
             .views
@@ -53,9 +75,8 @@ impl Identities {
                 .ok_or_else(|| Error::Invalid("Copy source wall is missing".into()))?;
             ensure(
                 wall.header.type_id == os_walls::WALL_TYPE
-                    && wall.parameters.path.is_straight()
                     && Some(wall.parameters.level) == plan.parameters.level,
-                "Copy walls requires native straight walls on the active plan level",
+                "Copy walls requires native walls on the active plan level",
             )?;
         }
 
@@ -87,37 +108,65 @@ impl Identities {
             .opening_tags
             .values()
             .filter(|t| {
-                copy_tags && t.parameters.view == view && openings.contains(&t.parameters.opening)
+                t.parameters.view == view
+                    && openings.contains(&t.parameters.opening)
+                    && (!cross_level || model.group_instance_for_member(t.id()).is_none())
             })
             .take(MAX_DEPENDENTS + 1)
             .map(|t| t.id())
             .collect();
-        ensure(
-            openings.len() + joins.len() + tags.len() <= MAX_DEPENDENTS,
-            "Copy walls exceeds the 4096 dependent limit (openings, joins and tags)",
-        )?;
+        let dimensions: BTreeSet<_> = if cross_level || positioned_view.is_some() {
+            model
+                .dimensions
+                .values()
+                .filter(|d| {
+                    d.parameters.view == view
+                        && d.parameters
+                            .references()
+                            .all(|r| ids.contains(&r.entity()) || openings.contains(&r.entity()))
+                })
+                .take(MAX_DEPENDENTS + 1)
+                .map(|d| d.id())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let clearances = openings
             .iter()
             .filter(|id| model.opening_clearances.contains_key(id))
             .count();
+        let dependents = openings.len() + joins.len() + tags.len() + dimensions.len();
+        ensure(
+            dependents <= MAX_DEPENDENTS,
+            "Copy walls exceeds the 4096 dependent limit",
+        )?;
         let allocate = |source: &BTreeSet<Id>| source.iter().map(|id| (*id, Id::new())).collect();
         Ok(Self {
+            positioned_view,
             walls: allocate(ids),
             openings: allocate(&openings),
             joins: allocate(&joins),
             tags: allocate(&tags),
+            room_copies: Default::default(),
+            source_view: view,
+            dimensions: allocate(&dimensions),
             clearances,
         })
     }
 
     pub(super) fn summary(&self) -> String {
         format!(
-            "{} walls, {} openings, {} joins, {} active-plan tags, {} clearance locks",
+            "{} walls, {} openings, {} joins, {} active-plan tags, {} clearance locks{}",
             self.walls.len(),
             self.openings.len(),
             self.joins.len(),
             self.tags.len(),
             self.clearances,
+            if self.dimensions.is_empty() {
+                String::new()
+            } else {
+                format!(", {} active-plan dimensions", self.dimensions.len())
+            },
         )
     }
 
@@ -133,7 +182,11 @@ impl Identities {
     }
 
     pub(super) fn dependent_count(&self) -> usize {
-        self.openings.len() + self.joins.len() + self.tags.len() + self.clearances
+        self.openings.len()
+            + self.joins.len()
+            + self.tags.len()
+            + self.dimensions.len()
+            + self.clearances
     }
 
     fn header(&self, header: &mut Header, id: Id) {
@@ -145,6 +198,7 @@ impl Identities {
                 .or_else(|| self.openings.get(target))
                 .or_else(|| self.joins.get(target))
                 .or_else(|| self.tags.get(target))
+                .or_else(|| self.dimensions.get(target))
             {
                 *target = *copy;
             }
@@ -160,6 +214,8 @@ impl Identities {
         self.build_candidate(
             original,
             |p| Point2::new(p.x + delta.x, p.y + delta.y),
+            0.0,
+            None,
             None,
         )
     }
@@ -172,38 +228,64 @@ impl Identities {
     ) -> Result<Candidate> {
         check_point(pivot)?;
         ensure(degrees.is_finite(), "Array angle must be finite")?;
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let rotation = degrees.to_radians();
+        let (sin, cos) = rotation.sin_cos();
         self.build_candidate(
             original,
             |p| {
                 let (x, y) = (p.x - pivot.x, p.y - pivot.y);
                 Point2::new(pivot.x + cos * x - sin * y, pivot.y + sin * x + cos * y)
             },
+            rotation,
+            None,
             None,
         )
     }
 
-    pub(super) fn candidate_on_level(&self, original: &Model, level: Id) -> Result<Candidate> {
-        ensure(
-            self.tags.is_empty(),
-            "Cross-level copy cannot carry view-owned tags",
-        )?;
-        ensure(
-            original.levels.contains_key(&level),
-            "Copy destination level is missing",
-        )?;
-        self.build_candidate(original, |p| p, Some(level))
+    pub(super) fn candidate_on_level(
+        &self,
+        original: &Model,
+        level: Id,
+        destination: Id,
+        include_rooms: bool,
+        include_ceilings: bool,
+    ) -> Result<Candidate> {
+        let rooms = if include_rooms {
+            let rooms = self
+                .room_copies
+                .get_or_init(|| RoomCopies::new(original, self).map_err(|e| e.to_string()))
+                .as_ref()
+                .map_err(|e| Error::Invalid(e.clone()))?;
+            let ceilings = if include_ceilings {
+                Some(rooms.ceiling_ids(original, self)?)
+            } else {
+                None
+            };
+            Some((rooms, ceilings))
+        } else {
+            None
+        };
+        self.build_candidate(original, |p| p, 0.0, Some((level, destination)), rooms)
     }
 
     fn build_candidate(
         &self,
         original: &Model,
         transform: impl Fn(Point2) -> Point2,
-        level: Option<Id>,
+        rotation: f64,
+        transfer: Option<(Id, Id)>,
+        rooms: Option<(&RoomCopies, Option<&BTreeMap<Id, Id>>)>,
     ) -> Result<Candidate> {
+        let level = transfer.map(|(level, _)| level);
         let remap_header = |header: &mut Header, id: Id| {
             self.header(header, id);
-            if let Some(destination) = level {
+            if let Some((rooms, ceilings)) = rooms {
+                rooms.remap(header, ceilings);
+            }
+            if let Some(view) = transfer.map(|(_, view)| view).or(self.positioned_view) {
+                super::wall_level_copy::remap_owner_view(header, self.source_view, view);
+            }
+            if let Some((destination, _)) = transfer {
                 let source = original.walls[self.walls.keys().next().unwrap()]
                     .parameters
                     .level;
@@ -227,17 +309,38 @@ impl Identities {
                 .ok_or_else(|| Error::Invalid("Copy source wall is missing".into()))?
                 .clone();
             remap_header(&mut wall.header, id);
-            let start = shift(wall.parameters.start())?;
-            let end = shift(wall.parameters.end())?;
-            ensure(
-                level.is_some() || start != wall.parameters.start() || end != wall.parameters.end(),
-                "Copy displacement is below coordinate precision",
-            )?;
-            *wall.parameters.path.straight_start_mut()? = start;
-            *wall.parameters.path.straight_end_mut()? = end;
             if let Some(level) = level {
                 wall.parameters.level = level;
+            } else {
+                let source_path = wall.parameters.path;
+                let path = match source_path {
+                    WallPath::Straight { start, end } => WallPath::Straight {
+                        start: transform(start),
+                        end: transform(end),
+                    },
+                    WallPath::CircularArc {
+                        center,
+                        radius,
+                        start_angle_rad,
+                        signed_sweep_rad,
+                    } => WallPath::CircularArc {
+                        center: transform(center),
+                        radius,
+                        start_angle_rad: if rotation == 0.0 {
+                            start_angle_rad
+                        } else {
+                            (start_angle_rad + rotation).rem_euclid(std::f64::consts::TAU)
+                        },
+                        signed_sweep_rad,
+                    },
+                };
+                ensure(
+                    path != source_path,
+                    "Copy displacement is below coordinate precision",
+                )?;
+                wall.parameters.path = path;
             }
+            check_path(wall.parameters.path)?;
             commands.push(Command::AddWall(wall));
             if let Some(assignment) = original.wall_type_assignments.get(&source) {
                 commands.push(Command::AssignWallType {
@@ -288,8 +391,7 @@ impl Identities {
                 .clone();
             remap_header(&mut opening.header, id);
             opening.parameters.host = copied_wall(&self.walls, opening.parameters.host)?;
-            commands.push(Command::AddOpening(opening));
-            copy_lifecycle(original, source, id, &mut commands);
+            commands.push(Command::AddOpeningCopy { source, opening });
         }
         for (&source, &id) in &self.openings {
             if let Some(clearance) = original.opening_clearances.get(&source) {
@@ -329,7 +431,10 @@ impl Identities {
                 .get(&source)
                 .ok_or_else(|| Error::Invalid("Copy source tag is missing".into()))?
                 .clone();
-            self.header(&mut tag.header, id);
+            remap_header(&mut tag.header, id);
+            if let Some(view) = transfer.map(|(_, view)| view).or(self.positioned_view) {
+                tag.parameters.view = view;
+            }
             tag.parameters.opening = *self
                 .openings
                 .get(&tag.parameters.opening)
@@ -338,6 +443,41 @@ impl Identities {
             commands.push(Command::AddOpeningTag(tag));
         }
 
+        if let Some(view) = transfer.map(|(_, view)| view).or(self.positioned_view) {
+            for (&source, &id) in &self.dimensions {
+                let mut dimension = original.dimensions[&source].clone();
+                remap_header(&mut dimension.header, id);
+                let p = &mut dimension.parameters;
+                p.view = view;
+                if self.positioned_view.is_some() {
+                    p.orphan_hint = shift(p.orphan_hint)?;
+                }
+                for reference in [&mut p.first, &mut p.second]
+                    .into_iter()
+                    .chain(&mut p.additional)
+                {
+                    use os_model::DimensionReference::*;
+                    match reference {
+                        WallEndpoint { wall, .. }
+                        | WallFace { wall, .. }
+                        | SectionWall { wall, .. }
+                        | ElevationWall { wall, .. } => *wall = copied_wall(&self.walls, *wall)?,
+                        OpeningJamb { opening, .. }
+                        | SectionOpening { opening, .. }
+                        | ElevationOpening { opening, .. } => {
+                            *opening = *self.openings.get(opening).ok_or_else(|| {
+                                Error::Invalid("Copy dimension opening is missing".into())
+                            })?
+                        }
+                    }
+                }
+                commands.push(Command::AddDimension(dimension));
+            }
+        }
+
+        if let (Some((rooms, _)), Some(destination)) = (rooms, level) {
+            rooms.append_separators(original, destination, &mut commands, remap_header);
+        }
         let document = Document::from_model(original.clone())?;
         let model = document.preview_commands(commands.clone())?;
         ensure(model != *original, "Copy walls made no change")?;
@@ -348,7 +488,42 @@ impl Identities {
             crate::opening_tools::panel_mesh(&model, *id)?;
         }
         validate_collisions(&model, &self.walls.values().copied().collect())?;
-        validate_rooms(original, &model)?;
+        ensure(
+            model.dimensions.len() == original.dimensions.len() + self.dimensions.len()
+                && self
+                    .dimensions
+                    .values()
+                    .all(|id| model.dimensions.contains_key(id))
+                && original
+                    .dimensions
+                    .iter()
+                    .all(|(id, d)| model.dimensions.get(id) == Some(d)),
+            "Copy would change source dimensions",
+        )?;
+        validate_room_boundaries(original, &model)?;
+        if let (Some((rooms, ceilings)), Some((level, view))) = (rooms, transfer)
+            && !rooms.is_empty()
+        {
+            let extras = rooms.commands(original, &model, self, level, view, remap_header)?;
+            commands.extend(extras);
+            if let Some(ids) = ceilings {
+                rooms.append_ceilings(original, ids, level, &mut commands, |header, id| {
+                    self.header(header, id);
+                    rooms.remap(header, Some(ids));
+                    let old_level = original.views[&self.source_view].parameters.level.unwrap();
+                    for target in header.relationships.values_mut().flatten() {
+                        if *target == old_level {
+                            *target = level;
+                        }
+                    }
+                });
+            }
+            let model = document.preview_commands(commands.clone())?;
+            if let Some(ids) = ceilings {
+                enclosed_rooms::validate_ceiling_shells(original, &model, ids)?;
+            }
+            return Ok(Candidate { model, commands });
+        }
         Ok(Candidate { model, commands })
     }
 }
@@ -375,16 +550,34 @@ fn copy_lifecycle(original: &Model, source: Id, id: Id, commands: &mut Vec<Comma
 fn check_point(point: Point2) -> Result<()> {
     ensure(
         point.is_finite() && point.x.abs() <= MAX_COORDINATE && point.y.abs() <= MAX_COORDINATE,
-        "Copy coordinates must be finite and within +/- 1000000 metres",
+        "Wall operation coordinates must be finite and within +/- 1000000 metres",
     )
+}
+
+pub(super) fn check_path(path: WallPath) -> Result<()> {
+    check_point(path.start())?;
+    check_point(path.end())?;
+    if let WallPath::CircularArc { center, radius, .. } = path {
+        for (x, y) in [(-radius, 0.0), (radius, 0.0), (0.0, -radius), (0.0, radius)] {
+            let station = path.project(Point2::new(center.x + x, center.y + y));
+            check_point(path.point(station))?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn validate_rooms(original: &Model, candidate: &Model) -> Result<()> {
     ensure(
-        original.rooms == candidate.rooms
-            && original.room_tags == candidate.room_tags
-            && original.dimensions == candidate.dimensions,
-        "Copy walls must preserve rooms, room tags and dimensions",
+        original.dimensions == candidate.dimensions,
+        "Wall move would change dimensions",
+    )?;
+    validate_room_boundaries(original, candidate)
+}
+
+fn validate_room_boundaries(original: &Model, candidate: &Model) -> Result<()> {
+    ensure(
+        original.rooms == candidate.rooms && original.room_tags == candidate.room_tags,
+        "Copy walls must preserve rooms and room tags",
     )?;
     let levels: BTreeSet<_> = original
         .rooms
@@ -393,7 +586,7 @@ pub(super) fn validate_rooms(original: &Model, candidate: &Model) -> Result<()> 
         .collect();
     for level in levels {
         let faces = |model: &Model| {
-            os_geometry::rooms::derive_faces(&model.room_boundary_segments(level)?).map_err(|e| {
+            os_geometry::rooms::derive_path_faces(&model.room_boundary_paths(level)?).map_err(|e| {
                 Error::Invalid(format!("Copy walls cannot resolve room boundaries: {e:?}"))
             })
         };
@@ -488,10 +681,7 @@ fn footprints(model: &Model, id: Id) -> Result<Vec<Footprint>> {
     Ok(cells)
 }
 
-fn overlaps(a: &Footprint, b: &Footprint) -> bool {
-    if a.top.min(b.top) - a.bottom.max(b.bottom) <= CONTACT_TOLERANCE {
-        return false;
-    }
+fn overlaps_in_plan(a: &Footprint, b: &Footprint) -> bool {
     // Separating-axis test in a local frame keeps large coordinates stable.
     for points in [&a.points, &b.points] {
         for index in [1, 3] {
@@ -530,11 +720,20 @@ pub(super) fn validate_collisions(model: &Model, copied: &BTreeSet<Id>) -> Resul
     }
     let mut comparisons = 0;
     for &id in copied {
+        let copied_cells = &cells[&id];
         for (&other, other_cells) in &cells {
             if other == id || (copied.contains(&other) && other < id) {
                 continue;
             }
-            for a in &cells[&id] {
+            // All cells of a wall have the same heights. Skip whole pairs
+            // before charging the comparison budget for multi-cell arcs.
+            if copied_cells[0].top.min(other_cells[0].top)
+                - copied_cells[0].bottom.max(other_cells[0].bottom)
+                <= CONTACT_TOLERANCE
+            {
+                continue;
+            }
+            for a in copied_cells {
                 for b in other_cells {
                     comparisons += 1;
                     ensure(
@@ -542,7 +741,7 @@ pub(super) fn validate_collisions(model: &Model, copied: &BTreeSet<Id>) -> Resul
                         "Copy wall collision check exceeds 1000000 comparisons",
                     )?;
                     ensure(
-                        !overlaps(a, b),
+                        !overlaps_in_plan(a, b),
                         format!("Copied wall {id} overlaps wall {other}"),
                     )?;
                 }

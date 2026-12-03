@@ -69,13 +69,13 @@ thickness.
 Schema 8→9 adds the required `floors` map; schema 35→36 adds an empty opening
 list to existing floors and advances native headers/root atomically. Existing
 files preserve IDs and opaque extension data. Native full-model plugin API is
-17/schema 36. IFC export refuses a model that contains floors because this
-release does not yet provide a lossless floor exchange path.
+17/schema 36. Bounded IFC4 now preserves horizontal floor slabs, including
+concave boundaries, internal cutouts, storey-relative top offsets, thickness,
+shared materials and construction phases. See the [IFC slab contract](ifc-roadmap.md#floor-slabs).
 
 Limitations: boundaries/openings are straight-edged and horizontal; slopes,
-layered floor types, joins with walls, parametric constraints, floor-specific
-visibility controls, and IFC slab import/export are not implemented. This adds
-slab voids and scalar property editing, not Revit-equivalent floor authoring.
+layered floor types, joins with walls, parametric constraints and floor-specific
+visibility controls remain open.
 
 Evidence:
 

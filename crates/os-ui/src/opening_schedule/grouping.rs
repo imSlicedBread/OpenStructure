@@ -62,9 +62,15 @@ pub(super) fn ordered<'a>(rows: &'a [Row], keys: &[ScheduleGroupField]) -> Vec<&
     rows
 }
 
-pub(super) fn table(rows: &[Row], definition: &ScheduleParams) -> os_render::sheet::PaperTable {
-    let keys = &definition.group_by;
-    let sorted = ordered(rows, keys);
+pub(super) struct SummaryRow<'a> {
+    pub cells: Vec<String>,
+    pub members: &'a [&'a Row],
+}
+
+pub(super) fn summary_rows<'a>(
+    sorted: &'a [&'a Row],
+    keys: &[ScheduleGroupField],
+) -> Vec<SummaryRow<'a>> {
     let mut output = Vec::new();
     let mut start = 0;
     while start < sorted.len() {
@@ -86,29 +92,52 @@ pub(super) fn table(rows: &[Row], definition: &ScheduleParams) -> os_render::she
             let mut cells = vec!["Group".into()];
             cells.extend(keys.iter().map(|&key| label(sorted[next], key)));
             cells.push((end - next).to_string());
-            output.push(cells);
+            output.push(SummaryRow {
+                cells,
+                members: &sorted[next..end],
+            });
             next = end;
         }
         if keys.len() == 2 {
-            output.push(vec![
-                "Subtotal".into(),
-                label(sorted[start], keys[0]),
-                String::new(),
-                (first_end - start).to_string(),
-            ]);
+            output.push(SummaryRow {
+                cells: vec![
+                    "Subtotal".into(),
+                    label(sorted[start], keys[0]),
+                    String::new(),
+                    (first_end - start).to_string(),
+                ],
+                members: &sorted[start..first_end],
+            });
         }
         start = first_end;
     }
     let mut grand = vec!["Grand count".into()];
     grand.extend(keys.iter().map(|_| String::new()));
-    grand.push(rows.len().to_string());
-    output.push(grand);
+    grand.push(sorted.len().to_string());
+    output.push(SummaryRow {
+        cells: grand,
+        members: sorted,
+    });
+    output
+}
+
+pub(super) fn summary_columns(keys: &[ScheduleGroupField]) -> Vec<String> {
     let mut columns = vec!["Row".into()];
     columns.extend(keys.iter().map(|key| format!("{key:?}")));
     columns.push("Count".into());
+    columns
+}
+
+pub(super) fn table(rows: &[Row], definition: &ScheduleParams) -> os_render::sheet::PaperTable {
+    let keys = &definition.group_by;
+    let sorted = ordered(rows, keys);
     os_render::sheet::PaperTable {
         heading: definition.name.clone(),
-        columns,
-        rows: output,
+        columns: summary_columns(keys),
+        rows: summary_rows(&sorted, keys)
+            .into_iter()
+            .map(|row| row.cells)
+            .collect(),
+        footer: vec![],
     }
 }

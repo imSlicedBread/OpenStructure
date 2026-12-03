@@ -256,3 +256,88 @@ fn clearance_lock_edit_unlock_and_removal_preserve_geometry_and_ownership() {
     doc.undo();
     assert!(doc.model().opening_clearances.contains_key(&ids[0]));
 }
+
+#[test]
+fn clearance_lock_document_split_accepts_exact_suffix_and_rejects_near_matches_atomically() {
+    let (mut doc, host, _, ids) = fixture(0.);
+    let before = doc.model().clone();
+    let history = doc.history_stats();
+    let mut start = before.walls[&host].parameters.clone();
+    *start.path.straight_end_mut().unwrap() = Point2::new(5., 0.);
+    let mut suffix = before.walls[&host].clone();
+    suffix.header.id = Id::new();
+    *suffix.parameters.path.straight_start_mut().unwrap() = Point2::new(5., 0.);
+    let suffix_id = suffix.id();
+    let lifecycle = before.element_lifecycle(host).unwrap();
+    let mut transferred = before.openings[&ids[1]].parameters.clone();
+    transferred.host = suffix_id;
+    transferred.offset = 2.;
+    let commands = vec![
+        Command::UpdateWall {
+            id: host,
+            parameters: start.clone(),
+        },
+        Command::AddWall(suffix.clone()),
+        Command::SetElementLifecycle {
+            element: suffix_id,
+            lifecycle,
+        },
+        Command::UpdateOpening {
+            id: ids[1],
+            parameters: transferred.clone(),
+        },
+    ];
+    doc.execute("Preserve locked end on split", commands)
+        .unwrap();
+    let mut expected = before.clone();
+    expected.walls.get_mut(&host).unwrap().parameters = start.clone();
+    expected.walls.insert(suffix_id, suffix.clone());
+    expected.element_lifecycles.insert(suffix_id, lifecycle);
+    expected.openings.get_mut(&ids[1]).unwrap().parameters = transferred.clone();
+    assert_eq!(doc.model(), &expected);
+    assert_eq!(offsets(&doc, ids), [1., 2.]);
+    assert_eq!(doc.model().opening_clearances, before.opening_clearances);
+    assert_eq!(doc.history_stats().undo_entries, history.undo_entries + 1);
+    assert!(doc.undo());
+    assert_eq!(doc.model(), &before);
+    assert!(doc.redo());
+    assert_eq!(doc.model(), &expected);
+
+    for case in ["misaligned cut", "changed lock", "cleared lock"] {
+        let mut rejected = Document::from_model(before.clone()).unwrap();
+        let unchanged_history = rejected.history_stats();
+        let mut near_start = start.clone();
+        let mut near_suffix = suffix.clone();
+        // Keep the shared cut exact, but move it clearly beyond the 1e-8
+        // collinearity tolerance. Both resulting walls remain otherwise valid.
+        if case == "misaligned cut" {
+            let cut = Point2::new(5., 1e-6);
+            *near_start.path.straight_end_mut().unwrap() = cut;
+            *near_suffix.parameters.path.straight_start_mut().unwrap() = cut;
+        }
+        let mut commands = vec![
+            Command::UpdateWall {
+                id: host,
+                parameters: near_start,
+            },
+            Command::AddWall(near_suffix),
+            Command::UpdateOpening {
+                id: ids[1],
+                parameters: transferred.clone(),
+            },
+        ];
+        if case == "changed lock" {
+            // A new lock could solve successfully, but must not authorize rehost.
+            commands.push(lock(ids[1], ClearanceEnd::End, 1.5));
+        } else if case == "cleared lock" {
+            commands.push(Command::SetOpeningClearance {
+                id: ids[1],
+                clearance: None,
+            });
+        }
+        let error = rejected.execute(case, commands).unwrap_err().to_string();
+        assert!(error.contains("clearance lock"), "{case}: {error}");
+        assert_eq!(rejected.model(), &before, "{case}");
+        assert_eq!(rejected.history_stats(), unchanged_history, "{case}");
+    }
+}

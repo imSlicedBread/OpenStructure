@@ -38,6 +38,7 @@ fn schema_81_model() -> Value {
         .unwrap()
         .remove("plan_element_graphics_overrides");
     value.as_object_mut().unwrap().remove("plan_graphics_rules");
+    common::remove_opening_marks(&mut value);
     value["schema_version"] = json!(81);
     for (name, data) in value.as_object_mut().unwrap() {
         if name == "project" {

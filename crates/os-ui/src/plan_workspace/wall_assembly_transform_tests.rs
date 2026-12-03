@@ -319,7 +319,7 @@ fn wall_assembly_transform_exact_pivot_mirror_rooms_tags_history_reopen_both_dpi
                 near(candidate.model.walls[&id].parameters.start(), a);
                 near(candidate.model.walls[&id].parameters.end(), b);
                 // Compare all parameters/metadata except floating-point endpoint roundoff.
-                w.parameters.path = candidate.model.walls[&id].parameters.path.clone();
+                w.parameters.path = candidate.model.walls[&id].parameters.path;
             }
             for t in expected.opening_tags.values_mut() {
                 t.parameters.position = map(t.parameters.position);
@@ -884,5 +884,130 @@ fn wall_assembly_transform_escape_stale_pan_bounds_both_dpis() {
             assert_ne!(h.app.plans.cameras[&h.view], camera, "ordinary drag pans");
             assert_eq!(h.app.editor.document.model(), &model);
         }
+    }
+}
+
+#[test]
+fn mixed_wall_assembly_mirror_reflects_signed_arc_and_keeps_hosted_stations_both_dpis() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let (door, window, _) =
+            install_transform_openings(&mut h, WindowPanePosition::LeftFace, true);
+        let mut before = h.app.editor.document.model().clone();
+        let straight = add_wall(
+            &mut before,
+            h.wall,
+            Point2::new(1., -2.),
+            Point2::new(3., -2.),
+        );
+        let center = Point2::new(3.5, 1.);
+        let radius = 1.75;
+        let sweep = -1.5 * std::f64::consts::PI;
+        let arc = WallPath::CircularArc {
+            center,
+            radius,
+            start_angle_rad: 0.42,
+            signed_sweep_rad: sweep,
+        };
+        before.walls.get_mut(&h.wall).unwrap().parameters.path = arc;
+        let opening = &before.openings[&window].parameters;
+        let width = before.resolve_opening(opening).unwrap().width;
+        let clearance = OpeningClearance {
+            end: ClearanceEnd::End,
+            distance: arc.length() - width - opening.offset,
+        };
+        before.opening_clearances.insert(window, clearance);
+        let tag_position = Point2::new(4.25, 2.125);
+        let tag = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                view: h.view,
+                opening: window,
+                position: tag_position,
+                label_preset: Default::default(),
+            },
+        );
+        let tag_id = tag.id();
+        before.opening_tags.insert(tag_id, tag);
+        let ids = [h.wall, straight];
+        load(&mut h, before.clone(), &ids);
+        h.app.plans.snaps.enabled = false;
+        let scene = h.app.editor.scene.clone();
+        let history = h.app.editor.document.history_stats();
+        let revision = h.app.editor.document.revision();
+        let drawing = h.app.plans.drawing.as_ref().unwrap().identity();
+        h.app.begin_wall_transform(Mode::Mirror);
+        h.frame(vec![]);
+        h.click(h.point(Point2::new(0., -1.)));
+        let axis_end = Point2::new(0., 1.);
+        let target = h.point(axis_end);
+        h.frame(vec![egui::Event::PointerMoved(target)]);
+        let candidate = h
+            .app
+            .plans
+            .transform
+            .as_ref()
+            .unwrap()
+            .candidate(axis_end)
+            .unwrap()
+            .model;
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.revision(), revision);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        assert_eq!(h.app.editor.scene, scene);
+        assert_eq!(h.app.plans.drawing.as_ref().unwrap().identity(), drawing);
+
+        h.click(target);
+        h.settle();
+        assert!(!h.app.status_error, "{}", h.app.status);
+        let after = h.app.editor.document.model();
+        assert_eq!(after, &candidate);
+        let reflect = |p: Point2| Point2::new(-p.x, p.y);
+        let reflected = after.walls[&h.wall].parameters.path;
+        let WallPath::CircularArc {
+            center: new_center,
+            radius: new_radius,
+            signed_sweep_rad,
+            ..
+        } = reflected
+        else {
+            panic!("mirrored host must remain an analytic arc");
+        };
+        near(new_center, reflect(center));
+        assert_eq!(new_radius, radius);
+        assert_eq!(signed_sweep_rad, -sweep);
+        let jamb = before.openings[&window].parameters.offset;
+        for station in [0., jamb, jamb + width, arc.length() * 0.75, arc.length()] {
+            near(reflected.point(station), reflect(arc.point(station)));
+        }
+        let old = &before.walls[&straight].parameters;
+        let new = &after.walls[&straight].parameters;
+        near(new.start(), reflect(old.start()));
+        near(new.end(), reflect(old.end()));
+
+        let mut expected_door = before.openings[&door].clone();
+        expected_door.parameters.swing = DoorSwing::Right;
+        assert_eq!(after.openings[&door], expected_door);
+        let mut expected_window = before.openings[&window].clone();
+        expected_window.parameters.pane_position_override = Some(WindowPanePosition::RightFace);
+        assert_eq!(after.openings[&window], expected_window);
+        assert_eq!(after.opening_clearances, before.opening_clearances);
+        let mut assignment = before.wall_type_assignments[&h.wall];
+        assignment.flipped = !assignment.flipped;
+        assert_eq!(after.wall_type_assignments[&h.wall], assignment);
+        assert_eq!(after.opening_types, before.opening_types);
+        assert_eq!(after.opening_tags[&tag_id].parameters.opening, window);
+        near(
+            after.opening_tags[&tag_id].parameters.position,
+            reflect(tag_position),
+        );
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.scene, scene);
     }
 }

@@ -247,6 +247,24 @@ fn moving_sash_keeps_sixteen_exact_distinct_solids_and_plan_surface_identity() {
         assert_eq!(own.len(), 4);
         assert!(own.iter().all(|e| e.3.material == solid.material));
     }
+    let overhead = os_geometry::opening_extrusions::plan_edges(
+        &p,
+        &wall,
+        0.,
+        os_geometry::plan::PlanRange {
+            cut: 0.8,
+            top: 1.2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(overhead.len(), edges.len());
+    for (_, _, role, surface) in overhead {
+        assert_eq!(role, os_geometry::plan::PlanRole::Overhead);
+        assert!(p.family.extrusions.iter().any(|solid| {
+            surface.layer == Some(solid.id) && surface.material == solid.material
+        }));
+    }
     p.family
         .extrusions
         .push(accessory(OpeningAttachment::MovingSash));

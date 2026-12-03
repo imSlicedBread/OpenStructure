@@ -1,0 +1,427 @@
+use super::*;
+use early_studies::{apply_assembly, material, rectangular_post};
+use os_core::Error;
+use public_spaces::oblique;
+
+pub(super) fn supports(title: &str) -> bool {
+    matches!(
+        title,
+        "Oculus Market" | "Atlas Reading Rooms" | "Contour Walk"
+    )
+}
+
+fn market(a: &mut Assembly, model: &Model, level: Id) -> Result<()> {
+    let brass = material(model, "Brushed brass")?;
+    let tile = material(model, "Blue tile")?;
+    let stone = material(model, "Chalk concrete")?;
+    let glass = a.material("Market roof glass", 2500.0, [157, 201, 203]);
+    let oak = a.material("Oiled market oak", 690.0, [177, 133, 82]);
+    for roof in model.roofs.values() {
+        let q = &roof.parameters;
+        let [hole] = q.holes.as_slice() else {
+            return Err(Error::Invalid(
+                "Expected one opening per market fold".into(),
+            ));
+        };
+        ensure(hole.len() == 3, "Expected a triangular opening")?;
+        let middle = p(
+            hole.iter().map(|v| v.x).sum::<f64>() / 3.0,
+            hole.iter().map(|v| v.y).sum::<f64>() / 3.0,
+        );
+        let outline = |k: f64| {
+            hole.iter()
+                .map(|v| {
+                    p(
+                        middle.x + k * (v.x - middle.x),
+                        middle.y + k * (v.y - middle.y),
+                    )
+                })
+                .collect()
+        };
+        let dx = q.slope_end.x - q.slope_start.x;
+        let dy = q.slope_end.y - q.slope_start.y;
+        let factor = q.rise_per_run / dx.hypot(dy);
+        let pitch = RoofPlane {
+            level,
+            origin: q.slope_start,
+            elevation: q.top_offset,
+            gradient: p(dx * factor, dy * factor),
+        };
+        pitch.polygon(
+            a,
+            &format!("Rooflight / {} brass curb", q.name),
+            brass,
+            outline(1.14),
+            vec![hole.clone()],
+            (0.075, 0.075),
+        );
+        pitch.polygon(
+            a,
+            &format!("Rooflight / {} glass", q.name),
+            glass,
+            outline(1.075),
+            vec![],
+            (0.103, 0.028),
+        );
+    }
+    let packing = joinery_type(a, "Market counter / oak top", [0.68, 2.65, 0.07], oak);
+    let ledge = joinery_type(
+        a,
+        "Market counter / low sales top",
+        [1.53, 0.58, 0.065],
+        oak,
+    );
+    let leg = joinery_type(
+        a,
+        "Market counter / tiled pedestal",
+        [0.16, 0.42, 0.715],
+        tile,
+    );
+    for (bay, (cx, cy)) in [(-4.0, -4.0_f64), (4.0, -4.0), (-4.0, 4.0), (4.0, 4.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let n = bay + 1;
+        let sign = cy.signum();
+        for side in [-1.0, 1.0] {
+            joinery(
+                a,
+                &format!("Stall {n} / worktop {side:+}"),
+                level,
+                packing,
+                p(cx + side * 1.65, cy + sign * 0.35),
+                0.96,
+                0.0,
+            );
+        }
+        let front = cy - sign * 1.265;
+        joinery(
+            a,
+            &format!("Stall {n} / low sales ledge"),
+            level,
+            ledge,
+            p(cx - 1.185, front),
+            0.715,
+            0.0,
+        );
+        for dx in [-1.76, -0.61] {
+            joinery(
+                a,
+                &format!("Stall {n} / sales pedestal {dx}"),
+                level,
+                leg,
+                p(cx + dx, front),
+                0.0,
+                0.0,
+            );
+        }
+        for (i, along) in [-0.25, 0.76].into_iter().enumerate() {
+            let x = cx - 1.65;
+            let y = cy + sign * along;
+            a.layer(
+                &format!("Stall {n} / produce tray {} base", i + 1),
+                level,
+                rectangle(x - 0.295, y - 0.46, x + 0.295, y + 0.46),
+                vec![],
+                stone,
+                (1.065, 0.035),
+            );
+            a.layer(
+                &format!("Stall {n} / produce tray {} rim", i + 1),
+                level,
+                rectangle(x - 0.295, y - 0.46, x + 0.295, y + 0.46),
+                vec![rectangle(x - 0.265, y - 0.43, x + 0.265, y + 0.43)],
+                brass,
+                (1.14, 0.075),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn library(a: &mut Assembly, model: &Model, level: Id) -> Result<()> {
+    let ash = material(model, "Oiled ash")?;
+    let copper = material(model, "Oxidised copper")?;
+    let brick = material(model, "Ivory glazed brick")?;
+    let bronze = a.material("Patinated bronze", 8750.0, [115, 99, 72]);
+    let glazing = FramedGlass::new(a, material(model, "Reading room glass")?, bronze);
+    let desk = joinery_type(a, "Window desk / ash worktop", [3.72, 0.74, 0.065], ash);
+    let trestle = joinery_type(a, "Window desk / ash end", [0.12, 0.63, 0.695], ash);
+    for roof in model.roofs.values() {
+        let q = &roof.parameters;
+        for well in &q.holes {
+            let ceiling = model
+                .ceilings
+                .values()
+                .find(|c| c.parameters.holes.contains(well))
+                .ok_or_else(|| {
+                    Error::Invalid("Roof opening has no matching ceiling well".into())
+                })?;
+            let c = &ceiling.parameters;
+            let name = c.name.strip_suffix(" ceiling").unwrap_or(&c.name);
+            let x = (well[0].x + well[2].x) / 2.0;
+            let y = (well[0].y + well[2].y) / 2.0;
+            let outer = || rectangle(x - 1.12, y - 0.77, x + 1.12, y + 0.77);
+            let soffit = q.top_offset - q.thickness;
+            a.layer(
+                &format!("{name} lantern / shaft"),
+                level,
+                outer(),
+                vec![well.clone()],
+                brick,
+                (soffit, soffit - c.elevation_offset - c.thickness),
+            );
+            a.layer(
+                &format!("{name} lantern / copper curb"),
+                level,
+                outer(),
+                vec![well.clone()],
+                copper,
+                (q.top_offset + 0.16, 0.16),
+            );
+            let sill = q.top_offset + 0.16;
+            let head = sill + 0.72;
+            for side in [-1.0, 1.0] {
+                let end = x + 1.06 * side;
+                a.layer(
+                    &format!("{name} lantern / side cheek {side:+}"),
+                    level,
+                    rectangle(end - 0.06, y - 0.77, end + 0.06, y + 0.77),
+                    vec![],
+                    brick,
+                    (head, 0.72),
+                );
+            }
+            a.layer(
+                &format!("{name} lantern / south lining"),
+                level,
+                rectangle(x - 1.0, y - 0.77, x + 1.0, y - 0.65),
+                vec![],
+                brick,
+                (head, 0.72),
+            );
+            glazing.screen(
+                a,
+                level,
+                format!("{name} lantern / north glass"),
+                [p(x - 1.0, y + 0.71), p(x + 1.0, y + 0.71)],
+                sill,
+                0.72,
+            )?;
+            a.layer(
+                &format!("{name} lantern / copper cap"),
+                level,
+                rectangle(x - 1.23, y - 0.88, x + 1.23, y + 1.05),
+                vec![],
+                copper,
+                (head + 0.105, 0.105),
+            );
+            if y > 0.0 {
+                joinery(
+                    a,
+                    &format!("{name} / window desk"),
+                    level,
+                    desk,
+                    p(x, 4.49),
+                    0.695,
+                    0.0,
+                );
+                for dx in [-1.57, 1.57] {
+                    joinery(
+                        a,
+                        &format!("{name} / desk end {dx}"),
+                        level,
+                        trestle,
+                        p(x + dx, 4.49),
+                        0.0,
+                        0.0,
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn contour_rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Point2> {
+    rectangle(x0, y0, x1, y1).into_iter().map(oblique).collect()
+}
+
+fn walk(a: &mut Assembly, model: &Model, ground: Id) -> Result<()> {
+    let deck = material(model, "Limestone aggregate")?;
+    let red = material(model, "Oxide red concrete")?;
+    let enamel = material(model, "Petrol blue enamel")?;
+    let glass = material(model, "Lookout glass")?;
+    let level = model
+        .levels
+        .values()
+        .find(|v| v.parameters.name == "Terrace 2")
+        .ok_or_else(|| Error::Invalid("Missing middle terrace".into()))?
+        .id();
+    let line = |x0, y0, x1, y1| straight(oblique(p(x0, y0)), oblique(p(x1, y1)));
+    // Retain the original wall IDs at both new thresholds.
+    for (name, path) in [
+        ("Deck 0 return -7.1", line(-9.70, -7.10, -10.40, -7.10)),
+        ("Outer screen 2", line(-10.40, -3.50, -10.40, -1.12)),
+    ] {
+        let w = model
+            .walls
+            .values()
+            .find(|v| v.parameters.name == name)
+            .ok_or_else(|| Error::Invalid(format!("Missing wall {name}")))?;
+        let mut parameters = w.parameters.clone();
+        parameters.path = path;
+        a.commands.push(Command::UpdateWall {
+            id: w.id(),
+            parameters,
+        });
+    }
+    a.slab(
+        "Walk entry / approach",
+        ground,
+        contour_rectangle(-9.70, -9.55, -7.0, -7.10),
+        vec![],
+        deck,
+    );
+    a.wall(
+        "Rest bay / retained screen return",
+        level,
+        line(-10.40, 1.12, -10.40, 3.50),
+        1.35,
+        red,
+    );
+    a.slab(
+        "Rest bay / terrace",
+        level,
+        contour_rectangle(-13.28, -2.46, -10.40, 2.46),
+        vec![],
+        deck,
+    );
+    for y in [-2.34, 2.34] {
+        a.wall(
+            &format!("Rest bay / side parapet {y}"),
+            level,
+            line(-13.16, y, -10.40, y),
+            1.05,
+            enamel,
+        );
+        for x in [-12.98, -10.68] {
+            rectangular_post(
+                a,
+                ground,
+                format!("Rest bay / foundation pier {x}/{y}"),
+                oblique(p(x, y * 0.91)),
+                [0.30, 0.30, 2.12],
+                0.0,
+                deck,
+            );
+        }
+        rectangular_post(
+            a,
+            level,
+            format!("Rest bay / inner canopy post {y}"),
+            oblique(p(-10.65, y * 0.91)),
+            [0.16, 0.16, 2.46],
+            0.0,
+            enamel,
+        );
+    }
+    let wall = a.wall(
+        "Rest bay / lookout wall",
+        level,
+        line(-13.16, -2.34, -13.16, 2.34),
+        2.46,
+        red,
+    );
+    let sash = a.opening_type(
+        "Rest bay / seated view",
+        OpeningKind::Window,
+        [1.78, 1.06, 0.82],
+        WindowOperation::Fixed,
+        glass,
+        enamel,
+    );
+    for (i, offset) in [0.32, 2.58].into_iter().enumerate() {
+        a.opening(
+            &format!("Rest bay / view {}", i + 1),
+            wall,
+            offset,
+            sash,
+            OpeningState::Default,
+        );
+    }
+    a.layer(
+        "Rest bay / cover slab",
+        level,
+        contour_rectangle(-13.66, -2.75, -10.14, 2.75),
+        vec![],
+        deck,
+        (2.64, 0.18),
+    );
+    for y in [-1.72, -0.54] {
+        a.layer(
+            &format!("Rest bay / seat pedestal {y}"),
+            level,
+            contour_rectangle(-11.68, y - 0.10, -11.30, y + 0.10),
+            vec![],
+            red,
+            (0.37, 0.37),
+        );
+    }
+    a.layer(
+        "Rest bay / limestone seat",
+        level,
+        contour_rectangle(-11.75, -2.02, -11.23, -0.24),
+        vec![],
+        deck,
+        (0.45, 0.08),
+    );
+    Ok(())
+}
+
+pub(super) fn refine(editor: &mut Editor) -> Result<()> {
+    let model = editor.document.model();
+    let ground = model
+        .levels
+        .values()
+        .find(|v| v.parameters.name == "Ground")
+        .ok_or_else(|| Error::Invalid("Missing ground".into()))?
+        .id();
+    let mut a = Assembly::default();
+    let (name, start, end, lo, hi) = match model.project.parameters.name.as_str() {
+        "Oculus Market" => (
+            "Trading counter and glazed fold",
+            p(-5.65, -6.05),
+            p(-5.65, -2.16),
+            -0.32,
+            5.15,
+        ),
+        "Atlas Reading Rooms" => (
+            "North light and window desk",
+            p(0.08, 1.14),
+            p(0.08, 5.43),
+            -0.32,
+            4.93,
+        ),
+        "Contour Walk" => (
+            "Halfway seat and view",
+            oblique(p(-13.85, -1.17)),
+            oblique(p(-9.59, -1.17)),
+            1.90,
+            5.34,
+        ),
+        _ => return Err(Error::Invalid("Unknown public-space study".into())),
+    };
+    ensure(
+        !model.views.values().any(|v| v.parameters.name == name),
+        "This study already contains the refinements",
+    )?;
+    match model.project.parameters.name.as_str() {
+        "Oculus Market" => market(&mut a, model, ground)?,
+        "Atlas Reading Rooms" => library(&mut a, model, ground)?,
+        _ => walk(&mut a, model, ground)?,
+    }
+    apply_assembly(editor, name, a)?;
+    editor.create_section_view(name, ground, SectionViewSettings::new(start, end, lo, hi))?;
+    Ok(())
+}

@@ -54,9 +54,11 @@ the railing and its derived views.
 Model schema 37 adds a required `stairs` map; the atomic 36→37 migration inserts
 an empty map and advances native headers. Schema 59→60 adds `railings` and
 `railing_types`; native plugins now require API 56/schema 75. Generic API 2 and
-the `.osb` container version do not change. The bounded IFC writer refuses
-projects containing native stairs or railings rather than silently dropping
-them.
+the `.osb` container version do not change. Bounded IFC4 preserves standalone
+native straight stairs, including both storeys, riser and tread geometry,
+materials and lifecycle. Straight stair-hosted railings also round-trip with
+their host, side, shared type, material, independent member geometry and
+lifecycle. See the [IFC flight contract](ifc-roadmap.md#straight-stairs-and-ramps).
 
 Schema 60→61 adds the required `ramps` map for native straight-run ramps; see
 [native ramp authoring](native-ramps.md). Native plugin compatibility remains

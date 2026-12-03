@@ -7,6 +7,10 @@ the parent's plan settings and graphics binding by value, then receives its
 own crop and scale. Walls, openings, floors, and other model entities remain
 shared project data; annotations remain owned by their original views.
 
+Drawing or moving a marker becomes available once the parent plan has its
+current drawing. **Edit target crop** opens the target with the ordinary crop
+handles and frames them if they need more room.
+
 The rectangle preview is transient. Escape, pointer loss, view/camera changes,
 provider changes, and stale document revisions discard it without changing the
 model or history. Releasing a valid rectangle commits once. Existing compatible

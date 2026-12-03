@@ -35,6 +35,7 @@ impl ScheduleGroupField {
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleTextField {
     Name,
+    Mark,
     Type,
     Level,
     Host,
@@ -115,12 +116,21 @@ pub enum ScheduleFilter {
 impl ScheduleFilter {
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::Text { value, .. } => ensure(
-                !value.is_empty()
+            Self::Text {
+                field,
+                operator,
+                value,
+            } => ensure(
+                (!value.is_empty()
+                    || (*field == ScheduleTextField::Mark
+                        && matches!(
+                            operator,
+                            ScheduleTextOperator::Equals | ScheduleTextOperator::NotEquals
+                        )))
                     && value == value.trim()
                     && value.len() <= MAX_SCHEDULE_FILTER_TEXT_BYTES
                     && !value.chars().any(char::is_control),
-                "schedule filter text must be trimmed, nonempty, and at most 256 bytes without control characters",
+                "schedule filter text must be trimmed and at most 256 bytes without control characters; only Mark equality comparisons can use an empty value",
             ),
             Self::Numeric { value, .. } => ensure(
                 value.is_finite(),
@@ -141,6 +151,7 @@ pub enum ScheduleCategory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ScheduleColumn {
     Name,
+    Mark,
     Type,
     Level,
     Host,
@@ -177,9 +188,21 @@ impl ScheduleColumn {
         Self::Sill,
         Self::Id,
     ];
+    pub const OPENING: [Self; 9] = [
+        Self::Mark,
+        Self::Name,
+        Self::Type,
+        Self::Level,
+        Self::Host,
+        Self::Width,
+        Self::Height,
+        Self::Sill,
+        Self::Id,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Name => "Instance / name",
+            Self::Mark => "Mark",
             Self::Type => "Type",
             Self::Level => "Level",
             Self::Host => "Host wall",
@@ -201,6 +224,7 @@ impl ScheduleColumn {
 pub enum ScheduleSort {
     LevelKindName,
     Name,
+    Mark,
     Type,
     Width,
     Height,
@@ -211,9 +235,10 @@ pub enum ScheduleSort {
 }
 impl ScheduleSort {
     pub const ROOM: [Self; 4] = [Self::LevelNumber, Self::Number, Self::Name, Self::Area];
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::LevelKindName,
         Self::Name,
+        Self::Mark,
         Self::Type,
         Self::Width,
         Self::Height,
@@ -286,7 +311,7 @@ impl ScheduleParams {
         if self.category == ScheduleCategory::RoomFinish {
             &ScheduleColumn::ROOM
         } else {
-            &ScheduleColumn::ALL
+            &ScheduleColumn::OPENING
         }
     }
     pub fn available_sorts(&self) -> &'static [ScheduleSort] {
@@ -351,8 +376,8 @@ impl ScheduleParams {
             "schedule name must be trimmed, nonempty, and at most 128 bytes without control characters",
         )?;
         ensure(
-            !self.columns.is_empty() && self.columns.len() <= ScheduleColumn::ALL.len(),
-            "schedule requires 1 to 8 columns",
+            !self.columns.is_empty(),
+            "schedule requires at least one column",
         )?;
         ensure(
             self.columns.iter().copied().collect::<BTreeSet<_>>().len() == self.columns.len(),

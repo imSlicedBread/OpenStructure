@@ -398,6 +398,7 @@ fn room_plan_items_are_validated_picked_and_revision_bound() {
             Point2::new(0.0, 3.0),
         ],
         area_m2: 10.0,
+        polygon_area_m2: None,
         boundary_signature: room_signature(),
         diagnostic: None,
     };
@@ -452,6 +453,7 @@ fn unresolved_room_keeps_its_identity_without_a_stale_boundary() {
             seed: Point2::new(0.0, 0.0),
             boundary: vec![],
             area_m2: 0.0,
+            polygon_area_m2: None,
             boundary_signature: room_signature(),
             diagnostic: Some("Room is not enclosed".into()),
         }])
@@ -473,6 +475,7 @@ fn malformed_room_plan_graphics_are_rejected() {
         seed: Point2::new(0.5, 0.5),
         boundary,
         area_m2,
+        polygon_area_m2: None,
         boundary_signature: room_signature(),
         diagnostic,
     };
@@ -513,6 +516,40 @@ fn malformed_room_plan_graphics_are_rejected() {
 }
 
 #[test]
+fn analytic_room_measurement_keeps_the_drawn_polygon_validated() {
+    let context = context();
+    let face = PlanRoomFace {
+        boundary: vec![
+            Point2::new(0., 0.),
+            Point2::new(1., 0.),
+            Point2::new(1., 1.),
+            Point2::new(0., 1.),
+        ],
+        area_m2: 1.003,
+        polygon_area_m2: Some(1.),
+        boundary_signature: room_signature(),
+    };
+    let drawing = || PlanDrawing::from_prisms(context, &BTreeMap::new(), vec![]).unwrap();
+    assert!(drawing().with_room_faces(vec![face.clone()]).is_ok());
+    assert!(
+        drawing()
+            .with_room_faces(vec![PlanRoomFace {
+                area_m2: 1.5,
+                ..face.clone()
+            }])
+            .is_err()
+    );
+    assert!(
+        drawing()
+            .with_room_faces(vec![PlanRoomFace {
+                polygon_area_m2: Some(1.01),
+                ..face
+            }])
+            .is_err()
+    );
+}
+
+#[test]
 fn room_graphics_keep_small_areas_at_large_plan_coordinates() {
     let context = context();
     let x = 999_000.0;
@@ -530,6 +567,7 @@ fn room_graphics_keep_small_areas_at_large_plan_coordinates() {
         seed: Point2::new(x + 1.0, y + 0.5),
         boundary: boundary.clone(),
         area_m2: 2.0,
+        polygon_area_m2: None,
         boundary_signature: room_signature(),
         diagnostic: None,
     };
@@ -541,6 +579,7 @@ fn room_graphics_keep_small_areas_at_large_plan_coordinates() {
     let face = PlanRoomFace {
         boundary,
         area_m2: 2.0,
+        polygon_area_m2: None,
         boundary_signature: room_signature(),
     };
     PlanDrawing::from_prisms(context, &BTreeMap::new(), vec![])
@@ -702,6 +741,7 @@ fn room_face_placement_requires_one_strict_interior_face_and_current_context() {
             Point2::new(0.0, 2.0),
         ],
         area_m2: 4.0,
+        polygon_area_m2: None,
         boundary_signature: room_signature(),
     };
     let right = PlanRoomFace {
@@ -712,6 +752,7 @@ fn room_face_placement_requires_one_strict_interior_face_and_current_context() {
             Point2::new(2.0, 2.0),
         ],
         area_m2: 4.0,
+        polygon_area_m2: None,
         boundary_signature: room_signature(),
     };
     let drawing = PlanDrawing::from_prisms(context, &BTreeMap::new(), vec![])
@@ -755,6 +796,7 @@ fn room_face_placement_requires_one_strict_interior_face_and_current_context() {
     );
     let invalid = PlanRoomFace {
         area_m2: 3.0,
+        polygon_area_m2: None,
         ..left
     };
     assert!(

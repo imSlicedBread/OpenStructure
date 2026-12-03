@@ -434,6 +434,68 @@ fn migrate_opening_family_v8(parameters: &mut serde_json::Value) -> Result<()> {
 
 /// Explicit native schema chain; never infer a version from optional field shapes.
 fn migrate_inner(value: &mut serde_json::Value, from: u32) -> Result<()> {
+    if from < 86 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            let parameters = &schedule["parameters"];
+            ensure(
+                parameters["sort"] != "Mark",
+                "schedule Mark sort requires schema 86",
+            )?;
+            ensure(
+                !parameters["filters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|filter| filter["kind"] == "text" && filter["field"] == "mark"),
+                "schedule mark text filter requires schema 86",
+            )?;
+        }
+    }
+    if from < 85 {
+        ensure(
+            value.get("opening_marks").is_none(),
+            "opening marks require schema 85",
+        )?;
+        let template_tags = value["group_definitions"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+            .flat_map(|group| {
+                group["parameters"]["template"]["opening_tags"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|map| map.values())
+            });
+        for tag in value["opening_tags"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .chain(template_tags)
+        {
+            ensure(
+                tag["parameters"]["label_preset"] != "Mark",
+                "opening tag Mark preset requires schema 85",
+            )?;
+        }
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+        {
+            ensure(
+                !schedule["parameters"]["columns"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|column| column == "Mark"),
+                "schedule Mark column requires schema 85",
+            )?;
+        }
+    }
     if from < 84 {
         for opening in value["openings"]
             .as_object()
@@ -481,15 +543,15 @@ fn migrate_inner(value: &mut serde_json::Value, from: u32) -> Result<()> {
             "hidden openings require schema 80",
         )?;
     }
-    if from < 79 {
-        if let Some(views) = value["views"].as_object() {
-            ensure(
-                views
-                    .values()
-                    .all(|v| v["parameters"]["plan"].get("annotation_crop").is_none()),
-                "annotation crop requires schema 79",
-            )?;
-        }
+    if from < 79
+        && let Some(views) = value["views"].as_object()
+    {
+        ensure(
+            views
+                .values()
+                .all(|v| v["parameters"]["plan"].get("annotation_crop").is_none()),
+            "annotation crop requires schema 79",
+        )?;
     }
 
     if from < 71 {
@@ -704,6 +766,9 @@ fn migrate_opening_family_v10(p: &mut serde_json::Value) -> Result<()> {
     Ok(())
 }
 fn migrate_step(value: &mut serde_json::Value, from: u32) -> Result<()> {
+    if from == 84 {
+        value["opening_marks"] = serde_json::json!({});
+    }
     if from == 83 {
         for ty in value["opening_types"]
             .as_object_mut()
@@ -917,7 +982,7 @@ fn migrate_step(value: &mut serde_json::Value, from: u32) -> Result<()> {
         }
     }
     match from {
-        63..=83 => {
+        63..=85 => {
             let object = value
                 .as_object_mut()
                 .ok_or_else(|| Error::Invalid("invalid model".into()))?;
@@ -4672,6 +4737,7 @@ fn remove_phase_fields_from_legacy_fixture(value: &mut serde_json::Value) {
         object.remove("plan_hidden_openings");
         object.remove("plan_element_graphics_overrides");
         object.remove("plan_graphics_rules");
+        object.remove("opening_marks");
     }
     if let Some(sheets) = value
         .get_mut("sheets")

@@ -7,6 +7,105 @@ use os_model::{
 use os_ui::Editor;
 
 #[test]
+fn cropped_roof_cut_skips_the_contour_of_a_stair_below_it() {
+    use os_geometry::plan::PlanRole;
+    use os_model::{Level, LevelParams, Roof, RoofParams, Stair, StairParams};
+
+    let mut editor = Editor::new().unwrap();
+    let ground = editor.document.model().levels.values().next().unwrap();
+    let lower = ground.id();
+    let upper = Level::new(
+        "core.level",
+        LevelParams {
+            name: "Upper".into(),
+            elevation: 2.0,
+            building: ground.parameters.building,
+        },
+    );
+    let stair = Stair::new(
+        "core.stair",
+        StairParams {
+            name: "Lower stair".into(),
+            lower_level: lower,
+            upper_level: upper.id(),
+            start: Point2::new(0.0, 0.0),
+            end: Point2::new(4.0, 0.0),
+            width: 1.0,
+            riser_count: 8,
+            structural_thickness: 0.2,
+            material: None,
+        },
+    );
+    let roof = Roof::new(
+        "core.roof",
+        RoofParams {
+            name: "Lantern roof".into(),
+            level: lower,
+            material: None,
+            boundary: vec![
+                Point2::new(1.0, -1.0),
+                Point2::new(3.0, -1.0),
+                Point2::new(3.0, 1.0),
+                Point2::new(1.0, 1.0),
+            ],
+            holes: Vec::new(),
+            thickness: 0.2,
+            top_offset: 16.0,
+            slope_start: Point2::new(0.0, 0.0),
+            slope_end: Point2::new(0.0, 1.0),
+            rise_per_run: 0.2,
+        },
+    );
+    let roof_id = roof.id();
+    editor
+        .commands(
+            "Build roof and stair",
+            vec![
+                Command::AddLevel(upper),
+                Command::AddStair(stair),
+                Command::AddRoof(roof),
+            ],
+        )
+        .unwrap();
+
+    let start = Point2::new(2.0, -2.0);
+    let end = Point2::new(2.0, 2.0);
+    let roof_view = editor
+        .create_section_view(
+            "Roof crop",
+            lower,
+            SectionViewSettings::new(start, end, 14.6, 18.35),
+        )
+        .unwrap();
+    let context = editor.native_section_context(roof_view).unwrap();
+    let drawing = editor.native_drawing(roof_view).unwrap();
+    let lines = drawing.provider_lines(context).unwrap();
+    assert_eq!(lines.len(), 4);
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.entity == roof_id && l.role == PlanRole::Cut)
+    );
+    let fills = drawing.section_fills(context).unwrap();
+    assert!(!fills.is_empty());
+    assert!(fills.iter().all(|f| f.entity == roof_id));
+
+    let full_view = editor
+        .create_section_view(
+            "Roof and stair crop",
+            lower,
+            SectionViewSettings::new(start, end, -0.5, 18.35),
+        )
+        .unwrap();
+    let error = editor.native_drawing(full_view).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("open or non-manifold section contour")
+    );
+}
+
+#[test]
 fn linked_section_draws_native_wall_openings_floor_and_plan_marker() {
     let mut editor = Editor::new().unwrap();
     let level = *editor.document.model().levels.keys().next().unwrap();

@@ -30,12 +30,16 @@ mod hidden_openings;
 mod junctions;
 mod opening_align;
 mod opening_array;
+mod opening_batch;
 mod opening_batch_edit;
 mod opening_pose;
+mod opening_renumber;
+mod opening_tag_batch;
 mod opening_tags;
 mod opening_type_assignment;
 mod overlap_selection;
 mod placement_orientation;
+pub(crate) mod placement_position;
 mod placement_width;
 mod plan_duplication;
 #[cfg(test)]
@@ -56,6 +60,7 @@ mod section_editor;
 mod section_fills;
 mod selection;
 mod selection_filters;
+mod sheet_index;
 mod sheet_layout;
 mod sheet_sources;
 #[cfg(test)]
@@ -117,6 +122,18 @@ const FLOOR_VERTEX_HIT_RADIUS: f32 = 10.0;
 const SECTION_VIEW_PADDING_M: f64 = 0.25;
 const SHEET_VIEWPORT_CENTER_MM: Point2 = Point2 { x: 210.0, y: 128.0 };
 const SHEET_VIEWPORT_SIZE_MM: Point2 = Point2 { x: 360.0, y: 220.0 };
+
+fn next_sheet_number(model: &Model) -> Result<String> {
+    (101..=9_999)
+        .map(|index| format!("A{index:03}"))
+        .find(|number| {
+            !model
+                .sheets
+                .values()
+                .any(|sheet| sheet.parameters.number.trim().eq_ignore_ascii_case(number))
+        })
+        .ok_or_else(|| Error::Invalid("no available A-series sheet number".into()))
+}
 
 #[cfg(test)]
 fn next_sheet_detail_number(viewports: &[SheetViewport]) -> String {
@@ -448,7 +465,7 @@ fn hit_floor_vertex(
         })
 }
 
-fn point_in_plan_crop(context: PlanContext, point: Point2) -> bool {
+pub(super) fn point_in_plan_crop(context: PlanContext, point: Point2) -> bool {
     context.crop.is_none_or(|crop| {
         point.x >= crop.min.x
             && point.x <= crop.max.x
@@ -925,6 +942,13 @@ impl Default for SnapOptions {
     }
 }
 
+pub(super) struct RoomRepair {
+    id: Id,
+    context: PlanContext,
+    drawing: Id,
+    providers: Vec<(String, Id)>,
+}
+
 #[derive(Default)]
 pub(super) struct PlanWorkspace {
     facade: Option<facades::Draft>,
@@ -939,6 +963,8 @@ pub(super) struct PlanWorkspace {
     section_callouts: section_callouts::State,
     room_tag_draft: Option<room_tags::Draft>,
     opening_tag_draft: Option<opening_tags::Draft>,
+    opening_tag_batch: Option<opening_tag_batch::Batch>,
+    opening_renumber: Option<opening_renumber::Batch>,
     opening_tag_pointer_claimed: bool,
     detail_line_draft: Option<detail_lines::Draft>,
     text_notes: text_notes::State,
@@ -956,6 +982,11 @@ pub(super) struct PlanWorkspace {
     wall_set_move: Option<wall_set_move::Draft>,
     group_name: String,
     wall_level_copy: Option<wall_level_copy::Draft>,
+    pub(super) clipboard_canvas: Option<egui::Id>,
+    clipboard_paste_seen: bool,
+    // Fresh wall and dimension IDs from this capture are excluded only from clipboard source comparison.
+    clipboard_placements: BTreeSet<Id>,
+    assembly_clipboard: Option<std::rc::Rc<wall_set_move::Draft>>,
     wall_set_move_claimed: bool,
     opening_move: Option<crate::opening_tools::OpeningMove>,
     opening_move_claimed: bool,
@@ -989,6 +1020,8 @@ pub(super) struct PlanWorkspace {
     pub active_sheet: Option<Id>,
     pub split: bool,
     pub(super) room_placement_active: bool,
+    pub(super) room_repair: Option<RoomRepair>,
+    room_repair_claimed: bool,
     dimension_draft: Option<DimensionDraft>,
     dimension_repair_claimed: bool,
     dimension_pointer_claimed: bool,
@@ -1032,6 +1065,7 @@ pub(super) struct PlanWorkspace {
     pdf_path: String,
     pending_pdf: Option<PendingSheetPdf>,
     sheet_sources: sheet_sources::State,
+    sheet_index: sheet_index::State,
     sheet_draft: Option<sheet_layout::Draft>,
     issues: drawing_issues::State,
 }
@@ -1121,10 +1155,13 @@ struct OpeningPlacementDraft {
     kind: OpeningKind,
     type_id: Option<Id>,
     source: Option<Id>,
+    tag_on_placement: bool,
+    number_on_placement: bool,
     draw_width: bool,
     width_drag: Option<OpeningWidthDrag>,
     orientation: placement_orientation::Intent,
     exact_width: placement_width::Intent,
+    exact_position: Option<placement_position::ExactPosition>,
     width_snaps: SnapOptions,
 }
 
@@ -1268,6 +1305,7 @@ pub(super) fn plan_provider_signature(_editor: &Editor) -> Vec<(String, Id)> {
 
 struct OpeningPlacementPreview {
     host: Id,
+    clearance: Option<os_model::OpeningClearance>,
     parameters: OpeningParams,
     resolved: ResolvedOpening,
     message: Option<String>,
@@ -1608,7 +1646,8 @@ fn opening_placement_preview(
     pointer: Point2,
     draft: &OpeningPlacementDraft,
 ) -> Result<Option<OpeningPlacementPreview>> {
-    let hit = if draft.exact_width.is_exact() && !draft.draw_width {
+    let hit = if draft.exact_width.is_exact() && draft.exact_position.is_none() && !draft.draw_width
+    {
         let snaps = draft.width_snaps;
         opening_width_station(
             model,
@@ -1643,7 +1682,14 @@ fn opening_placement_preview(
         draft.exact_width.apply(&mut parameters)?;
     }
     let width = model.resolve_opening(&parameters)?.width;
-    parameters.offset = station - width * 0.5;
+    let mut clearance = None;
+    parameters.offset = if let Some(position) = &draft.exact_position {
+        let exact = position.clearance()?;
+        clearance = position.locked.then_some(exact);
+        exact.offset(wall.length(), width)?
+    } else {
+        station - width * 0.5
+    };
     if draft.draw_width {
         let Some(drag) = &draft.width_drag else {
             return Ok(None);
@@ -1665,6 +1711,13 @@ fn opening_placement_preview(
     let message = resolved
         .validate_host(wall)
         .and_then(|()| {
+            if draft.exact_position.is_some() {
+                let center = wall.path.point(parameters.offset + resolved.width * 0.5);
+                os_core::ensure(
+                    point_in_plan_crop(context, context.basis.world_to_plane(center)?),
+                    "Exact opening position is outside the plan crop",
+                )?;
+            }
             for opening in model
                 .openings
                 .values()
@@ -1683,6 +1736,7 @@ fn opening_placement_preview(
         .map(|error| error.to_string());
     Ok(Some(OpeningPlacementPreview {
         host,
+        clearance,
         parameters,
         resolved,
         message,
@@ -1724,9 +1778,16 @@ impl PlanWorkspace {
     pub(super) fn sheet_pdf_pending(&self) -> bool {
         self.pending_pdf.is_some()
     }
-    #[cfg(test)]
     pub(super) fn ready(&self) -> bool {
         self.drawing.is_some() && self.pending.is_none() && !self.sheet_sources.busy()
+    }
+    fn can_arm_callout(&self, context: PlanContext) -> bool {
+        self.active == Some(context.view_id)
+            && self.active_sheet.is_none()
+            && self
+                .drawing
+                .as_ref()
+                .is_some_and(|drawing| drawing.items(context).is_ok())
     }
     #[cfg(test)]
     pub(super) fn test_screen_point(&self, view: Id, point: Point2) -> Option<egui::Pos2> {
@@ -1749,6 +1810,7 @@ impl PlanWorkspace {
         let session = editor.document.session_id();
         if self.session != Some(session) {
             self.session = Some(session);
+            self.sheet_index = Default::default();
             self.active = None;
             self.active_sheet = None;
             self.cameras.clear();
@@ -1828,6 +1890,24 @@ impl PlanWorkspace {
 }
 
 impl DesktopApp {
+    fn create_blank_sheet(&mut self) {
+        let result = (|| {
+            let number = next_sheet_number(self.editor.document.model())?;
+            let sheet = Sheet::new("core.sheet", SheetParams::new(number, "Untitled Sheet"));
+            let id = sheet.id();
+            self.editor
+                .command("Create blank sheet", Command::AddSheet(sheet))?;
+            Ok(id)
+        })();
+        match result {
+            Ok(id) => {
+                self.open_sheet(id);
+                self.report(Ok(()), "Created a blank A3 sheet.");
+            }
+            Err(error) => self.report(Err(error), ""),
+        }
+    }
+
     pub(super) fn create_sheet_from_active_view(&mut self) {
         let result = (|| {
             let view_id = self.plans.active.ok_or_else(|| {
@@ -1853,15 +1933,7 @@ impl DesktopApp {
                 ) && view.parameters.validate_edit().is_ok(),
                 "sheet source must be a configured drawing view",
             )?;
-            let number = (101..=9_999)
-                .map(|index| format!("A{index:03}"))
-                .find(|number| {
-                    !model
-                        .sheets
-                        .values()
-                        .any(|sheet| sheet.parameters.number.eq_ignore_ascii_case(number))
-                })
-                .ok_or_else(|| Error::Invalid("no available A-series sheet number".into()))?;
+            let number = next_sheet_number(model)?;
             let center = if view.parameters.kind != os_model::ViewKind::Plan {
                 let crop = context
                     .crop
@@ -1935,9 +2007,7 @@ impl DesktopApp {
                     .or_else(|| sheet.parameters.viewports.first())
             })
             .map(|viewport| viewport.view);
-        if let Some(view) = source_view {
-            self.focus_plan(Some(view));
-        }
+        self.focus_plan(source_view);
         self.plans.active_sheet = Some(id);
     }
 
@@ -1966,14 +2036,6 @@ impl DesktopApp {
     ) -> Result<SheetPage> {
         let model = self.editor.document.model();
         parameters.validate(model)?;
-        os_core::ensure(
-            parameters.schedule_placements.len() <= 1,
-            "this preview supports one schedule table per sheet",
-        )?;
-        os_core::ensure(
-            (1..=64).contains(&parameters.viewports.len()),
-            "sheet requires one to 64 viewports",
-        )?;
         let mut views = Vec::new();
         let titles: Vec<_> = parameters
             .viewports
@@ -2425,6 +2487,8 @@ impl DesktopApp {
         self.plans.detail_line_draft = None;
         self.plans.room_separation_line_draft = None;
         self.plans.dimension_draft = None;
+        self.plans.opening_tag_batch = None;
+        self.plans.opening_renumber = None;
         self.plans.room_tag_draft = None;
         self.plans.opening_tag_draft = None;
     }
@@ -2708,10 +2772,13 @@ impl DesktopApp {
                     kind,
                     type_id,
                     source: None,
+                    tag_on_placement: false,
+                    number_on_placement: false,
                     draw_width: false,
                     width_drag: None,
                     orientation: Default::default(),
                     exact_width: Default::default(),
+                    exact_position: None,
                     width_snaps: self.plans.snaps,
                 });
                 self.report(
@@ -3260,6 +3327,36 @@ impl DesktopApp {
                 _ => unreachable!("placement only adds its opening and optional type"),
             }
         }
+        if let Some(lock) = preview.clearance {
+            candidate.opening_clearances.insert(id, lock);
+            commands.push(Command::SetOpeningClearance {
+                id,
+                clearance: Some(lock),
+            });
+        }
+        if draft.number_on_placement {
+            os_core::ensure(
+                self.can_tag_all_openings(),
+                "Open a native floor plan to number openings",
+            )?;
+            let mark = candidate.next_opening_mark(kind)?;
+            candidate.opening_marks.insert(id, mark.clone());
+            commands.push(Command::SetOpeningMark {
+                id,
+                mark: Some(mark),
+            });
+        }
+        if draft.tag_on_placement {
+            let tag = self
+                .placement_opening_tag(&candidate, context, id)
+                .map_err(|error| {
+                    Error::Invalid(format!(
+                        "{error}. Reposition the opening or turn off Tag on placement."
+                    ))
+                })?;
+            candidate.opening_tags.insert(tag.id(), tag.clone());
+            commands.push(Command::AddOpeningTag(tag));
+        }
         candidate.validate()?;
         crate::opening_tools::host_mesh(&candidate, preview.host)?;
         crate::opening_tools::panel_mesh(&candidate, id)?;
@@ -3437,7 +3534,10 @@ impl DesktopApp {
             drawing
                 .provider_lines(context)?
                 .iter()
-                .filter(|line| drawing.is_native_line(line.entity))
+                .filter(|line| {
+                    drawing.is_native_line(line.entity)
+                        && line.role != os_geometry::plan::PlanRole::Overhead
+                })
                 .map(|line| line.entity),
         );
         let local = Point2::new(
@@ -3548,6 +3648,9 @@ impl DesktopApp {
             let world = context.basis.plane_to_world(plane)?;
             // Respect foreground symbols and geometry at the actual pointer.
             let foreground = drawing.pick_screen(context, camera, viewport, local, 0.01)?;
+            let base = self.editor.document.model().levels[&level]
+                .parameters
+                .elevation;
             for (id, wall) in &self.editor.document.model().walls {
                 if !wall.parameters.path.is_straight()
                     || wall.parameters.level != level
@@ -3568,6 +3671,10 @@ impl DesktopApp {
                 if !(0.0..=length).contains(&station_m) {
                     continue;
                 }
+                use os_geometry::plan::{PlanRole, vertical_span_role};
+                let needs_cut_face =
+                    vertical_span_role(base, base + wall.parameters.height, context.range)?
+                        == Some(PlanRole::Cut);
                 for side in [
                     os_model::DimensionWallSide::Left,
                     os_model::DimensionWallSide::Right,
@@ -3581,13 +3688,14 @@ impl DesktopApp {
                         continue;
                     };
                     let point = context.basis.world_to_plane(world)?;
-                    // The resolved face must belong to a real clipped wall body,
-                    // not an axis extension or an opening void.
+                    // When the plan cuts this wall, a projected sill or
+                    // overhead header cannot fill an opening for dimension picking.
                     if !point_in_plan_crop(context, point)
-                        || !drawing
-                            .items(context)?
-                            .iter()
-                            .any(|item| item.entity == *id && item.footprint.contains(point))
+                        || !drawing.items(context)?.iter().any(|item| {
+                            item.entity == *id
+                                && (!needs_cut_face || item.footprint.role == PlanRole::Cut)
+                                && item.footprint.contains(point)
+                        })
                     {
                         continue;
                     }
@@ -3727,14 +3835,12 @@ impl DesktopApp {
         {
             self.plans.opening_flip = None;
         }
-        if self.plans.opening_rehost.is_some() && ctx.input(|i| i.pointer.primary_down()) {
-            self.plans.opening_rehost_claimed = true;
-        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape))
             || ctx.input(|i| {
-                i.events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::PointerGone))
+                !i.focused
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::PointerGone))
             })
             || (self.plans.opening_rehost_claimed
                 && ctx.input(|i| !i.pointer.primary_down() && !i.pointer.primary_released()))
@@ -3765,6 +3871,7 @@ impl DesktopApp {
         }
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.plans.opening_flip = None;
+            self.plans.room_repair_claimed = false;
             self.plans.opening_flip_claimed = false;
             self.plans.opening_rehost_claimed = false;
             self.plans.opening_move = None;
@@ -3868,6 +3975,31 @@ impl DesktopApp {
         self.cancel_aligned_dimension();
         self.cancel_opening_placement();
         self.plans.room_placement_active = false;
+        if mode == crate::plan_gesture::WallEdit::Move
+            && self
+                .editor
+                .document
+                .model()
+                .walls
+                .get(&id)
+                .is_some_and(|wall| !wall.parameters.path.is_straight())
+        {
+            if self.plans.active == Some(view)
+                && self.selected == Some(id)
+                && self.selected_ids.len() == 1
+                && self.selected_ids.contains(&id)
+            {
+                self.begin_wall_set_move();
+            } else {
+                self.report(
+                    Err(Error::Invalid(
+                        "Select one curved wall or use Move walls for a selection".into(),
+                    )),
+                    "",
+                );
+            }
+            return;
+        }
         if matches!(
             mode,
             crate::plan_gesture::WallEdit::TrimStart | crate::plan_gesture::WallEdit::TrimEnd
@@ -3965,6 +4097,59 @@ impl DesktopApp {
             },
         );
     }
+    pub(super) fn begin_room_repair(&mut self) {
+        let result = (|| -> Result<RoomRepair> {
+            let view = self
+                .plans
+                .active
+                .ok_or_else(|| Error::Invalid("Open the room's floor plan".into()))?;
+            let id = self
+                .selected
+                .ok_or_else(|| Error::Invalid("Select a room".into()))?;
+            let model = self.editor.document.model();
+            let room = model
+                .rooms
+                .get(&id)
+                .ok_or_else(|| Error::Invalid("Select a room".into()))?;
+            os_core::ensure(
+                self.selected_ids.len() == 1
+                    && self.plans.active_sheet.is_none()
+                    && !self.editor.plugin_work_pending()
+                    && model.is_native_floor_plan(view)
+                    && model.views[&view].parameters.level == Some(room.parameters.level),
+                "Select one room on its floor plan",
+            )?;
+            let context = self.editor.native_plan_context(view)?;
+            let drawing = self
+                .plans
+                .drawing
+                .as_ref()
+                .ok_or_else(|| Error::Invalid("Wait for the floor plan drawing".into()))?;
+            os_core::ensure(
+                drawing
+                    .rooms(context)?
+                    .iter()
+                    .any(|item| item.entity == id && item.diagnostic.is_some()),
+                "Select a room with an unresolved boundary in this plan phase",
+            )?;
+            Ok(RoomRepair {
+                id,
+                context,
+                drawing: drawing.identity(),
+                providers: plan_provider_signature(&self.editor),
+            })
+        })();
+        match result {
+            Ok(draft) => {
+                self.cancel_wall_set_interactions();
+                self.plans.room_placement_active = true;
+                self.plans.room_repair = Some(draft);
+                self.report(Ok(()), "Click the room's new enclosure. Escape cancels.");
+            }
+            Err(error) => self.report(Err(error), ""),
+        }
+    }
+
     pub(super) fn focus_plan(&mut self, id: Option<Id>) {
         if id
             .and_then(|id| self.editor.document.model().views.get(&id))
@@ -3992,6 +4177,7 @@ impl DesktopApp {
             self.plans.overlap_selection.cancel();
             self.cancel_plan_wall();
             self.plans.room_placement_active = false;
+            self.plans.room_repair = None;
             self.cancel_aligned_dimension();
             self.cancel_opening_placement();
             self.plans.section_placement = None;
@@ -4056,7 +4242,10 @@ impl DesktopApp {
                         .any(|reference| hidden.contains(&reference.entity()))
                 })
         };
-        if self.selected.as_ref().is_some_and(affected) || self.selected_ids.iter().any(affected) {
+        if !self.project_opening_selection
+            && (self.selected.as_ref().is_some_and(affected)
+                || self.selected_ids.iter().any(affected))
+        {
             self.select(None);
             self.cancel_opening_placement();
             self.cancel_opening_controls();
@@ -4084,6 +4273,8 @@ impl DesktopApp {
         self.validate_section_editor(ctx);
         self.opening_type_assignment_dialog(ctx);
         self.opening_batch_edit_dialog(ctx);
+        self.opening_tag_batch_dialog(ctx);
+        self.opening_renumber_dialog(ctx);
         self.opening_array_dialog(ctx);
         self.validate_roof_interaction(ctx);
         self.validate_ceiling_interaction(ctx);
@@ -4223,50 +4414,7 @@ impl DesktopApp {
                     {
                         self.begin_section_placement(view);
                     }
-                    let sheets: Vec<_> = self
-                        .editor
-                        .document
-                        .model()
-                        .sheets
-                        .values()
-                        .map(|sheet| {
-                            (
-                                sheet.id(),
-                                format!(
-                                    "{} - {}",
-                                    sheet.parameters.number, sheet.parameters.name
-                                ),
-                            )
-                        })
-                        .collect();
-                    let sheets_label = self
-                        .plans
-                        .active_sheet
-                        .and_then(|id| sheets.iter().find(|(sheet_id, _)| *sheet_id == id))
-                        .map_or_else(|| "Sheets".to_owned(), |(_, label)| label.clone());
-                    ui.menu_button(sheets_label, |ui| {
-                        for (id, label) in sheets {
-                            if ui
-                                .selectable_label(self.plans.active_sheet == Some(id), label)
-                                .clicked()
-                            {
-                                self.open_sheet(id);
-                            }
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(
-                                self.plans.active.and_then(|id| self.editor.document.model().views.get(&id))
-                                    .is_some_and(|view| matches!(view.parameters.kind,
-                                        os_model::ViewKind::Plan | os_model::ViewKind::Section | os_model::ViewKind::Elevation | os_model::ViewKind::Facade | os_model::ViewKind::Drafting)
-                                        && view.parameters.validate_edit().is_ok()),
-                                egui::Button::new("New sheet from view"),
-                            )
-                            .clicked()
-                        {
-                            self.create_sheet_from_active_view();
-                        }
-                    });
+                    self.sheet_menu(ui);
                     let drafting=self.active_drafting_view().is_some();
                     if drafting {self.plans.split=false;}
                     ui.add_enabled(!drafting,egui::Checkbox::new(&mut self.plans.split, "Split 2D / 3D"));
@@ -4309,6 +4457,80 @@ impl DesktopApp {
                         .and_then(|id| self.editor.document.model().views.get(&id))
                         .is_some_and(|view| view.parameters.kind == os_model::ViewKind::Plan)
                     {
+                    if let Some(gesture) = self.wall_gesture.as_mut() {
+                        if !gesture.is_trim_extend() && !gesture.arc {
+                            let offset = gesture.edit_mode()
+                                == Some(crate::plan_gesture::WallEdit::OffsetCopy);
+                            // Keep each label with its input ahead of contextual commands
+                            // so toolbar wrapping cannot separate them.
+                            ui.horizontal(|ui| {
+                                let label = ui.label(if offset {
+                                    "Offset (m)"
+                                } else if gesture.edit_mode()
+                                    == Some(crate::plan_gesture::WallEdit::Move)
+                                {
+                                    "Distance (m)"
+                                } else {
+                                    "Length (m)"
+                                });
+                                let field = egui::TextEdit::singleline(&mut gesture.length)
+                                    .desired_width(70.0)
+                                    .char_limit(64);
+                                let field = if offset {
+                                    field.id(egui::Id::new("wall_offset_distance"))
+                                } else {
+                                    field
+                                };
+                                ui.add(field).labelled_by(label.id);
+                            });
+                            if !offset {
+                                ui.horizontal(|ui| {
+                                    ui.label("Angle (deg)");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut gesture.angle_degrees)
+                                            .desired_width(70.0)
+                                            .char_limit(64),
+                                    );
+                                });
+                            }
+                        }
+                        ui.label(gesture.prompt());
+                        if ui.button("Cancel wall").clicked() {
+                            self.cancel_plan_wall();
+                        }
+                    }
+                    if let Some(draft) = self.plans.transform.as_mut()
+                        && draft.mode == transforms::Mode::Split
+                    {
+                        ui.horizontal(|ui| {
+                            let label = ui.label("Split station (m)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut draft.exact_length)
+                                    .id(egui::Id::new("wall_split_station"))
+                                    .desired_width(70.0)
+                                    .char_limit(64),
+                            )
+                            .labelled_by(label.id)
+                            .on_hover_text("Distance along the wall from its start. Clear to use the pointer.");
+                        });
+                    }
+                    if let Some(draft) = self.plans.transform.as_mut()
+                        && draft.mode == transforms::Mode::Fillet
+                    {
+                        ui.horizontal(|ui| {
+                            let label = ui.label("Radius (m)");
+                            ui.add(egui::TextEdit::singleline(&mut draft.exact_length)
+                                .id(egui::Id::new("wall_fillet_radius"))
+                                .desired_width(70.0).char_limit(64))
+                                .labelled_by(label.id);
+                        });
+                    }
+                    if let Some(batch) = self.plans.transform.as_ref().filter(|d| d.mode.is_wall_batch()) {
+                        let count = batch.multiple_count();
+                        if ui.add_enabled(count > 0, egui::Button::new(format!("Apply ({count})"))).clicked() {
+                            self.apply_wall_batch();
+                        }
+                    }
                     let mut selection_filters_changed = false;
                     let mut transform_mode = None;
                     let mut cancel_transform = false;
@@ -4329,7 +4551,31 @@ impl DesktopApp {
                         ui.label("Exact input overrides snapping. Session preferences only.");
                         ui.separator();
                         selection_filters_changed = selection_filters.show(ui);
+                        if ui.button("Match Opening Type").clicked() {
+                            transform_mode = Some(transforms::Mode::MatchOpeningType);
+                            ui.close();
+                        }
                         ui.menu_button("Wall transforms", |ui| {
+                            if ui.button("Fillet").clicked() {
+                                transform_mode = Some(transforms::Mode::Fillet);
+                                ui.close();
+                            }
+                            if ui.button("Match Wall Type").clicked() {
+                                transform_mode = Some(transforms::Mode::MatchWallType);
+                                ui.close();
+                            }
+                            if ui.button("Trim/Extend and Join").clicked() {
+                                transform_mode = Some(transforms::Mode::TrimAndJoin);
+                                ui.close();
+                            }
+                            if ui.button("Trim/Extend Multiple").clicked() {
+                                transform_mode = Some(transforms::Mode::TrimMultiple);
+                                ui.close();
+                            }
+                            if ui.button("Trim/Extend to Corner").clicked() {
+                                transform_mode = Some(transforms::Mode::Corner);
+                                ui.close();
+                            }
                             if ui.button("Split wall").clicked() {
                                 transform_mode = Some(transforms::Mode::Split);
                                 ui.close();
@@ -4368,17 +4614,19 @@ impl DesktopApp {
                         self.begin_column_move();
                     }
                     let wall_selection = !self.selected_ids.is_empty() && self.selected_ids.iter().all(|id| self.editor.document.model().walls.contains_key(id));
-                    if self.selected_group().is_none() && self.selected_ids.len() > 1
-                        && ui.button("Move walls").on_hover_text("Move 2–64 selected native straight walls together. Two clicks; one undo step.").clicked()
+                    if wall_selection && self.selected_group().is_none() && self.selected_ids.len() > 1
+                        && ui.button("Move walls").on_hover_text("Move 2–64 selected native walls together. Two clicks; one undo step.").clicked()
                     {
                         self.begin_wall_set_move();
                     }
-                    if wall_selection && ui.button("Copy walls").on_hover_text("Copy 1–64 native straight walls on this level, with all hosted openings, internal joins and this plan's opening tags. Choose base point then destination. No dimensions or rooms are copied.").clicked() {
+                    if wall_selection && ui.button("Copy walls").on_hover_text("Copy 1–64 native walls on this level, with all hosted openings, internal joins and this plan's opening tags. Choose base point then destination.").clicked() {
                         self.begin_wall_set_copy();
                     }
+                    self.assembly_clipboard_toolbar(ui, wall_selection);
                     if wall_selection && ui.button("Copy to level…").on_hover_text("Copy the selected wall assembly, with hosted doors and windows, to another floor plan at the same XY.").clicked() {
                         self.begin_wall_level_copy();
                     }
+                    if wall_selection && ui.button("Move to level\u{2026}").clicked() {self.begin_wall_level_move();}
                     if wall_selection
                         && ui
                             .button("Array walls")
@@ -4390,10 +4638,8 @@ impl DesktopApp {
                     if let Some(draft) = &mut self.plans.wall_set_move {
                         if let Some(mut count) = draft.array_count() {
                             let was_radial = draft.radial;
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut draft.radial, false, "Linear");
-                                ui.selectable_value(&mut draft.radial, true, "Radial");
-                            });
+                            ui.selectable_value(&mut draft.radial, false, "Linear");
+                            ui.selectable_value(&mut draft.radial, true, "Radial");
                             if was_radial != draft.radial {
                                 draft.gesture.start = None;
                             }
@@ -4637,40 +4883,6 @@ impl DesktopApp {
                             }
                         }
                         }
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            let gesture = self.wall_gesture.as_mut().unwrap();
-                            ui.label(gesture.prompt());
-                            if !gesture.is_trim_extend() && !gesture.arc {
-                                let offset = gesture.edit_mode()
-                                    == Some(crate::plan_gesture::WallEdit::OffsetCopy);
-                                ui.label(if offset {
-                                    "Offset (m)"
-                                } else if gesture.edit_mode()
-                                    == Some(crate::plan_gesture::WallEdit::Move)
-                                {
-                                    "Distance (m)"
-                                } else {
-                                    "Length (m)"
-                                });
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut gesture.length)
-                                        .desired_width(70.0)
-                                        .char_limit(64),
-                                );
-                                if !offset {
-                                    ui.label("Angle (deg)");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut gesture.angle_degrees)
-                                            .desired_width(70.0)
-                                            .char_limit(64),
-                                    );
-                                }
-                            }
-                            if ui.button("Cancel wall").clicked() {
-                                self.cancel_plan_wall();
-                            }
-                        });
                     }
                     } else if self.active_drafting_view().is_some() {
                         self.drafting_view_toolbar(ui);
@@ -4723,6 +4935,7 @@ impl DesktopApp {
                     self.model_view(ui, ctx);
                 }
             });
+        self.sheet_index_ui(ctx);
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.plans.section_dimension_claimed = false;
             self.plans.crop.claimed = false;
@@ -4746,6 +4959,32 @@ impl DesktopApp {
     }
 
     fn plan_canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let stale_room_repair = self.plans.room_repair.as_ref().is_some_and(|draft| {
+            !self.plans.room_placement_active
+                || self.plans.active != Some(draft.context.view_id)
+                || self.plans.active_sheet.is_some()
+                || self.selected != Some(draft.id)
+                || self.selected_ids.len() != 1
+                || self.editor.plugin_work_pending()
+                || self.editor.native_plan_context(draft.context.view_id).ok()
+                    != Some(draft.context)
+                || plan_provider_signature(&self.editor) != draft.providers
+                || self
+                    .plans
+                    .drawing
+                    .as_ref()
+                    .is_none_or(|drawing| drawing.identity() != draft.drawing)
+                || ctx.input(|i| {
+                    !i.focused
+                        || i.events
+                            .iter()
+                            .any(|event| matches!(event, egui::Event::PointerGone))
+                })
+        });
+        if stale_room_repair {
+            self.plans.room_repair = None;
+            self.plans.room_placement_active = false;
+        }
         if self.plans.section_pointer_claimed && self.plans.section_placement.is_none() {
             return;
         }
@@ -4836,21 +5075,10 @@ impl DesktopApp {
         self.validate_opening_pose(ctx);
         let align_input = self.plans.opening_align.is_some() || self.plans.opening_align_claimed;
         self.validate_opening_align(ctx);
-        let rehost_input = assignment_input
-            || pose_input
-            || align_input
-            || array_input
+        let other_opening_input = assignment_input || pose_input || align_input || array_input;
+        let rehost_input = other_opening_input
             || self.plans.opening_rehost.is_some()
             || self.plans.opening_rehost_claimed;
-        if !assignment_input
-            && !pose_input
-            && !align_input
-            && !array_input
-            && rehost_input
-            && ctx.input(|i| i.pointer.primary_down())
-        {
-            self.plans.opening_rehost_claimed = true;
-        }
         let stale_rehost = self.plans.opening_rehost.as_ref().is_some_and(|d| {
             !d.current(
                 &self.editor,
@@ -4859,14 +5087,7 @@ impl DesktopApp {
                 self.plans.drawing.as_ref(),
             )
         });
-        if escape_pressed
-            || stale_rehost
-            || ctx.input(|i| {
-                i.events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::PointerGone))
-            })
-        {
+        if escape_pressed || stale_rehost || pointer_gone || ctx.input(|i| !i.focused) {
             self.plans.opening_rehost = None;
         }
         let stale_move = self.plans.opening_move.as_ref().is_some_and(|d| {
@@ -5046,7 +5267,9 @@ impl DesktopApp {
             || cancel_floor_vertex
             || stale_section
             || stale_tag
-            || stale_opening_tag;
+            || stale_opening_tag
+            || stale_room_repair
+            || (self.plans.room_repair_claimed && self.plans.room_repair.is_none());
         if escape_pressed {
             let had_tool = self.wall_gesture.is_some()
                 || self.plans.junction_drag.is_some()
@@ -5065,6 +5288,7 @@ impl DesktopApp {
             // Cancel the draft but retain pointer ownership until release.
             self.plans.detail_line_draft = None;
             self.plans.room_placement_active = false;
+            self.plans.room_repair = None;
             self.cancel_aligned_dimension();
             self.cancel_opening_placement();
             self.plans.section_placement = None;
@@ -5149,6 +5373,7 @@ impl DesktopApp {
         let Some(id) = self.plans.active else {
             return;
         };
+        let allow_placement_tag = self.can_tag_all_openings();
         let camera = self.plans.cameras.entry(id).or_default();
         let fit = ui
             .horizontal_wrapped(|ui| {
@@ -5170,8 +5395,23 @@ impl DesktopApp {
                 if let Some(draft) = self.plans.opening_placement.as_mut() {
                     draft.width_snaps = self.plans.snaps;
                     ui.add_enabled_ui(!self.plans.opening_width_claimed && draft.width_drag.is_none(), |ui| {
+                        if allow_placement_tag {
+                            ui.checkbox(&mut draft.tag_on_placement, "Tag on placement");
+                            ui.checkbox(&mut draft.number_on_placement, "Number on placement");
+                        }
                         draft.width_controls(ui, self.editor.document.model());
+                        draft.position_controls(ui);
                         draft.orientation_controls(ui, self.editor.document.model());
+                    });
+                }
+                if let Some(draft) = self.plans.opening_rehost.as_mut() {
+                    ui.add_enabled_ui(!self.plans.opening_rehost_claimed, |ui| {
+                        placement_position::position_controls(
+                            ui,
+                            &mut draft.exact_position,
+                            "opening_rehost_clearance",
+                            false,
+                        );
                     });
                 }
                 ui.label(if self.plans.crop.mode.is_some() && self.plans.crop.annotation {
@@ -5188,6 +5428,8 @@ impl DesktopApp {
                     "Room Tag · choose room, then position · Escape cancels"
                 } else if self.plans.opening_tag_draft.is_some() {
                     "Opening Tag · click to place, drag a tag to move · Escape cancels"
+                } else if self.plans.room_repair.is_some() {
+                    "Repair room boundary · click the new enclosure · Escape cancels"
                 } else if self.plans.room_placement_active {
                     "Room: click inside an enclosed space · Escape to exit"
                 } else if let Some(draft) = &self.plans.opening_placement {
@@ -5294,7 +5536,15 @@ impl DesktopApp {
                 .ok()?;
             draft.assembly_preview(point).ok()
         });
-        let drawing = assembly_preview.as_ref().unwrap_or(drawing);
+        let batch_preview = self
+            .plans
+            .transform
+            .as_ref()
+            .and_then(|draft| draft.batch_preview());
+        let drawing = batch_preview
+            .as_deref()
+            .or(assembly_preview.as_ref())
+            .unwrap_or(drawing);
         let Ok(items) = drawing.items(context) else {
             return;
         };
@@ -5346,11 +5596,24 @@ impl DesktopApp {
             })
             .inner;
         let rect = response.rect;
+        if (self.plans.room_repair.is_some() || stale_room_repair)
+            && response.contains_pointer()
+            && ctx.input(|i| i.pointer.primary_pressed())
+        {
+            self.plans.room_repair_claimed = true;
+        }
         self.plans.canvas_rect = Some(rect);
         if rect.width() < 1.0 || rect.height() < 1.0 {
             return;
         }
         let size = [f64::from(rect.width()), f64::from(rect.height())];
+        if !other_opening_input
+            && rehost_input
+            && response.contains_pointer()
+            && ctx.input(|i| i.pointer.primary_pressed())
+        {
+            self.plans.opening_rehost_claimed = true;
+        }
         if self.plans.section_dimension.is_some()
             && response.contains_pointer()
             && ctx.input(|i| i.pointer.primary_pressed())
@@ -5461,6 +5724,7 @@ impl DesktopApp {
             Some(drawing.identity()),
             false,
         );
+        self.plans.crop.frame_if_needed(context, camera, size);
         if self.plans.column_placement.is_some()
             && response.contains_pointer()
             && ctx.input(|i| i.pointer.primary_pressed())
@@ -6056,10 +6320,9 @@ impl DesktopApp {
         let width_drawing = width_preview
             .as_ref()
             .filter(|_| {
-                self.plans
-                    .opening_placement
-                    .as_ref()
-                    .is_some_and(|d| d.draw_width || d.exact_width.is_exact())
+                self.plans.opening_placement.as_ref().is_some_and(|d| {
+                    d.draw_width || d.exact_width.is_exact() || d.exact_position.is_some()
+                })
             })
             .filter(|p| p.message.is_none())
             .and_then(|p| {
@@ -6067,6 +6330,9 @@ impl DesktopApp {
                 let opening = Opening::new("core.opening", p.parameters.clone());
                 let id = opening.id();
                 model.openings.insert(id, opening);
+                if let Some(lock) = p.clearance {
+                    model.opening_clearances.insert(id, lock);
+                }
                 match model.validate().and_then(|()| {
                     crate::opening_tools::opening_edit_preview(&model, id, &[p.host], context)
                 }) {
@@ -6130,6 +6396,31 @@ impl DesktopApp {
                 filters: &self.plans.selection_filters,
                 eligible: idle_selection && !self.plans.area_selection.claimed,
             });
+        if idle_selection
+            && !cycle_handled
+            && !self.plans.area_selection.claimed
+            && self.plans.endpoint_drag.is_none()
+            && self.plans.junction_drag.is_none()
+            && self.plans.floor_vertex_drag.is_none()
+            && self.plans.section_dimension.is_none()
+            && self.plans.room_repair.is_none()
+            && !repair_active
+            && !dimension_active
+            && self.plans.facade.is_none()
+            && self.plans.roof_draft.is_none()
+            && self.plans.column_edit.is_none()
+            && self.plans.casework_edit.is_none()
+            && self.plans.stair_edit.is_none()
+            && self.plans.ramp_edit.is_none()
+            && self.plans.railing_edit.is_none()
+            && self.plans.ceiling_draft.is_none()
+            && self.plans.opening_tag_batch.is_none()
+            && self.plans.opening_renumber.is_none()
+            && (response.hovered() || response.has_focus())
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            self.plans.clipboard_canvas = Some(response.id);
+        }
         if cycle_handled {
             ctx.request_repaint();
         }
@@ -6216,7 +6507,9 @@ impl DesktopApp {
         let assignment_items;
         let assignment_lines;
         let (items, provider_lines) = if let Some(draft) = &self.plans.opening_type_assignment
+            && !draft.picking_source
             && let Ok(preview) = &draft.preview
+            && let Some(preview) = &preview.plan
             && let (Ok(replacements), Ok(lines)) = (
                 preview.drawing.items(context),
                 preview.drawing.provider_lines(context),
@@ -6229,7 +6522,7 @@ impl DesktopApp {
                 .collect::<Vec<_>>();
             assignment_lines = provider_lines
                 .iter()
-                .filter(|l| !draft.contains(l.entity))
+                .filter(|l| !preview.symbols.contains(&l.entity))
                 .cloned()
                 .chain(lines.iter().cloned())
                 .collect::<Vec<_>>();
@@ -6241,6 +6534,7 @@ impl DesktopApp {
         let batch_lines;
         let (items, provider_lines) = if let Some(draft) = &self.plans.opening_batch_edit
             && let Ok(preview) = &draft.preview
+            && let Some(preview) = &preview.plan
             && let (Ok(replacements), Ok(lines)) = (
                 preview.drawing.items(context),
                 preview.drawing.provider_lines(context),
@@ -6253,7 +6547,7 @@ impl DesktopApp {
                 .collect::<Vec<_>>();
             batch_lines = provider_lines
                 .iter()
-                .filter(|l| !draft.contains(l.entity))
+                .filter(|l| !preview.symbols.contains(&l.entity))
                 .cloned()
                 .chain(lines.iter().cloned())
                 .collect::<Vec<_>>();
@@ -6274,6 +6568,8 @@ impl DesktopApp {
             provider_lines
         };
         if response.dragged()
+            && !transform_input
+            && !self.plans.room_repair_claimed
             && self.plans.section_dimension.is_none()
             && !self.plans.section_dimension_claimed
             && !self.plans.dimension_pointer_claimed
@@ -6733,26 +7029,34 @@ impl DesktopApp {
                 ui.colored_label(theme::ERROR, error.to_string());
             }
         }
-        if context.annotation_crop.is_some() {
-            if let Ok(graphics) = drawing.native_annotation_graphics(context, camera.center) {
-                let note_edit = self
-                    .plans
-                    .text_notes
-                    .draft
-                    .as_ref()
-                    .and_then(|d| d.editing_id());
-                let tag_edit = self
-                    .plans
-                    .opening_tag_draft
-                    .as_ref()
-                    .and_then(|d| d.editing_id());
-                let marks: Vec<_> = graphics
-                    .into_iter()
-                    .filter(|g| Some(g.entity) != note_edit && Some(g.entity) != tag_edit)
-                    .flat_map(|g| g.marks)
-                    .collect();
-                let _ = paint_native_annotation_marks(&painter, rect, context, *camera, &marks);
-            }
+        if context.annotation_crop.is_some()
+            && let Ok(graphics) = drawing.native_annotation_graphics(context, camera.center)
+        {
+            let note_edit = self
+                .plans
+                .text_notes
+                .draft
+                .as_ref()
+                .and_then(|d| d.editing_id());
+            let tag_edit = self
+                .plans
+                .opening_tag_draft
+                .as_ref()
+                .and_then(|d| d.editing_id());
+            let marks: Vec<_> = graphics
+                .into_iter()
+                .filter(|g| {
+                    Some(g.entity) != note_edit
+                        && Some(g.entity) != tag_edit
+                        && self
+                            .plans
+                            .opening_tag_batch
+                            .as_ref()
+                            .is_none_or(|batch| !batch.replaced.contains(&g.entity))
+                })
+                .flat_map(|g| g.marks)
+                .collect();
+            let _ = paint_native_annotation_marks(&painter, rect, context, *camera, &marks);
         }
         for dimension in dimensions
             .iter()
@@ -7082,6 +7386,7 @@ impl DesktopApp {
         opening_tags::paint(
             &painter,
             drawing.opening_tags(context).unwrap_or_default(),
+            self.plans.opening_tag_batch.as_ref(),
             self.plans.opening_tag_draft.as_ref(),
             &self.editor,
             context,
@@ -7755,10 +8060,15 @@ impl DesktopApp {
                         let text = preview.message.as_deref().map_or_else(
                             || {
                                 format!(
-                                    "{:?} · {:.2} m wide · offset {:.3} m",
+                                    "{:?} · {:.2} m wide · offset {:.3} m{}",
                                     preview.resolved.kind,
                                     preview.resolved.width,
-                                    preview.parameters.offset
+                                    preview.parameters.offset,
+                                    if preview.clearance.is_some() {
+                                        " · clearance locked"
+                                    } else {
+                                        ""
+                                    }
                                 )
                             },
                             |message| format!("Cannot place: {message}"),
@@ -7988,6 +8298,28 @@ impl DesktopApp {
             return;
         }
         if assignment_input {
+            if let Some(draft) = self.plans.opening_type_assignment.as_mut()
+                && draft.picking_source
+            {
+                painter.text(
+                    rect.left_top() + egui::vec2(12., 12.),
+                    egui::Align2::LEFT_TOP,
+                    draft.source_pick_prompt(),
+                    egui::FontId::proportional(12.),
+                    theme::ACCENT,
+                );
+                if response.contains_pointer() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
+                if !cancelled
+                    && response.clicked()
+                    && let Some(point) = rehost_pointer
+                {
+                    let result = draft.pick_source_type(&self.editor, drawing, camera, size, point);
+                    self.report(result, "Source type selected. Review and apply the change.");
+                    ctx.request_repaint();
+                }
+            }
             self.finish_endpoint_input(ctx);
             return;
         }
@@ -9088,21 +9420,24 @@ impl DesktopApp {
                         .target_phase
                         .or_else(|| model.latest_phase())
                         .expect("validated plan phase");
-                    let existing = model
-                        .rooms
-                        .values()
-                        .find(|room| {
-                            room.parameters.level == level
-                                && room.parameters.boundary_signature == signature
-                                && matches!(
-                                    model.phase_status(room.id(), phase),
-                                    Ok(os_model::PhaseStatus::Existing
-                                        | os_model::PhaseStatus::New
-                                        | os_model::PhaseStatus::Temporary)
-                                )
-                        })
-                        .map(|room| room.id());
-                    if let Some(existing) = existing {
+                    if let Some(room) = self.plans.room_repair.as_ref().map(|draft| draft.id) {
+                        let result = crate::room_tools::repair_boundary(
+                            &mut self.editor,
+                            room,
+                            id,
+                            phase,
+                            seed,
+                            signature,
+                        );
+                        if result.is_ok() {
+                            self.plans.room_repair = None;
+                            self.plans.room_placement_active = false;
+                            self.select(Some(room));
+                        }
+                        self.report(result, "Room boundary repaired.");
+                    } else if let Some(existing) =
+                        crate::room_tools::room_in_face(model, level, phase, &signature, None)
+                    {
                         self.select(Some(existing));
                         self.report(Ok(()), "This space already has a room.");
                     } else {

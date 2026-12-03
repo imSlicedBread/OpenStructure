@@ -88,6 +88,10 @@ impl Document {
     }
 
     pub fn plan_duplicate_name(&self, source: Id) -> Result<String> {
+        self.next_plan_duplicate_name(source, &BTreeSet::new())
+    }
+
+    fn next_plan_duplicate_name(&self, source: Id, reserved: &BTreeSet<String>) -> Result<String> {
         let source = &self.duplicate_source(source)?.parameters.name;
         let clean: String = source.trim().chars().filter(|c| !c.is_control()).collect();
         for index in 1.. {
@@ -101,7 +105,9 @@ impl Document {
                 end -= 1;
             }
             let name = format!("{}{suffix}", &clean[..end]);
-            if self.validate_plan_duplicate_name(&name).is_ok() {
+            if !reserved.contains(&name.trim().to_lowercase())
+                && self.validate_plan_duplicate_name(&name).is_ok()
+            {
                 return Ok(name);
             }
         }
@@ -146,6 +152,17 @@ impl Document {
     }
 
     pub fn prepare_plan_duplicate(
+        &self,
+        source: Id,
+        name: String,
+        mode: PlanDuplicateMode,
+    ) -> Result<PlanDuplicate> {
+        let draft = self.build_plan_duplicate(source, name, mode)?;
+        self.preview_commands(draft.commands.clone())?;
+        Ok(draft)
+    }
+
+    fn build_plan_duplicate(
         &self,
         source: Id,
         name: String,
@@ -268,7 +285,6 @@ impl Document {
             remap_header(header, &ids);
         }
         commands.extend(annotations);
-        self.preview_commands(commands.clone())?;
         Ok(PlanDuplicate {
             session: self.session_id,
             revision: self.revision,
@@ -288,6 +304,74 @@ impl Document {
         self.validate_plan_duplicate_name(&draft.name)?;
         self.execute("Duplicate plan", draft.commands)?;
         Ok(draft.target)
+    }
+
+    /// Build independent floor-plan sources and a copied sheet. Add the sheet
+    /// in the same transaction as the returned view and detailing commands.
+    pub fn sheet_plan_copy_commands(
+        &self,
+        source: Id,
+        number: String,
+    ) -> Result<(Sheet, Vec<Command>)> {
+        let mut parameters = self
+            .model
+            .sheets
+            .get(&source)
+            .ok_or_else(|| Error::Invalid("source sheet missing".into()))?
+            .parameters
+            .clone();
+        let sources: BTreeSet<_> = parameters
+            .viewports
+            .iter()
+            .map(|viewport| viewport.view)
+            .filter(|&view| self.duplicate_source(view).is_ok())
+            .collect();
+        ensure(
+            !sources.is_empty(),
+            "This sheet has no native floor plans to copy",
+        )?;
+        let mut commands = Vec::new();
+        let mut reserved = BTreeSet::new();
+        let mut views = BTreeMap::new();
+        for source in sources {
+            let name = self.next_plan_duplicate_name(source, &reserved)?;
+            reserved.insert(name.trim().to_lowercase());
+            let draft =
+                self.build_plan_duplicate(source, name, PlanDuplicateMode::WithDetailing)?;
+            views.insert(source, draft.target);
+            commands.extend(draft.commands);
+        }
+
+        let mut placements = BTreeMap::new();
+        parameters.number = number;
+        for viewport in &mut parameters.viewports {
+            let new_id = Id::new();
+            if let Some(&view) = views.get(&viewport.view) {
+                placements.insert(viewport.id, new_id);
+                // Retain the author’s printed caption when the copied view gains a new name.
+                if viewport.title_override.is_none() {
+                    viewport.title_override =
+                        Some(self.model.views[&viewport.view].parameters.name.clone());
+                }
+                viewport.view = view;
+            }
+            viewport.id = new_id;
+        }
+        for placement in &mut parameters.schedule_placements {
+            placement.id = Id::new();
+        }
+        for command in &mut commands {
+            if let Command::AddPlanCallout(callout) = command
+                && let Some(&target) = views.get(&callout.parameters.target)
+                && let CalloutReference::Placed { viewport, .. } =
+                    self.model.callout_reference(&callout.parameters)
+                && let Some(&destination) = placements.get(&viewport)
+            {
+                callout.parameters.target = target;
+                callout.parameters.destination = Some(destination);
+            }
+        }
+        Ok((Sheet::new("core.sheet", parameters), commands))
     }
 
     /// Removes owned detailing, never shared targets. Normal reference/issue guards apply.

@@ -1,4 +1,14 @@
-# Plugin protocols: native Model API 63 and generic API 2
+# Plugin protocols: native Model API 66 and generic API 2
+
+Native API 66 requires schema 86 and transports saved opening schedule Mark
+filters and sorting. Native full-model guests built for API 65 or earlier
+require rebuilding and reinstalling.
+Generic API 2 remains compatible, including the independent Wall example.
+
+Native API 65 required schema 85 and introduced native opening marks.
+
+Native API 64 required schema 84 and introduced paired casement types and
+instance poses.
 
 Native API 63 requires schema 83; schema 82→83 adds required per-FloorPlan
 `plan_graphics_rules` to the full Model payload. API 62 and older
@@ -137,7 +147,7 @@ current schema agreement in `os-plugin-api` and `os-plugin-host` tests.
 
 API 35/schema 54 added required Fixed/Sliding/Casement window-symbol metadata;
 older models migrate existing types to Fixed. At that increment native full-model
-transport used API 50/schema 69; current transport uses API 63/schema 83. Native
+transport used API 50/schema 69. Current transport uses API 66/schema 86. Native
 API 50 and older guests must rebuild and reinstall. Generic API 2 and container 2
 are unchanged.
 
@@ -166,7 +176,7 @@ authored code and choose its license. Contributions submitted to this repository
 follow [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Current compatibility boundary: native Wall guests that receive the full model
-must use API 63 with model schema 83. API-62 and older native guests are rejected and must be
+must use API 64 with model schema 84. API 63 and older native guests are rejected and must be
 rebuilt/reinstalled; API 2 remains the independent generic DTO protocol. The
 [B/C baseline audit](bc-baseline-audit.md) verifies independently
 installed Wall/column commands, descriptor forms, checked geometry, workers,

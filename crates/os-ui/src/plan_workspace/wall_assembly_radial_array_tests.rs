@@ -1,10 +1,96 @@
 //! Radial array acceptance through the existing real-egui harness.
 use super::*;
+use crate::plan_workspace::endpoint_tests::install_transform_openings;
+use crate::theme;
 
 fn rotate(p: Point2, pivot: Point2, degrees: f64) -> Point2 {
     let (sin, cos) = degrees.to_radians().sin_cos();
     let (x, y) = (p.x - pivot.x, p.y - pivot.y);
     Point2::new(pivot.x + cos * x - sin * y, pivot.y + sin * x + cos * y)
+}
+
+#[test]
+fn radial_array_rotates_curved_wall_and_hosted_windows_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let (_, window, _) =
+            install_transform_openings(&mut h, os_model::WindowPanePosition::Center, false);
+        let mut model = h.app.editor.document.model().clone();
+        let path = os_model::WallPath::CircularArc {
+            center: Point2::new(4., 0.),
+            radius: 0.95,
+            start_angle_rad: 0.1,
+            signed_sweep_rad: -1.5 * std::f64::consts::PI,
+        };
+        let id = h.wall;
+        model.walls.get_mut(&id).unwrap().parameters.path = path;
+        copy_tests::load(&mut h, model, &BTreeSet::from([id]));
+        h.app.plans.snaps.enabled = false;
+        h.app
+            .plans
+            .cameras
+            .get_mut(&h.view)
+            .unwrap()
+            .pixels_per_metre = 28.;
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let scene = h.app.editor.scene.clone();
+        h.app.begin_wall_assembly_array();
+        h.frame(vec![]);
+        h.click_text_in_band("Radial", 0., size.y);
+        let draft = h.app.plans.wall_set_move.as_mut().unwrap();
+        assert!(draft.radial);
+        draft.set_array_count(3).unwrap();
+        draft.radial_degrees = "-90".into();
+        let pivot = Point2::default();
+        let screen = h.point(pivot);
+        h.click(screen);
+        h.frame(vec![egui::Event::PointerMoved(screen)]);
+        assert!(h.output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == theme::ACCENT)));
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        assert_eq!(h.app.editor.scene, scene);
+        h.click(screen);
+        h.settle();
+        assert!(!h.app.status_error, "{}", h.app.status);
+        let after = h.app.editor.document.model();
+        assert_eq!(h.app.selected_ids.len(), 2);
+        assert_eq!(after.walls[&id], before.walls[&id]);
+        assert_eq!(after.openings[&window], before.openings[&window]);
+        for degrees in [-90., -180.] {
+            let start = rotate(path.start(), pivot, degrees);
+            let (&id, copy) = h
+                .app
+                .selected_ids
+                .iter()
+                .map(|id| (id, &after.walls[id].parameters.path))
+                .find(|(_, path)| path.start().distance(start) < 1e-8)
+                .unwrap();
+            for station in [0., path.length() * 0.5, path.length()] {
+                near(
+                    copy.point(station),
+                    rotate(path.point(station), pivot, degrees),
+                );
+            }
+            let mut expected = before.openings[&window].parameters.clone();
+            expected.host = id;
+            assert!(
+                after
+                    .openings
+                    .values()
+                    .any(|opening| opening.parameters == expected)
+            );
+        }
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.scene, scene);
+    }
 }
 
 #[test]

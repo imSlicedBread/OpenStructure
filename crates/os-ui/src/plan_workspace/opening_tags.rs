@@ -332,6 +332,7 @@ pub(super) fn input(
 pub(super) fn paint(
     painter: &egui::Painter,
     tags: &[PlanOpeningTag],
+    batch: Option<&opening_tag_batch::Batch>,
     draft: Option<&Draft>,
     editor: &Editor,
     context: PlanContext,
@@ -381,22 +382,26 @@ pub(super) fn paint(
         )
         .ok()
     });
+    let proposals = batch.map_or(&[][..], |b| b.graphics.as_slice());
+    let previews = preview.iter().chain(proposals);
+    if context.annotation_crop.is_some() {
+        // The native annotation pass already paints persisted tags.
+        if (preview.is_some() || !proposals.is_empty())
+            && let Ok(drawing) = PlanDrawing::from_prisms(context, &BTreeMap::new(), vec![])
+                .and_then(|d| d.with_opening_tags(previews.cloned().collect()))
+            && let Ok(graphics) = drawing.native_annotation_graphics(context, camera.center)
+        {
+            let marks: Vec<_> = graphics.into_iter().flat_map(|g| g.marks).collect();
+            let _ = paint_native_annotation_marks(painter, rect, context, camera, &marks);
+        }
+        return;
+    }
     for tag in tags
         .iter()
-        .filter(|_| context.annotation_crop.is_none())
         .filter(|tag| preview.as_ref().is_none_or(|p| p.entity != tag.entity))
-        .chain(preview.iter())
+        .filter(|tag| batch.is_none_or(|b| !b.replaced.contains(&tag.entity)))
+        .chain(previews)
     {
-        if context.annotation_crop.is_some() {
-            if let Ok(drawing) = PlanDrawing::from_prisms(context, &BTreeMap::new(), vec![])
-                .and_then(|d| d.with_opening_tags(vec![tag.clone()]))
-                && let Ok(graphics) = drawing.native_annotation_graphics(context, camera.center)
-            {
-                let marks: Vec<_> = graphics.into_iter().flat_map(|g| g.marks).collect();
-                let _ = paint_native_annotation_marks(painter, rect, context, camera, &marks);
-            }
-            continue;
-        }
         let Ok(Some([a, b])) = tag.bounds(context, camera, size) else {
             continue;
         };

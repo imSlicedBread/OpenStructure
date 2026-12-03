@@ -571,3 +571,130 @@ fn wall_set_move_snaps_to_other_entities_but_excludes_the_selected_set() {
         );
     }
 }
+
+#[test]
+fn mixed_wall_move_translates_clockwise_arc_and_hosted_geometry_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let (door, window, _) =
+            install_transform_openings(&mut h, os_model::WindowPanePosition::RightFace, false);
+        let mut before = h.app.editor.document.model().clone();
+        let arc_path = |center| WallPath::CircularArc {
+            center,
+            radius: 1.75,
+            start_angle_rad: 0.42,
+            signed_sweep_rad: -1.5 * std::f64::consts::PI,
+        };
+        let center = Point2::new(4., 0.5);
+        let mut params = before.walls[&h.wall].parameters.clone();
+        params.path = arc_path(center);
+        let arc = Wall::new(os_walls::WALL_TYPE, params);
+        let arc_id = arc.id();
+        before.walls.insert(arc_id, arc);
+        let lock = os_model::OpeningClearance {
+            end: os_model::ClearanceEnd::End,
+            distance: 0.625,
+        };
+        let opening = &mut before.openings.get_mut(&window).unwrap().parameters;
+        opening.host = arc_id;
+        opening.width_override = Some(0.875);
+        opening.offset = lock.offset(arc_path(center).length(), 0.875).unwrap();
+        before.opening_clearances.insert(window, lock);
+        let tag_position = Point2::new(3.75, 2.125);
+        let tag = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                opening: window,
+                view: h.view,
+                position: tag_position,
+                label_preset: Default::default(),
+            },
+        );
+        let tag_id = tag.id();
+        before.opening_tags.insert(tag_id, tag);
+        let selection = [h.wall, arc_id];
+        load(&mut h, before.clone(), &selection);
+        h.app.plans.snaps.enabled = false;
+        let history = h.app.editor.document.history_stats();
+        let revision = h.app.editor.document.revision();
+        let scene = h.app.editor.scene.clone();
+        let drawing = h.app.plans.drawing.as_ref().unwrap().identity();
+
+        h.click_text_in_band("Move walls", 0., h.size.y);
+        h.frame(vec![]);
+        let base = Point2::new(0., 0.);
+        h.click(h.point(base));
+        let draft = h.app.plans.wall_set_move.as_mut().unwrap();
+        draft.gesture.length = "2.5".into();
+        draft.gesture.angle_degrees = "0".into();
+        let pointer = Point2::new(0.75, 1.);
+        let target = h.point(pointer);
+        h.frame(vec![egui::Event::PointerMoved(target)]);
+
+        // Only the two wall paths and the tag anchor should change in the document.
+        let translated = |p: Point2| Point2::new(p.x + 2.5, p.y);
+        let mut expected = before.clone();
+        expected.walls.get_mut(&arc_id).unwrap().parameters.path = arc_path(translated(center));
+        let straight = &before.walls[&h.wall].parameters;
+        expected.walls.get_mut(&h.wall).unwrap().parameters.path = WallPath::Straight {
+            start: translated(straight.start()),
+            end: translated(straight.end()),
+        };
+        expected
+            .opening_tags
+            .get_mut(&tag_id)
+            .unwrap()
+            .parameters
+            .position = translated(tag_position);
+        let preview = h
+            .app
+            .plans
+            .wall_set_move
+            .as_ref()
+            .unwrap()
+            .candidate(pointer)
+            .unwrap();
+        assert_eq!(preview.model, expected);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.revision(), revision);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        assert_eq!(h.app.editor.scene, scene);
+        assert_eq!(h.app.plans.drawing.as_ref().unwrap().identity(), drawing);
+
+        h.click(target);
+        h.settle();
+        assert!(!h.app.status_error, "{}", h.app.status);
+        assert_eq!(h.app.editor.document.model(), &expected);
+        assert_eq!(h.app.selected_ids, selection.into_iter().collect());
+        let context = h.app.editor.native_plan_context(h.view).unwrap();
+        let plan = h.app.plans.drawing.as_ref().unwrap();
+        let probe = translated(arc_path(center).point(1.25));
+        assert_eq!(
+            plan.pick(context, context.basis.world_to_plane(probe).unwrap())
+                .unwrap(),
+            Some(arc_id)
+        );
+        for id in selection {
+            assert_ne!(h.app.editor.scene[&id], scene[&id]);
+            assert_eq!(
+                h.app.editor.scene[&id],
+                crate::opening_tools::host_mesh(&expected, id).unwrap()
+            );
+        }
+        for id in [door, window] {
+            assert_ne!(h.app.editor.scene[&id], scene[&id]);
+            assert_eq!(
+                h.app.editor.scene[&id],
+                crate::opening_tools::panel_mesh(&expected, id).unwrap()
+            );
+        }
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.scene, scene);
+    }
+}

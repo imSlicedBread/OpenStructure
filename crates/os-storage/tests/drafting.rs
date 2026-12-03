@@ -1,3 +1,5 @@
+mod common;
+
 #[path = "../../os-model/tests/support/drafting.rs"]
 mod support;
 use os_core::Point2;
@@ -47,6 +49,7 @@ fn schema75_migration_is_strict_atomic_and_preserves_plan_line_payloads() {
         .unwrap()
         .remove("plan_element_graphics_overrides");
     old.as_object_mut().unwrap().remove("plan_graphics_rules");
+    common::remove_opening_marks(&mut old);
     old["schema_version"] = 75.into();
     for (key, map) in old.as_object_mut().unwrap() {
         if key == "project" {
@@ -64,7 +67,7 @@ fn schema75_migration_is_strict_atomic_and_preserves_plan_line_payloads() {
         let mut expected = original.clone();
         let family = &mut expected["parameters"]["family"];
         if family["version"] == 9 {
-            family["version"] = 10.into();
+            family["version"] = 11.into();
             for solid in family["extrusions"].as_array_mut().unwrap() {
                 solid["bindings"] = json!({"x":null,"y":null,"depth":null,"normal_offset":null});
             }

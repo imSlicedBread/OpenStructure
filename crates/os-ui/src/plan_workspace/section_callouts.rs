@@ -118,6 +118,9 @@ impl DesktopApp {
         let Ok(context) = self.editor.native_section_context(view) else {
             return;
         };
+        if !self.plans.can_arm_callout(context) {
+            return;
+        }
         self.cancel_plan_wall();
         self.cancel_aligned_dimension();
         self.cancel_opening_placement();
@@ -213,6 +216,10 @@ impl DesktopApp {
             return;
         };
         let model = self.editor.document.model();
+        let can_draw = self
+            .editor
+            .native_section_context(parent)
+            .is_ok_and(|context| self.plans.can_arm_callout(context));
         let mut begin = None;
         let mut commands = None;
         let mut navigate = None;
@@ -229,7 +236,9 @@ impl DesktopApp {
                     ui.selectable_value(&mut s.reference,Some(v.id()),&v.parameters.name);
                 }
             });
-            if ui.button("Draw rectangular callout").clicked() { begin = Some(None); }
+            if ui.add_enabled(can_draw, egui::Button::new("Draw rectangular callout"))
+                .on_disabled_hover_text("Wait for the parent section to finish drawing.")
+                .clicked() { begin = Some(None); }
             ui.label("Drag in the section to preview; release applies. Escape cancels.");
             ui.separator();
             for c in model.section_callouts.values().filter(|c| c.parameters.parent == parent || c.parameters.target == parent) {
@@ -259,7 +268,9 @@ impl DesktopApp {
                     }}
                 });
                 if ui.button("Apply marker / reference").clicked() { commands=Some(vec![Command::UpdateSectionCallout { id, parameters:p.clone() }]); }
-                if ui.add_enabled(p.parent==parent,egui::Button::new("Drag marker")).clicked() { begin=Some(Some((id,c.parameters.clone()))); }
+                if ui.add_enabled(can_draw && p.parent == parent, egui::Button::new("Drag marker"))
+                    .on_disabled_hover_text("Open the parent section and wait for it to finish drawing.")
+                    .clicked() { begin=Some(Some((id,c.parameters.clone()))); }
                 ui.horizontal(|ui| {
                     if ui.button("Open parent").clicked() { navigate=Some(p.parent); }
                     if ui.button("Open target").clicked() { navigate=Some(p.target); }

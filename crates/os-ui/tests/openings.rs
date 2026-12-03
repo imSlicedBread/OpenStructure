@@ -61,6 +61,144 @@ fn setup() -> (Editor, Id, Id, Opening, Opening) {
 }
 
 #[test]
+fn above_cut_door_and_window_have_selectable_dashed_outlines_without_snaps() {
+    use os_geometry::plan::PlanRole;
+    use os_render::{plan::PlanCamera, snapping::SnapQuery};
+
+    let (mut editor, host, view, door, mut window) = setup();
+    let ids = [door.id(), window.id()];
+    let level = editor.document.model().walls[&host].parameters.level;
+    editor.command("Door", Command::AddOpening(door)).unwrap();
+    let window_type = OpeningType::new(
+        "core.opening_type",
+        OpeningTypeParams {
+            name: "Framed window".into(),
+            kind: OpeningKind::Window,
+            width: 1.0,
+            height: 1.8,
+            sill: 0.8,
+            pane_position: WindowPanePosition::Center,
+            window_operation: WindowOperation::Fixed,
+            family: os_model::OpeningFamily {
+                frame_width: 0.05,
+                ..Default::default()
+            },
+        },
+    );
+    window.parameters.definition = OpeningDefinition::Typed {
+        type_id: window_type.id(),
+    };
+    editor
+        .command("Window type", Command::AddOpeningType(window_type))
+        .unwrap();
+    editor
+        .command("Window", Command::AddOpening(window))
+        .unwrap();
+    let mut settings = editor.document.model().views[&view]
+        .parameters
+        .plan
+        .unwrap();
+    settings.range.bottom = -0.4;
+    settings.range.cut = -0.2;
+    settings.range.top = 1.25;
+    editor
+        .update_floor_plan(view, "Above cut", level, settings)
+        .unwrap();
+
+    let context = editor.native_plan_context(view).unwrap();
+    let drawing = editor.native_drawing(view).unwrap();
+    let camera = PlanCamera::default();
+    let size = [800.0, 600.0];
+    for id in ids {
+        let lines: Vec<_> = drawing
+            .provider_lines(context)
+            .unwrap()
+            .iter()
+            .filter(|line| line.entity == id)
+            .collect();
+        assert!(!lines.is_empty());
+        for line in lines {
+            assert_eq!(line.role, PlanRole::Overhead);
+            let appearance = drawing.line_appearance(context, line).unwrap().unwrap();
+            assert!(appearance.dashed);
+            assert_eq!(appearance.weight_mm, 0.18);
+            let midpoint = Point2::new(
+                (line.start.x + line.end.x) * 0.5,
+                (line.start.y + line.end.y) * 0.5,
+            );
+            let pointer = camera.project(midpoint, size).unwrap();
+            assert_eq!(
+                drawing
+                    .pick_screen(context, camera, size, pointer, 0.1)
+                    .unwrap(),
+                Some(id)
+            );
+            let query = SnapQuery {
+                camera,
+                viewport: size,
+                pointer,
+                radius_pixels: 1.0,
+                endpoints: true,
+                midpoints: true,
+                intersections: true,
+                perpendicular_from: None,
+                nearest: true,
+                axis_extensions: false,
+                exclude_entity: Some(host),
+            };
+            assert!(
+                drawing
+                    .snap(context, query)
+                    .unwrap()
+                    .candidate(context, query)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    settings.range.top = 0.825;
+    editor
+        .update_floor_plan(view, "Window sill only", level, settings)
+        .unwrap();
+    let context = editor.native_plan_context(view).unwrap();
+    let drawing = editor.native_drawing(view).unwrap();
+    let sill_edges: Vec<_> = drawing
+        .provider_lines(context)
+        .unwrap()
+        .iter()
+        .filter(|line| line.entity == ids[1] && (line.start.x - line.end.x).abs() > 0.8)
+        .collect();
+    assert_eq!(sill_edges.len(), 2);
+    assert!(
+        sill_edges
+            .iter()
+            .all(|line| line.role == PlanRole::Overhead)
+    );
+
+    settings.range.top = 0.8;
+    editor
+        .update_floor_plan(view, "Below window", level, settings)
+        .unwrap();
+    let context = editor.native_plan_context(view).unwrap();
+    let drawing = editor.native_drawing(view).unwrap();
+    assert!(
+        drawing
+            .provider_lines(context)
+            .unwrap()
+            .iter()
+            .any(|line| line.entity == ids[0])
+    );
+    assert!(
+        drawing
+            .provider_lines(context)
+            .unwrap()
+            .iter()
+            .all(|line| line.entity != ids[1])
+    );
+}
+
+#[test]
 fn opening_validation_history_invalidation_and_roundtrip() {
     let (mut e, host, view, door, window) = setup();
     let before = e.document.model().clone();
