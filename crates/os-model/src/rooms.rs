@@ -2,6 +2,60 @@
 use crate::{Entity, Model, WallPath};
 use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// A persisted boundary identity. Host sources serialize exactly as the legacy
+/// UUID string; linked sources are qualified by attachment and source project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum RoomBoundarySource {
+    Host(Id),
+    Linked {
+        link: Id,
+        source_project: Id,
+        source_entity: Id,
+    },
+}
+
+impl RoomBoundarySource {
+    pub fn host_id(self) -> Option<Id> {
+        match self {
+            Self::Host(id) => Some(id),
+            Self::Linked { .. } => None,
+        }
+    }
+}
+impl From<Id> for RoomBoundarySource {
+    fn from(id: Id) -> Self {
+        Self::Host(id)
+    }
+}
+
+pub type RoomBoundarySignature = Vec<(RoomBoundarySource, bool)>;
+
+pub fn host_room_boundary_signature(sides: &[(Id, bool)]) -> RoomBoundarySignature {
+    sides
+        .iter()
+        .map(|(id, direction)| ((*id).into(), *direction))
+        .collect()
+}
+
+/// Validate only persisted identity/topology shape. Detached link instances and
+/// deleted source entities remain repairable room intent, not model errors.
+pub fn is_valid_qualified_room_boundary_signature(sides: &[(RoomBoundarySource, bool)]) -> bool {
+    (3..=1024).contains(&sides.len())
+        && sides.iter().all(|(source, _)| match source {
+            RoomBoundarySource::Host(id) => !id.0.is_nil(),
+            RoomBoundarySource::Linked {
+                link,
+                source_project,
+                source_entity,
+            } => !link.0.is_nil() && !source_project.0.is_nil() && !source_entity.0.is_nil(),
+        })
+        && sides.first() != sides.last()
+        && sides.windows(2).all(|pair| pair[0] != pair[1])
+        && sides.iter().collect::<BTreeSet<_>>().len() >= 3
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,12 +80,22 @@ pub struct RoomParams {
     pub seed: Point2,
     /// Accepted ordered boundary entity UUID/orientation cycle from `FaceKey::as_signature`.
     /// Orientation follows lexicographically increasing quantized endpoints.
-    /// This is topology, not geometry. IDs may refer to deleted walls or separators: unresolved
+    /// A directed source can occur in multiple runs separated by other boundaries.
+    /// This is topology, not geometry. Sources may refer to deleted walls, separators or detached links: unresolved
     /// enclosure is a derived diagnostic and never a model validation failure.
-    pub boundary_signature: Vec<(Id, bool)>,
+    pub boundary_signature: RoomBoundarySignature,
 }
 pub type Room = Entity<RoomParams>;
 pub type RoomBoundaryPath = (Id, WallPath);
+
+/// Validate the stored cycle of directed runs without consulting model geometry.
+pub fn is_valid_room_boundary_signature(sides: &[(Id, bool)]) -> bool {
+    (3..=1024).contains(&sides.len())
+        && sides.iter().all(|(id, _)| !id.0.is_nil())
+        && sides.first() != sides.last()
+        && sides.windows(2).all(|pair| pair[0] != pair[1])
+        && sides.iter().collect::<BTreeSet<_>>().len() >= 3
+}
 
 impl RoomParams {
     /// Validate intent only. Loss of enclosure must never prevent a wall edit.
@@ -60,13 +124,9 @@ impl RoomParams {
             self.seed.is_finite() && self.seed.x.abs() <= 1e6 && self.seed.y.abs() <= 1e6,
             "room seed must be finite and within +/- 1000000 metres",
         )?;
-        let unique: std::collections::BTreeSet<_> =
-            self.boundary_signature.iter().copied().collect();
         ensure(
-            (3..=1024).contains(&self.boundary_signature.len())
-                && unique.len() == self.boundary_signature.len()
-                && self.boundary_signature.iter().all(|(id, _)| !id.0.is_nil()),
-            "room boundary signature needs 3-1024 distinct directed non-nil boundary IDs",
+            is_valid_qualified_room_boundary_signature(&self.boundary_signature),
+            "room boundary signature needs 3-1024 directed runs with non-nil IDs, at least 3 distinct sides, and no adjacent repeats",
         )
     }
 }
@@ -161,6 +221,28 @@ fn straight_segments(paths: Vec<RoomBoundaryPath>) -> Vec<(Id, Point2, Point2)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boundary_signature_accepts_separate_runs_and_rejects_malformed_cycles() {
+        let a = (Id::new(), true);
+        let b = (Id::new(), false);
+        let c = (Id::new(), true);
+        let d = (Id::new(), false);
+        assert!(is_valid_room_boundary_signature(&[a, b, a, c]));
+        assert!(!is_valid_room_boundary_signature(&[a, a, b, c]));
+        assert!(!is_valid_room_boundary_signature(&[a, b, c, a]));
+        assert!(!is_valid_room_boundary_signature(&[a, b, a, b]));
+        assert!(!is_valid_room_boundary_signature(&[
+            a,
+            b,
+            (Id(Default::default()), true),
+        ]));
+        let mut oversized = [a, b, a, c].repeat(256);
+        assert!(is_valid_room_boundary_signature(&oversized));
+        oversized.push(d);
+        assert!(!is_valid_room_boundary_signature(&oversized));
+    }
+
     #[test]
     fn room_intent_validates_without_enclosure_and_rejects_invalid_data() {
         let mut model = Model::new("Rooms");
@@ -177,7 +259,11 @@ mod tests {
                 name: "Office".into(),
                 level: *model.levels.keys().next().unwrap(),
                 seed: Point2::new(1.0, 1.0),
-                boundary_signature: vec![(Id::new(), true), (Id::new(), true), (Id::new(), false)],
+                boundary_signature: crate::host_room_boundary_signature(&[
+                    (Id::new(), true),
+                    (Id::new(), true),
+                    (Id::new(), false),
+                ]),
             },
         );
         model.rooms.insert(room.id(), room.clone());
@@ -222,11 +308,11 @@ mod tests {
                     name: format!("Room {number}"),
                     level,
                     seed: Point2::new(1.0, 1.0),
-                    boundary_signature: vec![
+                    boundary_signature: crate::host_room_boundary_signature(&[
                         (Id::new(), true),
                         (Id::new(), false),
                         (Id::new(), true),
-                    ],
+                    ]),
                 },
             )
         };

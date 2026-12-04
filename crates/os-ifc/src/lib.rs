@@ -751,22 +751,44 @@ impl WallIfc {
         model: &Model,
         names: impl IntoIterator<Item = &'a str>,
     ) -> Result<Exchange<Vec<u8>>> {
-        let mut report = self.export_report(model)?;
-        let count = names
-            .into_iter()
-            .filter(|name| !name.ends_with('/'))
-            .count();
-        if count > 0 {
-            report.warnings.push(format!(
-                "{count} native auxiliary file(s) are not included in IFC; keep the original .osb."
-            ));
-        }
-        Ok(report)
+        Ok(auxiliary_warning(self.export_report(model)?, names))
+    }
+    /// Export physically present supported occurrences at one explicit phase.
+    /// The source model and complete phase/library metadata remain unchanged.
+    pub fn export_report_at_phase(&self, model: &Model, target: Id) -> Result<Exchange<Vec<u8>>> {
+        writer::export_at_phase(model, target)
+    }
+    pub fn export_report_with_files_at_phase<'a>(
+        &self,
+        model: &Model,
+        target: Id,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Exchange<Vec<u8>>> {
+        Ok(auxiliary_warning(
+            self.export_report_at_phase(model, target)?,
+            names,
+        ))
     }
     pub fn import_report(&self, bytes: &[u8]) -> Result<Exchange<Model>> {
         reader::import(bytes)
     }
 }
+fn auxiliary_warning<'a>(
+    mut report: Exchange<Vec<u8>>,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Exchange<Vec<u8>> {
+    let count = names
+        .into_iter()
+        .filter(|name| !name.ends_with('/'))
+        .count();
+    if count > 0 {
+        report.warnings.push(format!(
+            "{count} native auxiliary file(s) are not included in IFC; keep the original .osb."
+        ));
+    }
+    report
+}
+
 impl IfcAdapter for WallIfc {
     fn export(&self, model: &Model) -> Result<Vec<u8>> {
         let report = self.export_report(model)?;

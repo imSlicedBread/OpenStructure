@@ -337,6 +337,141 @@ fn facade_slab_and_roof_are_shared_occluders_not_independent_overlays() {
 }
 
 #[test]
+fn facade_phase_replacement_preserves_framed_contours_and_scopes_occlusion() {
+    let (mut m, level, s) = fixture();
+    let existing = m.existing_phase().unwrap();
+    let renovation = m.latest_phase().unwrap();
+    let screening = new_phase("Temporary screen", 2);
+    let screen_phase = screening.id();
+    m.phases.insert(screen_phase, screening);
+
+    let host = wall(&mut m, level, Point2::new(0., 0.), Point2::new(8., 0.), 3.);
+    let station = 2.;
+    let old = opening(&mut m, host, OpeningKind::Window, station);
+    let new = opening(&mut m, host, OpeningKind::Window, station);
+    let p = &mut m.openings.get_mut(&new).unwrap().parameters;
+    p.width_override = Some(1.4);
+    p.sill_override = Some(0.45);
+    let screen = wall(&mut m, level, Point2::new(0., 2.), Point2::new(8., 2.), 4.);
+    for (id, created_in, demolished_in) in [
+        (old, existing, Some(renovation)),
+        (new, renovation, None),
+        (screen, screen_phase, Some(screen_phase)),
+    ] {
+        m.element_lifecycles.insert(
+            id,
+            ElementLifecycle {
+                created_in,
+                demolished_in,
+            },
+        );
+    }
+    m.validate().unwrap();
+    for (phase, present, absent, width) in [(existing, old, new, 1.), (renovation, new, old, 1.4)] {
+        let scoped = FacadeSnapshot::capture_at_phase(&m, level, s, phase)
+            .unwrap()
+            .derive()
+            .unwrap();
+        // Independent reference: the same wall physically containing only this window.
+        let mut reference = m.clone();
+        reference.walls.remove(&screen);
+        reference.openings.remove(&absent);
+        reference.element_lifecycles.remove(&screen);
+        reference.element_lifecycles.remove(&absent);
+        assert_eq!(scoped, lines(&reference, level, s));
+        assert!(scoped.iter().any(|line| line.entity == host));
+        assert!(scoped.iter().any(|line| line.entity == present));
+        // Both the right jamb and the frame's inset right edge survive projection.
+        for x in [station + width, station + width - 0.06] {
+            assert!(
+                scoped.iter().any(|line| (line.start.x - x).abs() < 1e-7
+                    && (line.end.x - x).abs() < 1e-7
+                    && (line.end.y - line.start.y).abs() > 0.25),
+                "missing vertical contour at {x} in {scoped:?}"
+            );
+        }
+    }
+    let hidden = FacadeSnapshot::capture_at_phase(&m, level, s, screen_phase)
+        .unwrap()
+        .derive()
+        .unwrap();
+    assert!(!hidden.is_empty());
+    assert!(
+        hidden.iter().all(|line| line.entity == screen),
+        "{hidden:?}"
+    );
+}
+
+#[test]
+fn facade_phase_rejects_missing_target_present_unsupported_category_and_any_extension() {
+    let (mut m, level, s) = fixture();
+    let existing = m.existing_phase().unwrap();
+    let renovation = m.latest_phase().unwrap();
+    let host = wall(&mut m, level, Point2::new(0., 0.), Point2::new(8., 0.), 3.);
+    let column = Column::new(
+        "core.column",
+        ColumnParams {
+            name: "New column".into(),
+            level,
+            center: Point2::new(4., 2.),
+            width: 0.3,
+            depth: 0.3,
+            height: 3.,
+            base_offset: 0.,
+            material: None,
+        },
+    );
+    m.element_lifecycles.insert(
+        column.id(),
+        ElementLifecycle {
+            created_in: renovation,
+            demolished_in: None,
+        },
+    );
+    m.columns.insert(column.id(), column);
+    m.validate().unwrap();
+    let earlier = FacadeSnapshot::capture_at_phase(&m, level, s, existing)
+        .unwrap()
+        .derive()
+        .unwrap();
+    assert!(earlier.iter().any(|line| line.entity == host));
+    let error = |m: &Model, phase| {
+        FacadeSnapshot::capture_at_phase(m, level, s, phase)
+            .err()
+            .expect("capture must reject incomplete input")
+            .to_string()
+    };
+    assert!(error(&m, Id::new()).contains("phase"));
+    assert!(error(&m, renovation).contains("column"));
+
+    m.plugin_requirements.insert(
+        "org.example.facade".into(),
+        PluginRequirement {
+            version: "1.0.0".into(),
+        },
+    );
+    let extension = ExtensionEntity {
+        envelope_version: 1,
+        id: Id::new(),
+        owner: "org.example.facade".into(),
+        type_id: "org.example.facade.fixture".into(),
+        name: "Extension".into(),
+        payload_schema_version: 1,
+        relationships: Default::default(),
+        depends_on: Default::default(),
+        payload: Default::default(),
+    };
+    m.extensions.insert(extension.id, extension);
+    m.validate().unwrap();
+    // Isolate the extension so the column error cannot hide a skipped extension check.
+    m.columns.clear();
+    m.element_lifecycles.clear();
+    for phase in [existing, renovation] {
+        assert!(error(&m, phase).contains("plugin"));
+    }
+}
+
+#[test]
 fn facade_aggregate_budget_and_unsupported_inputs_fail_without_truncation() {
     let (mut m, level, s) = fixture();
     for i in 0..350 {

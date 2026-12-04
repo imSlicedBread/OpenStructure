@@ -5,7 +5,7 @@ use os_render::plan::PlanLine;
 
 pub(crate) struct Snapshot {
     context: PlanContext,
-    geometry: os_geometry::elevation::ElevationSnapshot,
+    geometry: Option<os_geometry::elevation::ElevationSnapshot>,
     dimensions: Vec<os_render::plan::PlanDimensionItem>,
 }
 
@@ -13,7 +13,10 @@ impl Snapshot {
     pub(crate) fn derive(self) -> Result<PlanDrawing> {
         let mut lines: BTreeMap<Id, Vec<PlanLine>> = BTreeMap::new();
         let mut surfaces = BTreeMap::new();
-        for segment in self.geometry.derive()? {
+        let Some(geometry) = self.geometry else {
+            return PlanDrawing::from_prisms(self.context, &BTreeMap::new(), Vec::new());
+        };
+        for segment in geometry.derive()? {
             let output = lines.entry(segment.entity).or_default();
             let feature = output.len() as u32;
             output.push(PlanLine {
@@ -40,21 +43,59 @@ impl Snapshot {
 }
 
 pub(crate) fn preview(model: &Model, context: PlanContext) -> Result<PlanDrawing> {
+    capture(model, context)?.derive()
+}
+
+fn capture(model: &Model, context: PlanContext) -> Result<Snapshot> {
     let settings = model.views[&context.view_id]
         .parameters
         .elevation
         .ok_or_else(|| os_core::Error::Invalid("Elevation settings missing".into()))?;
     settings.resolve_host(model)?;
-    Snapshot {
-        context,
-        dimensions: dimension_graphics(model, context.view_id),
-        geometry: os_geometry::elevation::ElevationSnapshot::capture(
+    let left = settings.side == ElevationSide::Left;
+    let physical = if let Some(phase) = settings.resolve_phase(model)? {
+        let (members, diagnostics) = crate::viewport::physical_wall_membership(model, phase);
+        if let Some(error) = diagnostics.into_iter().next() {
+            return Err(os_core::Error::Invalid(error));
+        }
+        if !members.contains(&settings.host) {
+            return Ok(Snapshot {
+                context,
+                geometry: None,
+                dimensions: Vec::new(),
+            });
+        }
+        Some(members)
+    } else {
+        None
+    };
+    let geometry = match &physical {
+        Some(members) => os_geometry::elevation::ElevationSnapshot::capture_scoped(
             model,
             settings.host,
-            settings.side == ElevationSide::Left,
+            left,
+            members,
         )?,
-    }
-    .derive()
+        None => os_geometry::elevation::ElevationSnapshot::capture(model, settings.host, left)?,
+    };
+    let dimensions = model
+        .dimensions
+        .values()
+        .filter(|d| {
+            d.parameters.view == context.view_id
+                && physical.as_ref().is_none_or(|members| {
+                    d.parameters
+                        .references()
+                        .all(|r| members.contains(&r.entity()))
+                })
+        })
+        .map(|d| dimension_graphic(model, d.id(), &d.parameters))
+        .collect();
+    Ok(Snapshot {
+        context,
+        geometry: Some(geometry),
+        dimensions,
+    })
 }
 
 impl Editor {
@@ -64,6 +105,21 @@ impl Editor {
         host: Id,
         side: ElevationSide,
     ) -> Result<Id> {
+        self.create_wall_elevation_at_phase(
+            name,
+            host,
+            side,
+            os_model::SectionPhase::LegacyUnphased,
+        )
+    }
+
+    pub(crate) fn create_wall_elevation_at_phase(
+        &mut self,
+        name: &str,
+        host: Id,
+        side: ElevationSide,
+        phase: os_model::SectionPhase,
+    ) -> Result<Id> {
         let model = self.document.model();
         let wall = model.resolve_wall(host)?.parameters;
         ensure(
@@ -71,19 +127,21 @@ impl Editor {
             "Wall elevations do not support curved hosts",
         )?;
         let z = model.levels[&wall.level].parameters.elevation;
-        let settings = ElevationViewSettings {
-            schema_version: 1,
+        let mut settings = ElevationViewSettings::new(
             host,
             side,
-            min_station: -0.25,
-            max_station: wall.length() + 0.25,
-            bottom_elevation: z - 0.25,
-            top_elevation: z + wall.height + 0.25,
-        };
+            -0.25,
+            wall.length() + 0.25,
+            z - 0.25,
+            z + wall.height + 0.25,
+        );
+        settings.phase = phase;
+        settings.resolve_phase(model)?;
         settings.resolve_host(model)?;
         let view = View::new(
             "core.view",
             ViewParams {
+                perspective: None,
                 drafting: None,
                 name: name.into(),
                 kind: ViewKind::Elevation,
@@ -140,19 +198,7 @@ impl Editor {
 
     pub(crate) fn elevation_snapshot(&self, view: Id) -> Result<Snapshot> {
         let context = self.native_elevation_context(view)?;
-        let s = self.document.model().views[&view]
-            .parameters
-            .elevation
-            .unwrap();
-        Ok(Snapshot {
-            context,
-            dimensions: dimension_graphics(self.document.model(), view),
-            geometry: os_geometry::elevation::ElevationSnapshot::capture(
-                self.document.model(),
-                s.host,
-                s.side == ElevationSide::Left,
-            )?,
-        })
+        capture(self.document.model(), context)
     }
 }
 
@@ -187,13 +233,4 @@ pub(crate) fn dimension_graphic(
         Err(reason) => item.diagnostic = Some(format!("{reason:?}")),
     }
     item
-}
-
-fn dimension_graphics(model: &Model, view: Id) -> Vec<os_render::plan::PlanDimensionItem> {
-    model
-        .dimensions
-        .values()
-        .filter(|d| d.parameters.view == view)
-        .map(|d| dimension_graphic(model, d.id(), &d.parameters))
-        .collect()
 }

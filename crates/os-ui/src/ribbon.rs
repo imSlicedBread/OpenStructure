@@ -324,6 +324,7 @@ impl DesktopApp {
                 .hint_text("Exchange .ifc path"),
         );
         ui.add_enabled_ui(os_ifc::AVAILABLE, |ui| {
+            self.ifc_export_phase_picker(ui);
             ui.horizontal(|ui| {
                 if ui.button("Export IFC…").clicked() {
                     ui.close();
@@ -355,13 +356,18 @@ impl DesktopApp {
                     .desired_width(220.0)
                     .hint_text("Project name"),
             );
-            if ui.button("Rename project").clicked() {
-                let result = self.editor.command(
-                    "Rename project",
-                    Command::RenameProject(self.project_name.clone()),
-                );
-                self.report(result, "Project renamed.");
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Rename project").clicked() {
+                    let result = self.editor.command(
+                        "Rename project",
+                        Command::RenameProject(self.project_name.clone()),
+                    );
+                    self.report(result, "Project renamed.");
+                }
+                if ui.button("Project links…").clicked() {
+                    self.links.open = true;
+                }
+            });
         });
         ribbon_group(ui, "Active level", |ui| {
             ui.set_width(210.0);

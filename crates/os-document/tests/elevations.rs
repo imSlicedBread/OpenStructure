@@ -24,6 +24,7 @@ fn fixture() -> (Document, Id, View) {
     let view = View::new(
         "core.view",
         ViewParams {
+            perspective: None,
             drafting: None,
             name: "Left elevation".into(),
             kind: ViewKind::Elevation,

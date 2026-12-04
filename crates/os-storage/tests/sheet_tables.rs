@@ -177,6 +177,7 @@ fn mixed_plan_and_section_viewports_round_trip_with_independent_scales() {
     let section = View::new(
         "core.view",
         ViewParams {
+            perspective: None,
             drafting: None,
             facade: None,
             elevation: None,

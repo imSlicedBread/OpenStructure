@@ -1,9 +1,15 @@
-# Plugin protocols: native Model API 66 and generic API 2
+# Plugin protocols, native Model API 75 and generic API 2
 
-Native API 66 requires schema 86 and transports saved opening schedule Mark
-filters and sorting. Native full-model guests built for API 65 or earlier
-require rebuilding and reinstalling.
-Generic API 2 remains compatible, including the independent Wall example.
+Native API 75 requires schema 95 and transports explicit linked room level
+mappings. Native API 74 introduced room-bounding link settings and qualified
+room boundary signatures. Native API 73 introduced project links in schema 93.
+Full-model guests for earlier native APIs require rebuilding and reinstalling. Generic API 2 remains compatible, including the independent Wall
+example.
+
+Native API 72 introduced saved phase label presets for door and window tags
+in schema 92.
+
+Native API 66 introduced saved opening schedule Mark filters and sorting in schema 86.
 
 Native API 65 required schema 85 and introduced native opening marks.
 

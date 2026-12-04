@@ -39,6 +39,7 @@ mod plugin_jobs;
 mod plugin_manager;
 #[cfg(feature = "external-plugins")]
 mod plugin_open;
+mod project_links;
 #[cfg(feature = "external-plugins")]
 pub use plugin_open::OpenedProject;
 #[cfg(feature = "external-plugins")]
@@ -52,6 +53,7 @@ mod room_tools;
 pub mod theme;
 mod viewport;
 mod wall_join_tools;
+mod wall_quantities;
 mod wall_type_tools;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,6 +72,7 @@ pub struct Editor {
     pub scene: Scene,
     pending_geometry: BTreeSet<Id>,
     saved_model: Option<Model>,
+    room_link_sources: project_links::RoomLinkSources,
     #[cfg(feature = "external-plugins")]
     plugin_jobs: plugin_jobs::Jobs,
     #[cfg(feature = "external-plugins")]
@@ -98,6 +101,7 @@ impl Editor {
         )?;
         Ok(Self {
             saved_model: Some(document.model().clone()),
+            room_link_sources: Default::default(),
             document,
             host,
             scene: Scene::new(),
@@ -145,10 +149,19 @@ impl Editor {
     }
     pub fn open(&mut self, path: &Path) -> Result<()> {
         let document = ZipJsonStorage.open(path)?;
-        // Stage regeneration before replacing the current editable document.
+        let scene = Self::native_scene(&document)?;
+        self.saved_model = Some(document.model().clone());
+        self.document = document;
+        self.scene = scene;
+        self.pending_geometry.clear();
+        Ok(())
+    }
+    fn native_scene(document: &Document) -> Result<Scene> {
         let mut scene = Scene::new();
         for id in document.model().walls.keys() {
-            scene.insert(*id, opening_tools::host_mesh(document.model(), *id)?);
+            if let Some(mesh) = opening_tools::unphased_host_mesh(document.model(), *id)? {
+                scene.insert(*id, mesh);
+            }
         }
         for id in document.model().openings.keys() {
             scene.insert(*id, opening_tools::panel_mesh(document.model(), *id)?);
@@ -250,12 +263,9 @@ impl Editor {
                     .mesh,
             );
         }
-        self.saved_model = Some(document.model().clone());
-        self.document = document;
-        self.scene = scene;
-        self.pending_geometry.clear();
-        Ok(())
+        Ok(scene)
     }
+
     pub fn regenerate(&mut self) -> Result<()> {
         #[cfg(feature = "external-plugins")]
         self.synchronize_plugin_scene();
@@ -284,11 +294,11 @@ impl Editor {
                 continue;
             }
             if self.document.model().walls.contains_key(&id) {
-                let result = opening_tools::host_mesh(self.document.model(), id);
-                match result {
-                    Ok(mesh) => {
+                match opening_tools::unphased_host_mesh(self.document.model(), id) {
+                    Ok(Some(mesh)) => {
                         self.scene.insert(id, mesh);
                     }
+                    Ok(None) => {}
                     Err(e) => {
                         error = Some(e);
                         continue;
@@ -501,6 +511,12 @@ pub struct DesktopApp {
     pub editor: Editor,
     camera: Camera,
     viewport_cache: Option<viewport::ViewportCache>,
+    links: project_links::Links,
+    standalone_phase_session: Id,
+    standalone_view: Option<Id>,
+    standalone_phase_roster: Option<(Id, u64, Id)>,
+    split_phase_scene: Option<viewport::SplitPhaseScene>,
+    wall_quantities: Option<wall_quantities::WallQuantities>,
     plans: plan_workspace::PlanWorkspace,
     plan_draft: Option<plan_settings::PlanDraft>,
     grid_draft: Option<grid_tools::GridDraft>,
@@ -515,6 +531,7 @@ pub struct DesktopApp {
     material_graphics_draft: Option<material_graphics::MaterialGraphicsDraft>,
     phase_draft: Option<phase_tools::PhaseDraft>,
     lifecycle_draft: Option<phase_tools::LifecycleDraft>,
+    batch_lifecycle: Option<phase_tools::BatchLifecycleDraft>,
     preferred_door_type: Option<Id>,
     preferred_window_type: Option<Id>,
     room_number_draft: String,
@@ -538,6 +555,7 @@ pub struct DesktopApp {
     path: String,
     save_destination: Option<String>,
     ifc_path: String,
+    ifc_export_phase: Option<(Id, Id)>, // document session and explicitly selected phase
     exchange_pending: Option<exchange::PendingExchange>,
     opened_path: Option<PathBuf>,
     project_name: String,
@@ -568,9 +586,15 @@ impl DesktopApp {
             plugin_manager: plugin_manager::Manager::default(),
             #[cfg(feature = "external-plugins")]
             plugin_form: plugin_forms::FormState::default(),
+            links: Default::default(),
+            standalone_phase_session: editor.document.session_id(),
+            standalone_view: None,
+            standalone_phase_roster: None,
             editor,
             camera: Camera::default(),
             viewport_cache: None,
+            split_phase_scene: None,
+            wall_quantities: None,
             plans: plan_workspace::PlanWorkspace::default(),
             plan_draft: None,
             grid_draft: None,
@@ -585,6 +609,7 @@ impl DesktopApp {
             material_graphics_draft: None,
             phase_draft: None,
             lifecycle_draft: None,
+            batch_lifecycle: None,
             preferred_door_type: None,
             preferred_window_type: None,
             room_number_draft: String::new(),
@@ -608,6 +633,7 @@ impl DesktopApp {
             path: "project.osb".into(),
             save_destination: None,
             ifc_path: "exchange.ifc".into(),
+            ifc_export_phase: None,
             exchange_pending: None,
             opened_path: None,
             status: "Ready. Walls plugin loaded. All dimensions are in metres.".into(),
@@ -658,6 +684,7 @@ impl DesktopApp {
                 .map_or(id, |group| group.id())
         });
         self.lifecycle_draft = None;
+        self.batch_lifecycle = None;
         self.cancel_overlap_selection();
         self.cancel_plan_wall();
         self.opening_draft = None;
@@ -795,7 +822,7 @@ impl DesktopApp {
         level: Id,
         phase: Id,
         seed: Point2,
-        boundary_signature: Vec<(Id, bool)>,
+        boundary_signature: os_model::RoomBoundarySignature,
     ) {
         let result = room_tools::create_at_in_phase(
             &mut self.editor,
@@ -996,6 +1023,7 @@ impl DesktopApp {
         if result.is_ok() {
             self.path = path.display().to_string();
             self.opened_path = Some(path);
+            self.sync_project_links();
         }
         self.report(result, "Project saved.");
     }
@@ -1240,14 +1268,25 @@ impl DesktopApp {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.sync_standalone_view();
         let initial_focus = ctx.memory(|m| m.focused());
+        let popup_owned_input = egui::Popup::is_any_open(ctx);
+        let modal_owned_input = ctx.memory(|m| m.top_modal_layer().is_some());
         self.plans.clipboard_canvas = None;
         let curtain_modal = self.plans.curtain_properties.is_some();
         let duplicate_modal = self.plans.plan_duplicate.is_some();
         let hidden_openings_modal = self.plans.hidden_openings.is_some();
-        let plan_modal = duplicate_modal || hidden_openings_modal;
+        self.sync_project_links();
+        if self.restoring_project_links() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+        }
+        let link_modal = self.links.open;
+        let plan_modal = duplicate_modal || hidden_openings_modal || link_modal;
         let modal_pointer = plan_modal.then(|| ctx.input(|input| input.pointer.clone()));
         if plan_modal {
+            if link_modal {
+                self.project_links_dialog(ctx);
+            }
             self.plan_duplicate_window(ctx);
             self.hidden_openings_window(ctx);
             // The dialog has consumed text editing. No input, including held
@@ -1358,6 +1397,12 @@ impl DesktopApp {
         self.top_bar(ctx);
         self.status_bar(ctx);
         self.palettes(ctx);
+        self.plans.opening_shortcut_allowed = shortcuts_allowed
+            && !curtain_modal
+            && self.material_graphics_draft.is_none()
+            && !popup_owned_input
+            && !modal_owned_input;
+        self.plans.opening_shortcut_initial_focus = initial_focus;
         self.plan_workspace(ctx);
         self.opening_schedule_window(ctx);
         self.sheet_pdf_confirmation(ctx);
@@ -1452,6 +1497,8 @@ mod desktop_tests {
     mod phase_tests;
     mod plan_phase_tests;
     mod plan_rule_graphics_tests;
+    mod project_link_desktop_tests;
+    mod split_phase_tests;
     use super::*;
     mod opening_family_tests;
     mod opening_length_tests;
@@ -3776,9 +3823,9 @@ mod desktop_tests {
             h.app.properties_fraction
         );
         assert!(h.visible_text_rect("Create wall").is_some());
-        let before = h.text_rect("Model view").left();
+        let before = h.text_rect("View · 3D").left();
         h.drag(egui::pos2(320.0, 380.0), egui::pos2(400.0, 380.0));
-        let after = h.text_rect("Model view").left();
+        let after = h.text_rect("View · 3D").left();
         assert!(
             after > before + 50.0,
             "Column did not resize: {before} -> {after}"
@@ -3881,6 +3928,143 @@ mod desktop_tests {
         h.click("Accept losses and replace IFC");
         assert!(h.app.editor.is_dirty());
         assert_ne!(std::fs::read(&output).unwrap(), bytes);
+    }
+
+    #[test]
+    fn scoped_ifc_preparation_preserves_pending_scene_work_until_all_phases_export() {
+        let mut h = Harness::new();
+        h.click("Create wall");
+        let wall = h.app.selected.unwrap();
+        h.app.editor.pending_geometry.insert(wall);
+        h.app.editor.scene.remove(&wall);
+        let scene = h.app.editor.scene.clone();
+        let pending = h.app.editor.pending_geometry.clone();
+        let document = &h.app.editor.document;
+        let model = document.model().clone();
+        let revision = document.revision();
+        let history = document.history_stats();
+        let phase = model.latest_phase().unwrap();
+        h.app.ifc_export_phase = Some((document.session_id(), phase));
+
+        h.app.prepare_ifc_export();
+        let Some(exchange::PendingExchange::Export {
+            bytes,
+            phase: Some(target),
+            ..
+        }) = &h.app.exchange_pending
+        else {
+            panic!("physical export was not prepared: {}", h.app.status);
+        };
+        assert_eq!(*target, phase);
+        assert!(
+            os_ifc::WallIfc
+                .import_report(bytes)
+                .unwrap()
+                .value
+                .walls
+                .contains_key(&wall)
+        );
+        assert_eq!(h.app.editor.pending_geometry, pending);
+        assert_eq!(h.app.editor.scene, scene);
+
+        h.app.ifc_export_phase = None;
+        h.app.prepare_ifc_export();
+        assert!(matches!(
+            &h.app.exchange_pending,
+            Some(exchange::PendingExchange::Export { phase: None, .. })
+        ));
+        assert!(!h.app.editor.pending_geometry.contains(&wall));
+        assert!(h.app.editor.scene.contains_key(&wall));
+        assert_eq!(h.app.editor.document.model(), &model);
+        assert_eq!(h.app.editor.document.revision(), revision);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+    }
+
+    #[test]
+    fn file_ifc_phase_choice_exports_only_physical_hosted_apertures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("renovation.ifc");
+        let mut h = Harness::new();
+        let (editor, view, walls, phases, openings) = crate::viewport::split_phase_fixture();
+        h.app.editor = editor;
+        h.app.active_level = h.app.editor.document.model().views[&view]
+            .parameters
+            .level
+            .unwrap();
+        h.app.ifc_path = path.display().to_string();
+        h.frame(vec![]);
+        h.click("File");
+        h.click("IFC export phase · All phases");
+        // Wait for the inline roster to expand before clicking a phase row.
+        for _ in 0..20 {
+            if h.visible_text_rect("New Construction").is_some() {
+                break;
+            }
+            h.frame(vec![]);
+        }
+        let row = h
+            .visible_text_rect("New Construction")
+            .expect("IFC phase roster must expose New Construction inside File");
+        h.click_at(row.center());
+        assert_eq!(
+            h.app.ifc_export_phase,
+            Some((h.app.editor.document.session_id(), phases[1]))
+        );
+        if h.visible_text_rect("Export IFC…").is_none() {
+            h.click("File");
+        }
+        h.click("Export IFC…");
+        h.frame(vec![]);
+        assert!(
+            h.visible_text_rect("Physical phase · New Construction")
+                .is_some()
+        );
+        assert!(!path.exists());
+        h.click("Accept losses and export");
+        let result = os_ifc::WallIfc
+            .import_report(&std::fs::read(path).unwrap())
+            .unwrap()
+            .value;
+        assert!(result.walls.contains_key(&walls[0]));
+        assert_eq!(result.openings.len(), 2);
+        for id in [openings[1], openings[2]] {
+            assert_eq!(result.openings[&id].parameters.host, walls[0]);
+        }
+    }
+
+    #[test]
+    fn ifc_confirmation_discards_prepared_bytes_after_revision_or_session_change() {
+        for replace_document in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("stale.ifc");
+            std::fs::write(&path, b"original").unwrap();
+            let mut h = Harness::new();
+            h.click("Create wall");
+            h.app.ifc_path = path.display().to_string();
+            let document = &h.app.editor.document;
+            h.app.ifc_export_phase = Some((
+                document.session_id(),
+                document.model().latest_phase().unwrap(),
+            ));
+            h.app.prepare_ifc_export();
+            h.frame(vec![]);
+            assert!(h.app.exchange_pending.is_some());
+            if replace_document {
+                let model = h.app.editor.document.model().clone();
+                h.app.editor.document = Document::from_model(model).unwrap();
+            } else {
+                h.app
+                    .editor
+                    .command("Rename", Command::RenameProject("Edited".into()))
+                    .unwrap();
+            }
+            h.frame(vec![]);
+            assert!(h.app.exchange_pending.is_none());
+            assert!(h.app.status.contains("Prepare the IFC export again"));
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+            h.click("File");
+            assert_eq!(h.app.ifc_export_phase.is_none(), replace_document);
+        }
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! Real egui frames for pointer placement; no native-window or screenshot claim.
 use super::*;
 
+#[path = "demolition_tests.rs"]
+mod demolition_tests;
+
 #[path = "opening_pose_tests.rs"]
 mod opening_pose_tests;
 

@@ -32,7 +32,11 @@ fn setup() -> (Document, Room, Wall) {
             name: "Office".into(),
             level,
             seed: Point2::new(2., 4.),
-            boundary_signature: vec![(wall.id(), true), (Id::new(), true), (Id::new(), false)],
+            boundary_signature: os_model::host_room_boundary_signature(&[
+                (wall.id(), true),
+                (Id::new(), true),
+                (Id::new(), false),
+            ]),
         },
     );
     (doc, room, wall)

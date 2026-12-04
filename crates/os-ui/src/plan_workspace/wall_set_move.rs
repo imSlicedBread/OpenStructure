@@ -434,8 +434,7 @@ impl Draft {
                 .preview_commands(vec![command.clone()])?;
             let copied = self.copied_ids();
             for id in &copied {
-                let native = os_geometry::walls::NativeWall::from_model(&model, *id)?;
-                native.mesh()?;
+                crate::opening_tools::validate_host_mesh(&model, *id)?;
                 for opening in model.openings.values().filter(|o| o.parameters.host == *id) {
                     crate::opening_tools::panel_mesh(&model, opening.id())?;
                 }
@@ -481,13 +480,13 @@ impl Draft {
             r.parameters
                 .boundary_signature
                 .iter()
-                .any(|(id, _)| self.ids.contains(id))
+                .any(|(source, _)| source.host_id().is_some_and(|id| self.ids.contains(&id)))
         }) {
             ensure(
                 room.parameters
                     .boundary_signature
                     .iter()
-                    .all(|(id, _)| self.ids.contains(id)),
+                    .all(|(source, _)| source.host_id().is_some_and(|id| self.ids.contains(&id))),
                 "Partial room boundary: select every boundary entity; only complete all-wall loops can move",
             )?;
             rooms.insert(room.id());
@@ -519,8 +518,7 @@ impl Draft {
         // translation instead of regenerating every model element and view on
         // each frame. Document::execute still performs whole-model invariants.
         for id in &self.ids {
-            let native = os_geometry::walls::NativeWall::from_model(model, *id)?;
-            native.mesh()?;
+            crate::opening_tools::validate_host_mesh(model, *id)?;
             for opening in model.openings.values().filter(|o| o.parameters.host == *id) {
                 crate::opening_tools::panel_mesh(model, opening.id())?;
             }
@@ -529,7 +527,7 @@ impl Draft {
             r.parameters
                 .boundary_signature
                 .iter()
-                .any(|(id, _)| self.ids.contains(id))
+                .any(|(source, _)| source.host_id().is_some_and(|id| self.ids.contains(&id)))
         }) {
             let paths = model.room_boundary_paths(room.parameters.level)?;
             let faces = os_geometry::rooms::derive_path_faces(&paths).map_err(|error| {
@@ -539,7 +537,7 @@ impl Draft {
                 Error::Invalid(format!("Moved room seed is invalid: {error:?}"))
             })?;
             ensure(
-                face.key.as_signature() == room.parameters.boundary_signature,
+                face.key.host_signature() == room.parameters.boundary_signature,
                 "Moved room boundary no longer resolves to its original loop",
             )?;
         }
@@ -641,16 +639,43 @@ impl Draft {
                 .copy
                 .as_ref()
                 .is_some_and(|copy| !copy.dimensions.is_empty());
+        let settings = candidate.model.views[&self.context.view_id]
+            .parameters
+            .plan
+            .ok_or_else(|| Error::Invalid("Wall-set preview requires a floor plan".into()))?;
+        let target = settings
+            .target_phase
+            .or_else(|| candidate.model.latest_phase())
+            .ok_or_else(|| Error::Invalid("Wall-set preview phase is missing".into()))?;
+        let (mut physical, diagnostics) =
+            crate::viewport::physical_wall_membership(&candidate.model, target);
+        if let Some(message) = diagnostics.into_iter().next() {
+            return Err(Error::Invalid(message));
+        }
         let mut drawn_sources = BTreeSet::new();
+        let mut visible_openings = BTreeSet::new();
         for id in ids {
-            let native = os_geometry::walls::NativeWall::from_model(&candidate.model, *id)?;
+            // A demolished wall may still be visible. Capture its bare body
+            // without adding its historical apertures to the physical scope.
+            let ghost = physical.insert(*id);
+            let native =
+                os_geometry::walls::NativeWall::from_model_scoped(&candidate.model, *id, &physical);
+            if ghost {
+                physical.remove(id);
+            }
+            let native = native?;
+            let host_status = candidate.model.phase_status(*id, target)?;
+            let wall_visible =
+                self.context.show_walls && settings.phase_filter.includes(host_status);
             let drawing = transforms::wall_preview_drawing(&native, self.context)?;
             let items = drawing.items(self.context)?;
-            if track_sources && self.context.show_walls && !items.is_empty() {
+            if track_sources && wall_visible && !items.is_empty() {
                 drawn_sources.insert(*id);
             }
-            for (a, b) in items.iter().flat_map(|i| i.outline()) {
-                transforms::paint_line(painter, camera, rect, self.context, a, b)?;
+            if wall_visible {
+                for (a, b) in items.iter().flat_map(|i| i.outline()) {
+                    transforms::paint_line(painter, camera, rect, self.context, a, b)?;
+                }
             }
             for opening in candidate
                 .model
@@ -659,6 +684,24 @@ impl Draft {
                 .filter(|o| o.parameters.host == *id)
             {
                 let resolved = candidate.model.resolve_opening(&opening.parameters)?;
+                let status = candidate.model.phase_status(opening.id(), target)?;
+                let host_visible = crate::plan::plan_opening_host_visible(
+                    settings.phase_filter,
+                    status,
+                    host_status,
+                );
+                if !self.context.show_walls
+                    || !host_visible
+                    || !settings.phase_filter.includes(status)
+                    || !settings.visibility.shows_opening(resolved.kind)
+                    || candidate
+                        .model
+                        .plan_hidden_openings
+                        .get(&self.context.view_id)
+                        .is_some_and(|hidden| hidden.contains(&opening.id()))
+                {
+                    continue;
+                }
                 let lines = crate::opening_tools::plan_symbol(
                     opening.id(),
                     &resolved,
@@ -666,8 +709,11 @@ impl Draft {
                     native.elevation,
                     self.context,
                 )?;
-                if track_sources && !lines.is_empty() {
-                    drawn_sources.insert(opening.id());
+                if !lines.is_empty() {
+                    visible_openings.insert(opening.id());
+                    if track_sources {
+                        drawn_sources.insert(opening.id());
+                    }
                 }
                 for line in lines {
                     transforms::paint_line(
@@ -736,6 +782,7 @@ impl Draft {
         };
         for tag in candidate.model.opening_tags.values().filter(|t| {
             t.parameters.view == self.context.view_id
+                && visible_openings.contains(&t.parameters.opening)
                 && if let Some(array) = &self.array {
                     array.contains_tag(t.id())
                 } else if let Some(copy) = &self.copy {
@@ -759,7 +806,7 @@ impl Draft {
                 && r.parameters
                     .boundary_signature
                     .iter()
-                    .any(|(id, _)| ids.contains(id))
+                    .any(|(source, _)| source.host_id().is_some_and(|id| ids.contains(&id)))
         }) {
             label(
                 room.parameters.seed,

@@ -165,9 +165,20 @@ pub fn wall_point(w: &WallParams, station: f64, across: f64) -> Point2 {
 
 /// Effective material stations in the authored axis, shared by all consumers.
 pub fn wall_station_limits(model: &Model, id: Id) -> Result<(f64, f64)> {
+    wall_station_limits_in_scope(model, id, None)
+}
+
+/// Derive stations using only joins whose members are all in the optional mask.
+pub fn wall_station_limits_in_scope(
+    model: &Model,
+    id: Id,
+    included: Option<&BTreeSet<Id>>,
+) -> Result<(f64, f64)> {
     let w = &wall(model, id)?;
     let mut limits = (0.0, w.length());
-    for join in model.wall_joins.values() {
+    for join in model.wall_joins.values().filter(|join| {
+        included.is_none_or(|ids| join.parameters.members().iter().all(|id| ids.contains(id)))
+    }) {
         for anchor in join
             .parameters
             .anchors()
@@ -194,6 +205,19 @@ pub fn wall_station_limits(model: &Model, id: Id) -> Result<(f64, f64)> {
 
 /// Shared material face in world XY; the branch/trimmed wall owns the end face.
 pub fn wall_join_trace(model: &Model, p: &WallJoinParams) -> Result<(Point2, Point2)> {
+    wall_join_trace_in_scope(model, p, None)
+}
+
+/// Shared join face with endpoint stations evaluated against the same member mask.
+pub fn wall_join_trace_in_scope(
+    model: &Model,
+    p: &WallJoinParams,
+    included: Option<&BTreeSet<Id>>,
+) -> Result<(Point2, Point2)> {
+    ensure(
+        included.is_none_or(|ids| p.members().iter().all(|id| ids.contains(id))),
+        "join members are excluded from scope",
+    )?;
     let anchor = match *p {
         WallJoinParams::Butt { a, .. } => a,
         WallJoinParams::Corner { a, b, owner } => {
@@ -206,7 +230,7 @@ pub fn wall_join_trace(model: &Model, p: &WallJoinParams) -> Result<(Point2, Poi
         WallJoinParams::Tee { branch, .. } => branch,
     };
     let w = &wall(model, anchor.wall)?;
-    let (start, end) = wall_station_limits(model, anchor.wall)?;
+    let (start, end) = wall_station_limits_in_scope(model, anchor.wall, included)?;
     let t = if anchor.endpoint == WallEndpoint::Start {
         start
     } else {

@@ -7,7 +7,7 @@ enclosure diagnostic. Number/name and finish-code edits, placement, deletion, un
 native document transactions. Escape exits placement without changing the model.
 
 Room identity is stable. The model stores the level, seed point, labels, and a
-canonical directed cycle of boundary UUIDs; it does not store a frozen
+canonical directed cycle of boundary identities; it does not store a frozen
 polygon or area. Boundaries and areas re-derive from same-level native straight
 and circular wall centerlines and level-owned room separation lines. Every boundary ID is
 globally unique, so the existing `(UUID, direction)` signature represents either
@@ -43,13 +43,36 @@ stay in place. The split checks linked ceilings in the active phase before
 applying. Retessellation can slightly change the fill polygon. The analytic
 area of a full-path enclosure is stable through subdivision.
 
-Room boundaries are phase-aware without changing the room schema. A plan's
+Room boundaries follow the physical construction phase. A plan's
 target phase includes physically Existing, New and Temporary walls and
 separators; Demolished, Future and PreviouslyDemolished boundaries do not
 enclose current space. This physical topology is independent of the plan's
 graphic Phase filter, so hiding linework cannot change room area. Rooms placed
 from a plan are created in that plan's target phase, and duplicate space
 detection ignores room elements no longer physically present there.
+
+### Room bounding from linked walls
+
+Enable **Room Bounding** when reviewing an attachment under **Manage → Project
+links**. In **Room level mapping**, choose a source level for each host level,
+keep **Automatic by elevation**, or select **Exclude this host level**. Choose
+**Apply link** to save the review in one undo step.
+
+Automatic mapping uses the unique source level whose elevation matches the host
+after the link’s Z offset. An explicit level uses that source level even when
+the elevations differ. The mapping affects room boundaries. Plan and 3D
+graphics still use the link’s actual placement. Walls follow the mapped
+physical source phase, and their centerlines use the link’s horizontal placement.
+
+A room may use host and linked walls together. Its signature distinguishes
+instances of the same source project. The room’s seed, number, finishes, and
+tags stay with the host. If a source or active mapping is unavailable, the room
+topology reports it as unresolved. When walls stop enclosing a room, use
+**Repair room boundary** to accept a new enclosure on the same room.
+
+Room Finish schedules use the same topology for their chosen phase on screen,
+on sheets, and in CSV. Room-linked ceilings still require an enclosure formed
+from host boundaries. Linked room separators remain open.
 
 The **Room Separator** tool draws straight, zero-thickness XY lines on a level.
 Two clicks place a line; its endpoints and body can be edited in the plan.

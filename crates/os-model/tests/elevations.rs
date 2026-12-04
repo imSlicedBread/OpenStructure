@@ -16,6 +16,7 @@ fn elevation_crops_are_bounded_strict_and_round_trip() {
     );
     for key in [
         "schema_version",
+        "phase",
         "host",
         "side",
         "min_station",
@@ -41,7 +42,7 @@ fn elevation_crops_are_bounded_strict_and_round_trip() {
     for case in 0..9 {
         let mut bad = valid;
         match case {
-            0 => bad.schema_version = 2,
+            0 => bad.schema_version = 1,
             1 => bad.host = Id(Default::default()),
             2 => bad.min_station = f64::NAN,
             3 => bad.max_station = f64::INFINITY,
@@ -80,6 +81,7 @@ fn elevations_preserve_orphans_and_sheet_placements_but_resolve_only_current_nat
     let view = View::new(
         "core.view",
         ViewParams {
+            perspective: None,
             drafting: None,
             name: "Left elevation".into(),
             kind: ViewKind::Elevation,
@@ -167,4 +169,62 @@ fn elevation_kind_and_settings_must_agree() {
     view.validate_edit().unwrap();
     view.elevation = None;
     assert!(view.validate().is_err());
+}
+
+#[test]
+fn elevation_phase_is_required_strict_and_resolves_independently_of_orphan_host() {
+    use serde_json::json;
+    let mut model = Model::new("Elevation phases");
+    let mut crop = settings(Id::new());
+    assert_eq!(crop.phase, SectionPhase::LegacyUnphased);
+    assert_eq!(crop.resolve_phase(&model).unwrap(), None);
+    crop.phase = SectionPhase::Latest;
+    assert_eq!(crop.resolve_phase(&model).unwrap(), model.latest_phase());
+    let old_latest = model.latest_phase().unwrap();
+    let next = new_phase("Later elevation", model.phases.len() as u32);
+    let next_id = next.id();
+    model.phases.insert(next_id, next);
+    assert_eq!(crop.resolve_phase(&model).unwrap(), Some(next_id));
+    crop.phase = SectionPhase::Pinned { phase: old_latest };
+    assert_eq!(crop.resolve_phase(&model).unwrap(), Some(old_latest));
+    for invalid in [Id::new(), Id(Default::default())] {
+        crop.phase = SectionPhase::Pinned { phase: invalid };
+        assert!(
+            crop.resolve_phase(&model)
+                .unwrap_err()
+                .to_string()
+                .contains("elevation target phase")
+        );
+    }
+    let wire = serde_json::to_value(crop).unwrap();
+    for phase in [
+        json!(null),
+        json!({"mode":"latest","phase":next_id}),
+        json!({"mode":"legacy_unphased","extra":true}),
+        json!({"mode":"pinned"}),
+        json!({"mode":"pinned","phase":next_id,"extra":true}),
+        json!({"mode":"Latest"}),
+    ] {
+        let mut bad = wire.clone();
+        bad["phase"] = phase;
+        assert!(serde_json::from_value::<ElevationViewSettings>(bad).is_err());
+    }
+    crop.phase = SectionPhase::Pinned { phase: next_id };
+    let mut parameters =
+        ViewParams::floor_plan("Orphan elevation", *model.levels.keys().next().unwrap());
+    parameters.kind = ViewKind::Elevation;
+    parameters.level = None;
+    parameters.plan = None;
+    parameters.elevation = Some(crop);
+    let view = View::new("core.view", parameters);
+    model.views.insert(view.id(), view);
+    model.validate().unwrap();
+    model.phases.remove(&next_id);
+    assert!(
+        model
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("elevation target phase")
+    );
 }

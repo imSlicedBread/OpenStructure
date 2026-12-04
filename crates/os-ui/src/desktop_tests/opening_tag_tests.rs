@@ -1623,6 +1623,117 @@ fn opening_tag_real_frames_invalid_release_escape_and_stale_cancel_through_relea
 }
 
 #[test]
+fn opening_tag_phase_presets_apply_undo_and_update_canvas_sheet_and_pdf_at_both_dpis() {
+    use os_model::{ElementLifecycle, OpeningTagLabelPreset};
+    use os_render::sheet::PaperMarkKind;
+
+    for (size, scale) in PROFILES {
+        let (mut h, view, opening) = setup(size, scale);
+        let model = h.app.editor.document.model();
+        let existing = model.existing_phase().unwrap();
+        let target = model.views[&view]
+            .parameters
+            .plan
+            .unwrap()
+            .target_phase
+            .unwrap();
+        let host = model.openings[&opening].parameters.host;
+        let lifecycle = |element, demolished_in| Command::SetElementLifecycle {
+            element,
+            lifecycle: ElementLifecycle {
+                created_in: existing,
+                demolished_in,
+            },
+        };
+        h.app
+            .editor
+            .commands(
+                "Set existing door and host",
+                vec![lifecycle(host, None), lifecycle(opening, None)],
+            )
+            .unwrap();
+        h.settle_plan();
+        let tag = place(&mut h, view, opening);
+        h.app.properties_fraction = 0.45;
+        h.app.select(Some(tag));
+        h.frame(vec![]);
+        let mut current = "Full";
+        for (option, preset, expected) in [
+            (
+                "Created in",
+                OpeningTagLabelPreset::CreatedPhase,
+                "Existing",
+            ),
+            (
+                "Demolished in",
+                OpeningTagLabelPreset::DemolishedPhase,
+                "No demolition",
+            ),
+            (
+                "Phase status",
+                OpeningTagLabelPreset::PhaseStatus,
+                "Existing",
+            ),
+        ] {
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            h.reveal_property(current);
+            h.click(current);
+            let row = h
+                .visible_text_rect(option)
+                .unwrap_or_else(|| panic!("{option} is clipped at scale {scale}"));
+            h.click_at(row.center());
+            assert_eq!(h.app.editor.document.model(), &before);
+            h.reveal_property("Apply tag label");
+            h.click("Apply tag label");
+            h.settle_plan();
+            assert_eq!(
+                h.app.editor.document.model().opening_tags[&tag]
+                    .parameters
+                    .label_preset,
+                preset
+            );
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            assert_eq!(tag_graphic(&h, view).label, expected);
+            assert_eq!(canvas_text(&h, expected), 1);
+            current = option;
+            if preset == OpeningTagLabelPreset::DemolishedPhase {
+                h.app.history(false);
+                h.settle_plan();
+                assert_eq!(h.app.editor.document.model(), &before);
+                assert_eq!(tag_graphic(&h, view).label, "Existing");
+                h.app.history(true);
+                h.settle_plan();
+                assert_eq!(tag_graphic(&h, view).label, "No demolition");
+            }
+        }
+        let saved_tag = h.app.editor.document.model().opening_tags[&tag].clone();
+        h.app
+            .editor
+            .command(
+                "Demolish door at the plan phase",
+                lifecycle(opening, Some(target)),
+            )
+            .unwrap();
+        h.settle_plan();
+        assert_eq!(canvas_text(&h, "Demolished"), 1);
+        assert_eq!(h.app.editor.document.model().opening_tags[&tag], saved_tag);
+        h.app.create_sheet_from_active_view();
+        h.settle_plan();
+        let page = h.app.sheet_page().unwrap();
+        assert!(page.marks().iter().any(|m| m.clip.is_some()
+            && matches!(&m.kind,
+            PaperMarkKind::Text {text,..} if text == "Demolished")));
+        let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+        let hex: String = "Demolished".bytes().map(|b| format!("{b:02X}")).collect();
+        assert!(pdf.contains(&format!("<{hex}> Tj")));
+    }
+}
+
+#[test]
 fn opening_tag_browser_focus_properties_position_delete_and_orphan_access() {
     for (size, scale) in PROFILES {
         let (mut h, view, opening) = setup(size, scale);
@@ -1646,10 +1757,7 @@ fn opening_tag_browser_focus_properties_position_delete_and_orphan_access() {
         assert_eq!(h.app.plans.active, Some(view));
         h.settle_plan();
         h.frame(vec![]);
-        assert!(
-            h.visible_text_rect("Opening tag · live instance, type and dimensions")
-                .is_some()
-        );
+        assert!(h.visible_text_rect("Opening tag · live label").is_some());
         let original = h.app.editor.document.model().clone();
         let history = h.app.editor.document.history_stats();
         h.click("Full");

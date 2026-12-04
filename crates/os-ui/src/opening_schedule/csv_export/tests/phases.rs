@@ -1,14 +1,6 @@
 use super::*;
 use os_model::{ElementLifecycle, PhaseFilter, PhaseStatus, SchedulePhase};
 
-const FILTERS: [PhaseFilter; 5] = [
-    PhaseFilter::ShowAll,
-    PhaseFilter::ShowExisting,
-    PhaseFilter::ShowNew,
-    PhaseFilter::ShowDemolished,
-    PhaseFilter::ShowTemporary,
-];
-
 #[test]
 fn phased_schedule_window_renders_only_openings_and_hosts_allowed_by_the_filter() {
     for (size, scale) in [
@@ -173,6 +165,7 @@ fn schedule_phases_statuses_hosts_categories_and_report_parity() {
         (Future, Future, false),
         (PreviouslyDemolished, PreviouslyDemolished, false),
         (Existing, New, false),
+        (Existing, Demolished, false),
         (New, Existing, true),
         (Demolished, Existing, true),
         (Temporary, Existing, true),
@@ -231,7 +224,7 @@ fn schedule_phases_statuses_hosts_categories_and_report_parity() {
         ScheduleCategory::Window,
         ScheduleCategory::All,
     ] {
-        for filter in FILTERS {
+        for &filter in PhaseFilter::PRESETS.iter() {
             let mut params = ScheduleParams::new("Phased", category);
             params.phase = SchedulePhase::PhaseAware {
                 target: Some(target),
@@ -246,7 +239,8 @@ fn schedule_phases_statuses_hosts_categories_and_report_parity() {
                 .filter(|(_, kind, host, opening)| {
                     (category == ScheduleCategory::All
                         || (category == ScheduleCategory::Door) == (*kind == OpeningKind::Door))
-                        && filter.includes(*host)
+                        && (filter.includes(*host)
+                            || (filter == PhaseFilter::ShowNewAndDemolished && *host == Existing))
                         && filter.includes(*opening)
                 })
                 .map(|(id, ..)| *id)

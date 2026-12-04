@@ -9,7 +9,7 @@ use os_plugin_host::plan_graphics::PlanRequest;
 use os_render::plan::{PlanContext, PlanDrawing};
 use std::{collections::BTreeMap, thread::JoinHandle, time::Duration};
 
-type Signature = (PlanContext, Vec<(String, Id)>);
+type Signature = (PlanContext, Option<Id>, Vec<(String, Id)>);
 #[derive(Default)]
 pub(super) struct Providers {
     signature: Option<Signature>,
@@ -34,7 +34,8 @@ impl Providers {
             .manifests()
             .filter_map(|m| editor.host.activation_id(&m.id).map(|a| (m.id.clone(), a)))
             .collect();
-        self.attempted && self.signature.as_ref() == Some(&(context, activations))
+        self.attempted
+            && self.signature.as_ref() == Some(&(context, editor.room_link_stamp(), activations))
     }
     pub fn busy(&self) -> bool {
         self.batch.is_some() || self.pending.is_some()
@@ -56,6 +57,7 @@ impl Providers {
         let signature = context.map(|c| {
             (
                 c,
+                editor.room_link_stamp(),
                 editor
                     .host
                     .manifests()

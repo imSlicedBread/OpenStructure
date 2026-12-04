@@ -125,7 +125,8 @@ named_parameters!(
     plan,
     section,
     elevation,
-    facade
+    facade,
+    perspective
 );
 named_parameters!(WallParams, path, thickness, height, level, material);
 named_parameters!(
@@ -196,6 +197,7 @@ impl Model {
     /// owned parameter fields must be added here when expanding the model schema.
     pub fn estimated_memory_bytes(&self) -> usize {
         let Model {
+            project_links,
             group_definitions,
             group_instances,
             text_notes,
@@ -254,6 +256,14 @@ impl Model {
             plugin_requirements,
         } = self;
         let mut estimate = Estimate(size_of::<Self>());
+        estimate.tree::<Id, ProjectLink>(project_links.len());
+        for link in project_links.values() {
+            estimate.header(&link.header);
+            estimate.add(link.parameters.relative_path.capacity());
+            estimate.add(link.parameters.source_sha256.capacity());
+            estimate.tree::<Id, Id>(link.parameters.phase_map.len());
+            estimate.tree::<Id, Option<Id>>(link.parameters.room_level_map.len());
+        }
         estimate.tree::<Id, GroupDefinition>(group_definitions.len());
         for definition in group_definitions.values() {
             estimate.header(&definition.header);
@@ -582,7 +592,7 @@ impl Model {
             estimate.add(
                 boundary_signature
                     .capacity()
-                    .saturating_mul(size_of::<(Id, bool)>()),
+                    .saturating_mul(size_of::<(RoomBoundarySource, bool)>()),
             );
         }
         entities!(grids, Grid);

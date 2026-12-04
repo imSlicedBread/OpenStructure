@@ -123,6 +123,44 @@ fn apertures_frames_and_panels_keep_station_direction_after_rotation_and_reversa
 }
 
 #[test]
+fn elevation_scope_keeps_host_void_and_panel_for_only_the_selected_replacement() {
+    let (mut model, host, old, _) = fixture();
+    let mut parameters = model.openings[&old].parameters.clone();
+    parameters.width_override = Some(1.25);
+    parameters.sill_override = Some(0.5);
+    let new = Opening::new("opening", parameters);
+    let replacement = new.id();
+    model.openings.insert(replacement, new);
+    let source = model.clone();
+
+    assert!(ElevationSnapshot::capture(&model, host, true).is_err());
+    assert!(
+        ElevationSnapshot::capture_scoped(&model, host, true, &BTreeSet::from([replacement]))
+            .is_err()
+    );
+    for (visible, excluded, end, base) in
+        [(old, replacement, 4., 11.), (replacement, old, 3.25, 10.5)]
+    {
+        let scope = BTreeSet::from([host, visible]);
+        for left in [false, true] {
+            let snapshot = ElevationSnapshot::capture_scoped(&model, host, left, &scope).unwrap();
+            assert_eq!(snapshot.wall.openings.len(), 1);
+            let lines = snapshot.derive().unwrap();
+            assert!(lines.iter().any(|line| line.entity == visible));
+            assert!(lines.iter().all(|line| line.entity != excluded));
+            assert!(has(&lines, host, (2., base), (end, base)));
+        }
+    }
+    let bare = ElevationSnapshot::capture_scoped(&model, host, true, &BTreeSet::from([host]))
+        .unwrap()
+        .derive()
+        .unwrap();
+    assert_eq!(bare.len(), 4);
+    assert!(bare.iter().all(|line| line.entity == host));
+    assert_eq!(model, source);
+}
+
+#[test]
 fn compound_faces_keep_only_observed_layer_material() {
     let (mut model, host, _, _) = fixture();
     model.openings.clear();

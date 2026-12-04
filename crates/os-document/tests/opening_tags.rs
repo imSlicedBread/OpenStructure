@@ -297,3 +297,115 @@ fn opening_tag_room_edits_invalidate_and_room_deletion_retains_orphan_view_delet
     assert!(doc.redo());
     assert!(!doc.model().views.contains_key(&tag.parameters.view));
 }
+
+#[test]
+fn created_phase_tag_follows_effective_creation_and_phase_rename_through_history() {
+    let (mut model, mut tag) = setup_model();
+    let first = model.existing_phase().unwrap();
+    tag.parameters.label_preset = OpeningTagLabelPreset::CreatedPhase;
+    model.opening_tags.insert(tag.id(), tag.clone());
+    let mut doc = Document::from_model(model).unwrap();
+    let before = doc.model().clone();
+    let original = tag.parameters.label(doc.model());
+    let mut parameters = doc.model().phases[&first].parameters.clone();
+    parameters.name = "Survey existing".into();
+    let commands = vec![Command::UpdatePhase {
+        id: first,
+        parameters,
+    }];
+    let preview = doc.preview_commands(commands.clone()).unwrap();
+    assert_eq!(
+        tag.parameters.label(&preview),
+        ("Survey existing".into(), None)
+    );
+    assert_eq!(doc.model(), &before);
+    doc.execute("Rename phase", commands).unwrap();
+    assert_eq!(doc.model().opening_tags[&tag.id()], tag);
+    assert_eq!(
+        tag.parameters.label(doc.model()),
+        ("Survey existing".into(), None)
+    );
+    assert!(doc.undo());
+    assert_eq!(tag.parameters.label(doc.model()), original);
+    assert!(doc.redo());
+    assert_eq!(
+        tag.parameters.label(doc.model()),
+        ("Survey existing".into(), None)
+    );
+}
+
+#[test]
+fn phase_tag_lifecycle_and_plan_target_labels_are_live_atomic_and_undoable() {
+    for preset in [
+        OpeningTagLabelPreset::DemolishedPhase,
+        OpeningTagLabelPreset::PhaseStatus,
+    ] {
+        let (mut model, mut tag) = setup_model();
+        let first = model.existing_phase().unwrap();
+        let target = model.latest_phase().unwrap();
+        model
+            .views
+            .get_mut(&tag.parameters.view)
+            .unwrap()
+            .parameters
+            .plan
+            .as_mut()
+            .unwrap()
+            .target_phase = Some(target);
+        tag.parameters.label_preset = preset;
+        model.opening_tags.insert(tag.id(), tag.clone());
+        let mut doc = Document::from_model(model).unwrap();
+        let before = doc.model().clone();
+        let original = tag.parameters.label(doc.model());
+        let commands = vec![Command::SetElementLifecycle {
+            element: tag.parameters.opening,
+            lifecycle: ElementLifecycle {
+                created_in: first,
+                demolished_in: Some(target),
+            },
+        }];
+        let preview = doc.preview_commands(commands.clone()).unwrap();
+        assert_eq!(doc.model(), &before);
+        let expected = if preset == OpeningTagLabelPreset::DemolishedPhase {
+            doc.model().phases[&target].parameters.name.clone()
+        } else {
+            "Demolished".into()
+        };
+        assert_eq!(tag.parameters.label(&preview), (expected.clone(), None));
+        doc.execute("Demolish opening", commands).unwrap();
+        assert_eq!(doc.model().opening_tags[&tag.id()], tag);
+        assert_eq!(tag.parameters.label(doc.model()), (expected.clone(), None));
+        assert!(doc.undo());
+        assert_eq!(tag.parameters.label(doc.model()), original);
+        assert!(doc.redo());
+        assert_eq!(tag.parameters.label(doc.model()), (expected.clone(), None));
+        assert_atomic_rejection(
+            &mut doc,
+            vec![Command::SetElementLifecycle {
+                element: tag.parameters.opening,
+                lifecycle: ElementLifecycle {
+                    created_in: target,
+                    demolished_in: Some(first),
+                },
+            }],
+        );
+        if preset == OpeningTagLabelPreset::PhaseStatus {
+            let mut parameters = doc.model().views[&tag.parameters.view].parameters.clone();
+            parameters.plan.as_mut().unwrap().target_phase = None;
+            doc.execute(
+                "Unpin plan",
+                vec![Command::UpdateView {
+                    id: tag.parameters.view,
+                    parameters,
+                }],
+            )
+            .unwrap();
+            assert_eq!(
+                tag.parameters.label(doc.model()),
+                ("No target phase".into(), None)
+            );
+            assert!(doc.undo());
+            assert_eq!(tag.parameters.label(doc.model()), (expected, None));
+        }
+    }
+}

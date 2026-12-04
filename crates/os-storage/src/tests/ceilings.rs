@@ -219,7 +219,11 @@ fn native_ceiling_save_reopen_preserves_identity_room_source_and_geometry() {
             ceiling_material: None,
             level,
             seed: Point2::new(1.0, 1.0),
-            boundary_signature: vec![(Id::new(), true), (Id::new(), true), (Id::new(), false)],
+            boundary_signature: os_model::host_room_boundary_signature(&[
+                (Id::new(), true),
+                (Id::new(), true),
+                (Id::new(), false),
+            ]),
         },
     );
     let room_id = room.id();

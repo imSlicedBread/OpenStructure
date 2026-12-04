@@ -101,6 +101,13 @@ impl ScheduleNumericOperator {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScheduleFilter {
+    CreatedIn {
+        phase: Id,
+    },
+    DemolishedIn {
+        #[serde(deserialize_with = "Option::deserialize")]
+        phase: Option<Id>,
+    },
     Text {
         field: ScheduleTextField,
         operator: ScheduleTextOperator,
@@ -114,6 +121,14 @@ pub enum ScheduleFilter {
 }
 
 impl ScheduleFilter {
+    pub fn referenced_phase(&self) -> Option<Id> {
+        match self {
+            Self::CreatedIn { phase } => Some(*phase),
+            Self::DemolishedIn { phase } => *phase,
+            Self::Text { .. } | Self::Numeric { .. } => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Text {
@@ -132,6 +147,7 @@ impl ScheduleFilter {
                     && !value.chars().any(char::is_control),
                 "schedule filter text must be trimmed and at most 256 bytes without control characters; only Mark equality comparisons can use an empty value",
             ),
+            Self::CreatedIn { .. } | Self::DemolishedIn { .. } => Ok(()),
             Self::Numeric { value, .. } => ensure(
                 value.is_finite(),
                 "schedule filter threshold must be finite metres",
@@ -165,6 +181,8 @@ pub enum ScheduleColumn {
     CeilingFinish,
     Area,
     EnclosureStatus,
+    CreatedIn,
+    DemolishedIn,
 }
 
 impl ScheduleColumn {
@@ -188,7 +206,7 @@ impl ScheduleColumn {
         Self::Sill,
         Self::Id,
     ];
-    pub const OPENING: [Self; 9] = [
+    pub const OPENING: [Self; 11] = [
         Self::Mark,
         Self::Name,
         Self::Type,
@@ -198,11 +216,15 @@ impl ScheduleColumn {
         Self::Height,
         Self::Sill,
         Self::Id,
+        Self::CreatedIn,
+        Self::DemolishedIn,
     ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Name => "Instance / name",
             Self::Mark => "Mark",
+            Self::CreatedIn => "Created in",
+            Self::DemolishedIn => "Demolished in",
             Self::Type => "Type",
             Self::Level => "Level",
             Self::Host => "Host wall",
@@ -232,10 +254,12 @@ pub enum ScheduleSort {
     LevelNumber,
     Number,
     Area,
+    CreatedIn,
+    DemolishedIn,
 }
 impl ScheduleSort {
     pub const ROOM: [Self; 4] = [Self::LevelNumber, Self::Number, Self::Name, Self::Area];
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::LevelKindName,
         Self::Name,
         Self::Mark,
@@ -243,6 +267,8 @@ impl ScheduleSort {
         Self::Width,
         Self::Height,
         Self::Sill,
+        Self::CreatedIn,
+        Self::DemolishedIn,
     ];
 }
 
@@ -290,6 +316,20 @@ impl SchedulePhase {
 }
 
 impl ScheduleParams {
+    pub fn validate_phase_filters(&self, model: &Model) -> Result<()> {
+        for phase in self
+            .filters
+            .iter()
+            .filter_map(ScheduleFilter::referenced_phase)
+        {
+            ensure(
+                model.phases.contains_key(&phase),
+                "schedule lifecycle filter references a missing phase",
+            )?;
+        }
+        Ok(())
+    }
+
     /// UI creation pins the current latest UUID; generic construction is unphased.
     pub fn new_for_model(
         name: impl Into<String>,
@@ -395,6 +435,7 @@ pub(crate) fn validate(model: &Model) -> Result<()> {
     for schedule in model.schedules.values() {
         schedule.parameters.validate()?;
         schedule.parameters.phase.resolve(model)?;
+        schedule.parameters.validate_phase_filters(model)?;
         ensure(
             names.insert(schedule.parameters.name.to_lowercase()),
             "schedule names must be unique ignoring case",

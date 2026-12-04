@@ -22,6 +22,15 @@ fn advance_headers(value: &mut Value) {
     }
     value["schema_version"] = SCHEMA_VERSION.into();
     common::current_native_headers(value);
+    for view in value["views"].as_object_mut().unwrap().values_mut() {
+        if let Some(elevation) = view["parameters"]
+            .get_mut("elevation")
+            .filter(|v| !v.is_null())
+        {
+            elevation["schema_version"] = 2.into();
+            elevation["phase"] = json!({"mode":"legacy_unphased"});
+        }
+    }
 }
 
 #[test]
@@ -166,6 +175,7 @@ fn document() -> (Document, Id, Id) {
     let view = View::new(
         "core.view",
         ViewParams {
+            perspective: None,
             drafting: None,
             name: "Right elevation".into(),
             kind: ViewKind::Elevation,
@@ -262,7 +272,7 @@ fn elevation_and_sheet_save_reopen_live_curved_and_deleted_hosts_without_derived
                 .as_object()
                 .unwrap()
                 .len(),
-            7
+            8
         );
     }
 }
@@ -275,7 +285,7 @@ fn malformed_current_elevation_settings_reject_before_adoption() {
         let mut value = original.clone();
         let parameters = &mut value["views"][view.to_string()]["parameters"];
         match case {
-            0 => parameters["elevation"]["schema_version"] = 2.into(),
+            0 => parameters["elevation"]["schema_version"] = 1.into(),
             1 => parameters["elevation"]["side"] = "Back".into(),
             2 => parameters["elevation"]["max_station"] = (-1.0).into(),
             3 => parameters["elevation"]["top_elevation"] = 1e20.into(),
@@ -291,6 +301,173 @@ fn malformed_current_elevation_settings_reject_before_adoption() {
         }
         let before = value.clone();
         assert!(migrate(&mut value, SCHEMA_VERSION).is_err(), "{case}");
+        assert_eq!(value, before);
+    }
+}
+
+fn schema88_elevation() -> (Value, Id) {
+    let (document, _, view) = document();
+    let mut value = serde_json::to_value(document.model()).unwrap();
+    value["schema_version"] = 88.into();
+    for (name, data) in value.as_object_mut().unwrap() {
+        if name == "project" {
+            data["header"]["schema_version"] = 88.into();
+        } else if name != "extensions"
+            && let Some(map) = data.as_object_mut()
+        {
+            for entity in map.values_mut().filter(|v| v.get("header").is_some()) {
+                entity["header"]["schema_version"] = 88.into();
+            }
+        }
+    }
+    common::remove_perspective_settings(&mut value);
+    let elevation = &mut value["views"][view.to_string()]["parameters"]["elevation"];
+    elevation["schema_version"] = 1.into();
+    elevation.as_object_mut().unwrap().remove("phase");
+    (value, view)
+}
+
+#[test]
+fn schema88_elevation_upgrade_is_strict_legacy_and_preserves_authored_and_opaque_data() {
+    let (mut value, view) = schema88_elevation();
+    value["project"]["header"]["properties"]["opaque_elevation"] =
+        json!({"schema_version":1,"phase":{"mode":"future"}});
+    let before = value.clone();
+    migrate(&mut value, 88).unwrap();
+    let key = view.to_string();
+    let elevation = &value["views"][&key]["parameters"]["elevation"];
+    assert_eq!(elevation["schema_version"], 2);
+    assert_eq!(elevation["phase"], json!({"mode":"legacy_unphased"}));
+    for (key, old) in before["views"][&key]["parameters"]["elevation"]
+        .as_object()
+        .unwrap()
+    {
+        if key != "schema_version" {
+            assert_eq!(&elevation[key], old);
+        }
+    }
+    assert_eq!(
+        value["project"]["header"]["properties"],
+        before["project"]["header"]["properties"]
+    );
+    assert_eq!(value["extensions"], before["extensions"]);
+    assert_eq!(value["schema_version"], SCHEMA_VERSION);
+    let model: Model = serde_json::from_value(value).unwrap();
+    model.validate().unwrap();
+    for phase in [
+        json!(null),
+        json!({"mode":"legacy_unphased"}),
+        json!({"mode":"latest"}),
+    ] {
+        let mut bad = before.clone();
+        bad["views"][&key]["parameters"]["elevation"]["phase"] = phase;
+        let original = bad.clone();
+        assert!(migrate(&mut bad, 88).is_err());
+        assert_eq!(bad, original);
+    }
+    for (field, invalid) in [
+        ("schema_version", json!(2)),
+        ("unknown", json!(true)),
+        ("host", json!(null)),
+        ("top_elevation", json!(-100)),
+    ] {
+        let mut bad = before.clone();
+        bad["views"][&key]["parameters"]["elevation"][field] = invalid;
+        let original = bad.clone();
+        assert!(migrate(&mut bad, 88).is_err());
+        assert_eq!(bad, original);
+    }
+}
+
+#[test]
+fn elevation_phase_roundtrip_and_pinned_deletion_are_atomic() {
+    let (mut document, _, view) = document();
+    let phase = new_phase("Elevation-only pin", document.model().phases.len() as u32);
+    let phase_id = phase.id();
+    document
+        .execute("Add phase", vec![Command::AddPhase(phase)])
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("elevation-phases.osb");
+    for mode in [
+        SectionPhase::LegacyUnphased,
+        SectionPhase::Latest,
+        SectionPhase::Pinned { phase: phase_id },
+    ] {
+        let mut parameters = document.model().views[&view].parameters.clone();
+        parameters.elevation.as_mut().unwrap().phase = mode;
+        document
+            .execute(
+                "Elevation phase",
+                vec![Command::UpdateView {
+                    id: view,
+                    parameters,
+                }],
+            )
+            .unwrap();
+        ZipJsonStorage.save(&document, &path).unwrap();
+        let opened = ZipJsonStorage.open(&path).unwrap();
+        assert_eq!(opened.model(), document.model());
+    }
+    let before = document.model().clone();
+    let revision = document.revision();
+    let history = document.history_stats();
+    assert!(
+        document
+            .execute("Remove pinned", vec![Command::RemovePhase(phase_id)])
+            .unwrap_err()
+            .to_string()
+            .contains("elevation target phase")
+    );
+    assert_eq!(document.model(), &before);
+    assert_eq!(document.revision(), revision);
+    assert_eq!(document.history_stats(), history);
+    // Final-graph validation permits releasing the pin and deleting in one transaction.
+    let mut parameters = document.model().views[&view].parameters.clone();
+    parameters.elevation.as_mut().unwrap().phase = SectionPhase::Latest;
+    document
+        .execute(
+            "Unpin and remove",
+            vec![
+                Command::RemovePhase(phase_id),
+                Command::UpdateView {
+                    id: view,
+                    parameters,
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        document.model().views[&view]
+            .parameters
+            .elevation
+            .unwrap()
+            .resolve_phase(document.model())
+            .unwrap(),
+        document.model().latest_phase()
+    );
+}
+
+#[test]
+fn current_elevation_phase_wire_rejects_missing_unknown_and_invalid_pins_atomically() {
+    let (document, _, view) = document();
+    let original = serde_json::to_value(document.model()).unwrap();
+    for phase in [
+        None,
+        Some(json!(null)),
+        Some(json!({"mode":"pinned"})),
+        Some(json!({"mode":"pinned","phase":Id::new()})),
+        Some(json!({"mode":"latest","extra":true})),
+    ] {
+        let mut value = original.clone();
+        let elevation = &mut value["views"][view.to_string()]["parameters"]["elevation"];
+        if let Some(phase) = phase {
+            elevation["phase"] = phase;
+        } else {
+            elevation.as_object_mut().unwrap().remove("phase");
+        }
+        let before = value.clone();
+        assert!(migrate(&mut value, SCHEMA_VERSION).is_err());
         assert_eq!(value, before);
     }
 }

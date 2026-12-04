@@ -2,7 +2,7 @@
 //! Opening resize gestures use station/project-elevation coordinates, not plan XY.
 use super::*;
 use crate::opening_tools::OpeningDraft;
-use os_model::{ElevationSide, ElevationViewSettings};
+use os_model::{ElevationSide, ElevationViewSettings, SectionPhase};
 
 #[path = "elevation_move.rs"]
 mod movement;
@@ -82,9 +82,14 @@ impl DesktopApp {
     }
 
     pub(super) fn open_wall_elevation(&mut self, host: Id, side: ElevationSide) {
+        let phase = self
+            .pinned_plan_phase()
+            .map_or(SectionPhase::LegacyUnphased, |(_, phase)| {
+                SectionPhase::Pinned { phase }
+            });
         match self
             .editor
-            .create_wall_elevation("Wall elevation", host, side)
+            .create_wall_elevation_at_phase("Wall elevation", host, side, phase)
         {
             Ok(id) => {
                 self.focus_plan(Some(id));
@@ -186,7 +191,7 @@ impl DesktopApp {
                 self.plans.elevation.dimension = None;
                 self.begin_opening(None);
             }
-            if ui.button("Elevation crop").clicked()
+            if ui.button("Elevation settings").clicked()
                 && let Some((id, settings)) = self.active_elevation()
             {
                 match self.editor.native_elevation_context(id) {
@@ -196,8 +201,46 @@ impl DesktopApp {
             }
             ui.label("Station → / project elevation ↑ (m)");
         });
+    }
+
+    pub(super) fn elevation_settings_panel(&mut self, ui: &mut egui::Ui) {
         if let Some((context, mut settings)) = self.plans.elevation.crop.take() {
             let mut close = false;
+            ui.horizontal(|ui| {
+                let model = self.editor.document.model();
+                let label = match settings.phase {
+                    SectionPhase::LegacyUnphased => "All phases",
+                    SectionPhase::Latest => "Latest phase",
+                    SectionPhase::Pinned { phase } => model
+                        .phases
+                        .get(&phase)
+                        .map_or("Missing phase", |p| p.parameters.name.as_str()),
+                };
+                ui.label("Elevation phase");
+                egui::ComboBox::from_id_salt("linked_elevation_phase")
+                    .width(152.)
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut settings.phase,
+                            SectionPhase::LegacyUnphased,
+                            "All phases",
+                        );
+                        ui.selectable_value(
+                            &mut settings.phase,
+                            SectionPhase::Latest,
+                            "Latest phase",
+                        );
+                        for phase in model.ordered_phases() {
+                            ui.selectable_value(
+                                &mut settings.phase,
+                                SectionPhase::Pinned { phase: phase.id() },
+                                format!("Pin to {}", phase.parameters.name),
+                            );
+                        }
+                    });
+            });
             ui.horizontal_wrapped(|ui| {
                 for (label, value) in [
                     ("Start", &mut settings.min_station),
@@ -210,19 +253,22 @@ impl DesktopApp {
                 }
                 ui.selectable_value(&mut settings.side, ElevationSide::Left, "Left side");
                 ui.selectable_value(&mut settings.side, ElevationSide::Right, "Right side");
-                if ui.button("Apply crop").clicked() {
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Apply elevation settings").clicked() {
                     let result = (|| {
                         os_core::ensure(
                             self.editor.native_elevation_context(context.view_id)? == context,
                             "Elevation settings changed",
                         )?;
                         settings.validate()?;
+                        settings.resolve_phase(self.editor.document.model())?;
                         let mut parameters = self.editor.document.model().views[&context.view_id]
                             .parameters
                             .clone();
                         parameters.elevation = Some(settings);
                         self.editor.command(
-                            "Update elevation crop",
+                            "Update elevation settings",
                             Command::UpdateView {
                                 id: context.view_id,
                                 parameters,
@@ -230,9 +276,9 @@ impl DesktopApp {
                         )
                     })();
                     close = result.is_ok();
-                    self.report(result, "Elevation crop updated.");
+                    self.report(result, "Elevation settings updated.");
                 }
-                close |= ui.button("Cancel crop").clicked();
+                close |= ui.button("Cancel elevation settings").clicked();
             });
             if !close {
                 self.plans.elevation.crop = Some((context, settings));

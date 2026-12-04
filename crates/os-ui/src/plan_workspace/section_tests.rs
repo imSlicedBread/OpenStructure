@@ -302,6 +302,25 @@ fn section_settings_real_numeric_apply_history_cancel_and_stale_authority_both_d
         h.click(h.point(Point2::new(18., 20.)));
         h.click(h.point(Point2::new(22., 20.)));
         assert_eq!(h.app.editor.document.model(), &original);
+        let plan_phase = original.views[&h.view]
+            .parameters
+            .plan
+            .unwrap()
+            .target_phase
+            .unwrap();
+        assert_eq!(
+            h.app
+                .plans
+                .section_placement
+                .as_ref()
+                .unwrap()
+                .settings
+                .unwrap()
+                .phase,
+            os_model::SectionPhase::Pinned { phase: plan_phase }
+        );
+        h.action("New Construction");
+        h.action("Pin to Existing");
         h.number("Depth", "7.5");
         h.number("Scale 1:", "50");
         let draft = h
@@ -312,6 +331,12 @@ fn section_settings_real_numeric_apply_history_cancel_and_stale_authority_both_d
             .unwrap()
             .settings
             .unwrap();
+        assert_eq!(
+            draft.phase,
+            os_model::SectionPhase::Pinned {
+                phase: original.ordered_phases()[0].id()
+            }
+        );
         assert_eq!(draft.far_depth, 7.5);
         assert_eq!(draft.scale_denominator, 50.);
         h.action("Apply section");
@@ -321,6 +346,8 @@ fn section_settings_real_numeric_apply_history_cancel_and_stale_authority_both_d
         let saved = h.app.editor.document.model().clone();
         let history = h.app.editor.document.history_stats().undo_entries;
         h.action("Section settings");
+        h.action("Existing");
+        h.action("Latest phase");
         h.number("Crop start", "-1.25");
         h.number("Top", "6.5");
         assert_eq!(h.app.editor.document.model(), &saved);
@@ -330,6 +357,7 @@ fn section_settings_real_numeric_apply_history_cancel_and_stale_authority_both_d
         assert_eq!(h.app.plans.active, Some(id));
         let edited = h.app.editor.document.model().clone();
         let s = edited.views[&id].parameters.section.unwrap();
+        assert_eq!(s.phase, os_model::SectionPhase::Latest);
         assert_eq!(s.min_station, -1.25);
         assert_eq!(s.top_elevation, 6.5);
         assert_eq!(s.side, os_model::ElevationSide::Right);

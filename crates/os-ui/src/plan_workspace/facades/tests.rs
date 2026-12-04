@@ -19,17 +19,19 @@ impl Harness {
     fn click(&mut self, label: &str) {
         self.frame(vec![]);
         let out = self.frame(vec![]);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
         let at = out
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
                 egui::Shape::Text(t) if t.galley.job.text == label => {
-                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    (screen.contains_rect(rect) && s.clip_rect.contains_rect(rect))
+                        .then_some(rect.center())
                 }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing action {label}"));
-        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size).contains(at));
         self.click_at(at);
     }
     fn click_at(&mut self, p: egui::Pos2) {
@@ -136,6 +138,13 @@ fn facade_real_egui_baseline_preview_settings_history_marker_picking_save_sheet_
         );
         let created = h.app.editor.document.model().clone();
         let settings = created.views[&view].parameters.facade.unwrap();
+        let pin = original.views[&plan]
+            .parameters
+            .plan
+            .unwrap()
+            .target_phase
+            .unwrap();
+        assert_eq!(settings.phase, SectionPhase::Pinned { phase: pin });
         h.app.editor.undo().unwrap();
         assert_eq!(h.app.editor.document.model(), &original);
         h.app.editor.redo().unwrap();
@@ -167,6 +176,8 @@ fn facade_real_egui_baseline_preview_settings_history_marker_picking_save_sheet_
         );
         h.click("Facade settings");
         let before = h.app.editor.document.model().clone();
+        h.click(&before.phases[&pin].parameters.name);
+        h.click("Latest phase");
         h.app
             .plans
             .facade
@@ -190,7 +201,15 @@ fn facade_real_egui_baseline_preview_settings_history_marker_picking_save_sheet_
             .far_depth = 20.;
         h.click("Apply facade");
         assert!(!h.app.status_error, "{}", h.app.status);
-        assert_eq!(h.app.editor.document.model().views[&view].id(), view);
+        let edited = h.app.editor.document.model().clone();
+        assert_eq!(
+            edited.views[&view].parameters.facade.unwrap().phase,
+            SectionPhase::Latest
+        );
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.editor.redo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &edited);
         h.settle();
         h.click("Facade settings");
         h.app
@@ -272,6 +291,165 @@ fn facade_real_egui_baseline_preview_settings_history_marker_picking_save_sheet_
         assert!(h.app.plans.facade.is_none());
         assert_eq!(h.app.editor.document.model(), &saved);
     }
+}
+
+#[test]
+fn facade_saved_phase_projects_only_the_physical_replacement_frame() {
+    use os_model::{
+        ElementLifecycle, Opening, OpeningDefinition, OpeningFamily, OpeningKind, OpeningParams,
+        OpeningType, OpeningTypeParams, WindowOperation, WindowPanePosition,
+    };
+
+    let (mut h, _, host) = fixture(egui::vec2(1000., 650.), 1.5);
+    let editor = &mut h.app.editor;
+    let model = editor.document.model();
+    let existing = model.existing_phase().unwrap();
+    let renovation = model.latest_phase().unwrap();
+    let ty = OpeningType::new(
+        "core.opening_type",
+        OpeningTypeParams {
+            name: "Facade window".into(),
+            kind: OpeningKind::Window,
+            width: 1.,
+            height: 1.,
+            sill: 1.,
+            window_operation: WindowOperation::Fixed,
+            pane_position: WindowPanePosition::Center,
+            family: OpeningFamily {
+                frame_width: 0.06,
+                ..Default::default()
+            },
+        },
+    );
+    let type_id = ty.id();
+    let window = |width_override| {
+        Opening::new(
+            "core.opening",
+            OpeningParams {
+                name: "Window".into(),
+                host,
+                offset: 2.,
+                definition: OpeningDefinition::Typed { type_id },
+                open_state: Default::default(),
+                width_override,
+                height_override: None,
+                sill_override: None,
+                pane_position_override: None,
+                lite_side_override: None,
+                hinge: Default::default(),
+                swing: Default::default(),
+            },
+        )
+    };
+    let old = window(None);
+    let new = window(Some(1.4));
+    let (old_id, new_id) = (old.id(), new.id());
+    let lifecycle = |element, created_in, demolished_in| Command::SetElementLifecycle {
+        element,
+        lifecycle: ElementLifecycle {
+            created_in,
+            demolished_in,
+        },
+    };
+    editor
+        .commands(
+            "Install replacement windows",
+            vec![
+                lifecycle(host, existing, None),
+                Command::AddOpeningType(ty),
+                Command::AddOpening(old),
+                lifecycle(old_id, existing, Some(renovation)),
+                Command::AddOpening(new),
+                lifecycle(new_id, renovation, None),
+            ],
+        )
+        .unwrap();
+    for (phase, present, absent, width) in [
+        (existing, old_id, new_id, 1.),
+        (renovation, new_id, old_id, 1.4),
+    ] {
+        let mut settings =
+            FacadeViewSettings::new(Point2::new(0., 5.), Point2::new(10., 5.), -1., 10.).unwrap();
+        settings.phase = SectionPhase::Pinned { phase };
+        let view = editor
+            .create_facade_view("Window facade", h.app.active_level, settings)
+            .unwrap();
+        let context = editor.native_facade_context(view).unwrap();
+        let drawing = editor.native_drawing(view).unwrap();
+        let lines = drawing.provider_lines(context).unwrap();
+        assert!(lines.iter().any(|l| l.entity == present));
+        assert!(lines.iter().all(|l| l.entity != absent));
+        for x in [2. + width, 2. + width - 0.06] {
+            assert!(lines.iter().any(|l| (l.start.x - x).abs() < 1e-7
+                && (l.end.x - x).abs() < 1e-7
+                && (l.end.y - l.start.y).abs() > 0.25));
+        }
+    }
+}
+
+#[test]
+fn facade_sheet_updates_when_its_saved_phase_moves_from_empty_to_built() {
+    let (mut h, _, wall) = fixture(egui::vec2(1000., 650.), 1.5);
+    let existing = h.app.editor.document.model().existing_phase().unwrap();
+    let mut settings =
+        FacadeViewSettings::new(Point2::new(0., 5.), Point2::new(10., 5.), -1., 10.).unwrap();
+    settings.phase = SectionPhase::Pinned { phase: existing };
+    let facade = h
+        .app
+        .editor
+        .create_facade_view("Before construction", h.app.active_level, settings)
+        .unwrap();
+    h.app.focus_plan(Some(facade));
+    h.settle();
+    let context = h.app.editor.native_facade_context(facade).unwrap();
+    assert!(
+        h.app
+            .editor
+            .native_drawing(facade)
+            .unwrap()
+            .provider_lines(context)
+            .unwrap()
+            .is_empty()
+    );
+    h.app.create_sheet_from_active_view();
+    h.settle();
+    let sheet = h.app.plans.active_sheet.unwrap();
+    let before = h.app.sheet_page().unwrap();
+
+    let mut parameters = h.app.editor.document.model().views[&facade]
+        .parameters
+        .clone();
+    parameters.facade.as_mut().unwrap().phase = SectionPhase::Latest;
+    h.app
+        .editor
+        .command(
+            "Show built facade",
+            Command::UpdateView {
+                id: facade,
+                parameters,
+            },
+        )
+        .unwrap();
+    h.settle();
+    assert_eq!(h.app.plans.active_sheet, Some(sheet));
+    let context = h.app.editor.native_facade_context(facade).unwrap();
+    assert!(
+        h.app
+            .editor
+            .native_drawing(facade)
+            .unwrap()
+            .provider_lines(context)
+            .unwrap()
+            .iter()
+            .any(|line| line.entity == wall)
+    );
+    assert_ne!(
+        h.app.sheet_page().unwrap().to_pdf().unwrap(),
+        before.to_pdf().unwrap()
+    );
+    h.app.editor.undo().unwrap();
+    h.settle();
+    assert_eq!(h.app.sheet_page().unwrap(), before);
 }
 
 #[test]

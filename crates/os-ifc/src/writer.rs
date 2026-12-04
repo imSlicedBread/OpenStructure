@@ -721,8 +721,52 @@ fn validate_supported_family(
     Ok(())
 }
 
+mod scope;
+
+fn validate_capture_budget(m: &Model) -> Result<()> {
+    ensure(
+        m.sites.len()
+            + m.buildings.len()
+            + m.levels.len()
+            + m.walls.len()
+            + m.floors.len()
+            + m.columns.len()
+            + m.stairs.len()
+            + m.ramps.len()
+            + m.railings.len()
+            + m.railing_types.len()
+            + m.grids.len()
+            + m.phases.len()
+            + m.element_lifecycles.len()
+            + m.openings.len()
+            + m.opening_types.len()
+            + m.length_parameters.len()
+            + m.wall_types.len()
+            + m.wall_types
+                .values()
+                .map(|ty| ty.parameters.layers.len())
+                .sum::<usize>()
+            < 3000,
+        "IFC subset supports fewer than 3000 spatial/wall/floor/column/flight/railing/grid/opening/type/layer/parameter/phase/lifecycle entities",
+    )?;
+    Ok(())
+}
+
+pub fn export_at_phase(m: &Model, target: Id) -> Result<Exchange<Vec<u8>>> {
+    export_scoped(m, Some(target))
+}
+
 pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
+    export_scoped(m, None)
+}
+
+fn export_scoped(m: &Model, target: Option<Id>) -> Result<Exchange<Vec<u8>>> {
     m.validate()?;
+    // Phase capture must not evade the whole-source subset bound.
+    if target.is_some() {
+        validate_capture_budget(m)?;
+    }
+    let scope = scope::Occurrences::capture(m, target)?;
     let evaluated_parameters = os_model::evaluate_parameters(&m.length_parameters)?;
     let resolved_types: BTreeMap<_, _> = m
         .opening_types
@@ -798,7 +842,11 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         }
     }
     let mut type_operations = BTreeMap::new();
-    for e in m.openings.values() {
+    for e in m
+        .openings
+        .values()
+        .filter(|opening| scope.includes(opening.id()))
+    {
         let p = m.resolve_opening(&e.parameters)?;
         validate_supported_family(&p.family, p.kind, p.type_id.is_some(), p.pane_position)?;
         if let Some(id) = p.type_id {
@@ -888,7 +936,12 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
                 .iter()
                 .filter_map(|accessory| accessory.material)
         }))
-        .chain(m.walls.values().filter_map(|wall| wall.parameters.material))
+        .chain(
+            m.walls
+                .values()
+                .filter(|wall| scope.includes(wall.id()))
+                .filter_map(|wall| wall.parameters.material),
+        )
         .chain(
             m.railing_types
                 .values()
@@ -897,21 +950,25 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         .chain(
             m.stairs
                 .values()
+                .filter(|flight| scope.includes(flight.id()))
                 .filter_map(|flight| flight.parameters.material),
         )
         .chain(
             m.ramps
                 .values()
+                .filter(|flight| scope.includes(flight.id()))
                 .filter_map(|flight| flight.parameters.material),
         )
         .chain(
             m.columns
                 .values()
+                .filter(|column| scope.includes(column.id()))
                 .filter_map(|column| column.parameters.material),
         )
         .chain(
             m.floors
                 .values()
+                .filter(|floor| scope.includes(floor.id()))
                 .filter_map(|floor| floor.parameters.material),
         )
         .chain(m.wall_types.values().flat_map(|ty| {
@@ -954,31 +1011,7 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
             "IFC Label names must not exceed 255 characters",
         )?;
     }
-    ensure(
-        m.sites.len()
-            + m.buildings.len()
-            + m.levels.len()
-            + m.walls.len()
-            + m.floors.len()
-            + m.columns.len()
-            + m.stairs.len()
-            + m.ramps.len()
-            + m.railings.len()
-            + m.railing_types.len()
-            + m.grids.len()
-            + m.phases.len()
-            + m.element_lifecycles.len()
-            + m.openings.len()
-            + m.opening_types.len()
-            + m.length_parameters.len()
-            + m.wall_types.len()
-            + m.wall_types
-                .values()
-                .map(|ty| ty.parameters.layers.len())
-                .sum::<usize>()
-            < 3000,
-        "IFC subset supports fewer than 3000 spatial/wall/floor/column/flight/railing/grid/opening/type/layer/parameter/phase/lifecycle entities",
-    )?;
+    validate_capture_budget(m)?;
     let mut warnings = Vec::new();
     if !m.openings.is_empty() {
         warnings.push("Hosted opening voids, filling identity/dimensions/orientation and supported shared type operations are exported. Filling Body tessellation preserves geometry at the authored pose, with one face set per solid. Supported typed component/cut profiles, host-cut mode, panel/pane depth, frame width/depth and window default alignment are preserved in type metadata, with explicit occurrence pane pins retained. Profile-cut voids, tessellation and surface styles carry the actual supported construction and authored-pose geometry. Other native parametric family semantics are omitted; tessellation alone does not preserve an editable native family. Keep the native .osb document.".into());
@@ -1061,6 +1094,12 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         warnings.push(
             "Extensible properties and additional named relationships are not exported.".into(),
         );
+    }
+    if let Some(target) = target {
+        warnings.push(format!(
+            "Physical phase snapshot: {} ({target}). Elements outside this phase, including dependents whose hosts are absent, are omitted; the full phase catalog and library metadata are retained. Keep the original .osb for all phases.",
+            m.phases[&target].parameters.name
+        ));
     }
     let mut w = Writer::default();
     for id in &referenced_materials {
@@ -1193,7 +1232,11 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         );
         entities.insert(e.id(), id);
     }
-    for floor in m.floors.values() {
+    for floor in m
+        .floors
+        .values()
+        .filter(|entity| scope.includes(entity.id()))
+    {
         let v = &floor.parameters;
         // Fail closed on native triangulation/extrusion ambiguity before emitting a slab.
         let top_z = m.levels[&v.level].parameters.elevation + v.top_offset;
@@ -1241,7 +1284,11 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         w.direct_material(slab, solid, v.material)?;
         w.check_budget()?;
     }
-    for column in m.columns.values() {
+    for column in m
+        .columns
+        .values()
+        .filter(|entity| scope.includes(entity.id()))
+    {
         let v = &column.parameters;
         os_geometry::columns::column_mesh(v, m.levels[&v.level].parameters.elevation)?;
         w.check_budget()?;
@@ -1277,7 +1324,11 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         w.direct_material(entity, solid, v.material)?;
         w.check_budget()?;
     }
-    for stair in m.stairs.values() {
+    for stair in m
+        .stairs
+        .values()
+        .filter(|entity| scope.includes(entity.id()))
+    {
         let v = &stair.parameters;
         let dims = v.dimensions_in(m)?;
         os_geometry::stairs::stair_mesh(
@@ -1313,7 +1364,11 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         placements.insert(stair.id(), placement);
         w.direct_material(entity, solid, v.material)?;
     }
-    for ramp in m.ramps.values() {
+    for ramp in m
+        .ramps
+        .values()
+        .filter(|entity| scope.includes(entity.id()))
+    {
         let v = &ramp.parameters;
         let dims = v.dimensions_in(m)?;
         os_geometry::ramps::ramp_mesh(
@@ -1377,7 +1432,11 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         w.check_budget()?;
     }
     let mut typed_railings: BTreeMap<Id, Vec<u32>> = BTreeMap::new();
-    for railing in m.railings.values() {
+    for railing in m
+        .railings
+        .values()
+        .filter(|entity| scope.includes(entity.id()))
+    {
         let v = &railing.parameters;
         v.validate_in(m)?;
         let material = m.railing_types[&v.railing_type].parameters.material;
@@ -1464,7 +1523,11 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         w.check_budget()?;
     }
     let mut typed_walls: BTreeMap<Id, Vec<u32>> = BTreeMap::new();
-    for e in m.walls.values() {
+    for e in m
+        .walls
+        .values()
+        .filter(|entity| scope.includes(entity.id()))
+    {
         let resolved = m.resolve_wall(e.id())?;
         let v = &resolved.parameters;
         let assignment = m.wall_type_assignments.get(&e.id());
@@ -1472,7 +1535,14 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
             v.path.is_straight(),
             "IFC export of circular walls is not supported; native save preserves the analytic path",
         )?;
-        let derived = os_geometry::walls::NativeWall::from_model(m, e.id())?;
+        let derived = match scope.members() {
+            Some(members) => os_geometry::walls::NativeWall::from_model_scoped(m, e.id(), members)?,
+            None => os_geometry::walls::NativeWall::from_model(m, e.id())?,
+        };
+        ensure(
+            !derived.has_overlapping_opening_stations(),
+            "IFC cannot export overlapping historical wall apertures together; export a physical phase",
+        )?;
         // IFC void relationships subtract from the complete, uncut wall body.
         let len = v.length();
         ensure(
@@ -1681,7 +1751,11 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         entities.insert(e.id(), id);
         w.type_materials(id, &e.parameters.family)?;
     }
-    for e in m.openings.values() {
+    for e in m
+        .openings
+        .values()
+        .filter(|entity| scope.includes(entity.id()))
+    {
         let v = m.resolve_opening(&e.parameters)?;
         let resolved_host = m.resolve_wall(v.host)?;
         let host = &resolved_host.parameters;
@@ -1795,7 +1869,7 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         let fills = m
             .openings
             .values()
-            .filter(|o| o.parameters.type_id() == Some(e.id()))
+            .filter(|o| scope.includes(o.id()) && o.parameters.type_id() == Some(e.id()))
             .map(|o| format!("#{}", entities[&o.id()]))
             .collect::<Vec<_>>()
             .join(",");
@@ -1843,43 +1917,56 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
             entities[&e.id()],
             &m.walls
                 .values()
-                .filter(|v| v.parameters.level == e.id())
+                .filter(|v| scope.includes(v.id()) && v.parameters.level == e.id())
                 .map(|v| entities[&v.id()])
                 .chain(
                     m.openings
                         .values()
-                        .filter(|o| m.walls[&o.parameters.host].parameters.level == e.id())
+                        .filter(|o| {
+                            scope.includes(o.id())
+                                && m.walls[&o.parameters.host].parameters.level == e.id()
+                        })
                         .map(|o| entities[&o.id()]),
                 )
                 .chain(
                     m.floors
                         .values()
-                        .filter(|floor| floor.parameters.level == e.id())
+                        .filter(|floor| {
+                            scope.includes(floor.id()) && floor.parameters.level == e.id()
+                        })
                         .map(|floor| entities[&floor.id()]),
                 )
                 .chain(
                     m.columns
                         .values()
-                        .filter(|column| column.parameters.level == e.id())
+                        .filter(|column| {
+                            scope.includes(column.id()) && column.parameters.level == e.id()
+                        })
                         .map(|column| entities[&column.id()]),
                 )
                 .chain(
                     m.stairs
                         .values()
-                        .filter(|flight| flight.parameters.lower_level == e.id())
+                        .filter(|flight| {
+                            scope.includes(flight.id()) && flight.parameters.lower_level == e.id()
+                        })
                         .map(|flight| entities[&flight.id()]),
                 )
                 .chain(
                     m.ramps
                         .values()
-                        .filter(|flight| flight.parameters.lower_level == e.id())
+                        .filter(|flight| {
+                            scope.includes(flight.id()) && flight.parameters.lower_level == e.id()
+                        })
                         .map(|flight| entities[&flight.id()]),
                 )
                 .chain(
                     m.railings
                         .values()
                         .filter(|railing| {
-                            m.stairs[&railing.parameters.stair].parameters.lower_level == e.id()
+                            scope.includes(railing.id())
+                                && m.stairs[&railing.parameters.stair].parameters.lower_level
+                                    == e.id()
                         })
                         .map(|railing| entities[&railing.id()]),
                 )
@@ -1889,6 +1976,9 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
     }
     // Only explicit native lifecycles are emitted; implicit Existing remains implicit.
     for (owner, lifecycle) in &m.element_lifecycles {
+        if !scope.includes(*owner) {
+            continue;
+        }
         let owner = *entities.get(owner).ok_or_else(|| {
             os_core::Error::Unsupported(
                 "IFC lifecycle owner has no exported wall, filling, floor, column, flight or railing".into(),
@@ -1926,3 +2016,6 @@ pub fn export(m: &Model) -> Result<Exchange<Vec<u8>>> {
         warnings,
     })
 }
+
+#[cfg(test)]
+mod phase_tests;

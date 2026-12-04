@@ -4,7 +4,12 @@
 //! away from zero). There is no nearest-face fallback. Overlaps and unsupported
 //! topology fail explicitly. Input order and endpoint reversal are immaterial.
 use os_core::{Id, Point2};
-use os_model::{WALL_DISPLAY_SAGITTA, WallPath};
+use os_model::RoomBoundarySource;
+
+#[path = "qualified_room_faces.rs"]
+mod qualified;
+use os_model::{WALL_DISPLAY_SAGITTA, WallPath, is_valid_room_boundary_signature};
+pub use qualified::{QualifiedRoomFaces, derive_qualified_path_faces};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const ROOM_TOLERANCE: f64 = 1e-6;
@@ -34,20 +39,33 @@ pub enum BoundaryDiagnostic {
 pub struct FaceKey(Vec<(Id, bool)>);
 
 impl FaceKey {
-    /// Reconstruct a persisted topology signature without a model dependency.
-    /// Rotation is canonicalized; directed sides must not be duplicated.
+    /// Reconstruct a persisted topology signature without deriving geometry.
+    /// Rotation is canonicalized, preserving each separated run of a directed side.
     pub fn from_signature(sides: &[(Id, bool)]) -> Option<Self> {
-        let unique: BTreeSet<_> = sides.iter().copied().collect();
-        (sides.len() >= 3
-            && sides.len() <= MAX_ROOM_SEGMENTS
-            && unique.len() == sides.len()
-            && sides.iter().all(|(id, _)| !id.0.is_nil()))
-        .then(|| cycle_key(sides.to_vec()))
+        is_valid_room_boundary_signature(sides).then(|| cycle_key(sides.to_vec()))
+    }
+
+    /// Persist a key from host-only topology. Qualified topology uses its source map instead.
+    pub fn host_signature(&self) -> os_model::RoomBoundarySignature {
+        os_model::host_room_boundary_signature(self.as_signature())
+    }
+
+    /// Recover raw geometry identity only when every persisted side belongs to the host.
+    pub fn from_host_signature(sides: &[(RoomBoundarySource, bool)]) -> Option<Self> {
+        if !(3..=MAX_ROOM_SEGMENTS).contains(&sides.len()) {
+            return None;
+        }
+        let raw = sides
+            .iter()
+            .map(|(source, forward)| Some((source.host_id()?, *forward)))
+            .collect::<Option<Vec<_>>>()?;
+        Self::from_signature(&raw)
     }
 
     /// Ordered `(boundary UUID, forward)` pairs. Model UUIDs are globally unique,
     /// so a wall and a room-separation line need no source-kind field here.
     /// Forward means lexicographically smaller quantized endpoint toward larger.
+    /// The same directed pair can appear in separate runs around a face.
     pub fn as_signature(&self) -> &[(Id, bool)] {
         &self.0
     }
@@ -240,21 +258,21 @@ fn complete_path_area(
     (area.is_finite() && area > ROOM_TOLERANCE * ROOM_TOLERANCE).then_some(area)
 }
 
-// Plan fills consume the expanded polygon and one UUID per logical boundary.
+// Curved rooms require at least three source paths and a bounded expanded polygon.
 fn check_curved_face(key: &FaceKey, vertices: usize) -> Result<(), BoundaryDiagnostic> {
     if vertices > MAX_FACE_VERTICES {
         return Err(BoundaryDiagnostic::ResourceLimit);
     }
     let sides = key.as_signature();
-    if sides.len() >= 3 {
-        let mut ids = BTreeSet::new();
-        if sides.len() > MAX_ROOM_SEGMENTS
-            || sides
-                .iter()
-                .any(|(id, _)| id.0.is_nil() || !ids.insert(*id))
-        {
-            return Err(BoundaryDiagnostic::AmbiguousTopology);
-        }
+    if sides.len() >= 3
+        && sides
+            .iter()
+            .map(|(id, _)| id)
+            .collect::<BTreeSet<_>>()
+            .len()
+            < 3
+    {
+        return Err(BoundaryDiagnostic::AmbiguousTopology);
     }
     Ok(())
 }
@@ -487,6 +505,12 @@ fn derive_paths(
                 if !arcs.is_empty() {
                     check_curved_face(&key, ring.len())?;
                 }
+                // Two-side curved faces participate in the nesting check before being omitted.
+                if (arcs.is_empty() || key.as_signature().len() >= 3)
+                    && !is_valid_room_boundary_signature(key.as_signature())
+                {
+                    return Err(BoundaryDiagnostic::AmbiguousTopology);
+                }
                 faces.push(RoomFace {
                     key,
                     boundary: ring,
@@ -526,7 +550,7 @@ fn derive_paths(
         faces.retain(|face| face.key.as_signature().len() >= 3);
     }
     faces.sort_by(|a, b| a.key.cmp(&b.key));
-    if !arcs.is_empty() && faces.windows(2).any(|pair| pair[0].key == pair[1].key) {
+    if faces.windows(2).any(|pair| pair[0].key == pair[1].key) {
         return Err(BoundaryDiagnostic::AmbiguousTopology);
     }
     Ok(RoomFaces {
@@ -549,7 +573,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curved_render_limits_count_vertices_and_ignore_direction_for_id_uniqueness() {
+    fn curved_render_limits_count_vertices_and_require_three_source_paths() {
         let id = Id::new();
         let other = Id::new();
         let repeat = FaceKey(vec![(id, true), (other, true), (id, false)]);

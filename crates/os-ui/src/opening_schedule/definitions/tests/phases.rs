@@ -86,6 +86,45 @@ fn new_schedules_including_room_finish_pin_latest_and_expose_phase_controls() {
 }
 
 #[test]
+fn combined_phase_presets_save_and_undo_in_opening_and_room_finish_schedules() {
+    use os_model::PhaseFilter;
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, _) = super::super::super::tests::fixture();
+        app.opening_schedule.open = true;
+        app.opening_schedule.session = Some(app.editor.document.session_id());
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        for category in [ScheduleCategory::All, ScheduleCategory::RoomFinish] {
+            for filter in [
+                PhaseFilter::ShowComplete,
+                PhaseFilter::ShowExistingAndDemolished,
+                PhaseFilter::ShowNewAndDemolished,
+            ] {
+                let before = app.editor.document.model().clone();
+                app.begin_definition(Some(category));
+                click(&mut app, &ctx, size, scale, PhaseFilter::ShowAll.label());
+                click(&mut app, &ctx, size, scale, filter.label());
+                assert_eq!(app.editor.document.model(), &before);
+                click(&mut app, &ctx, size, scale, "Save definition");
+                let id = app.opening_schedule.selected.unwrap();
+                assert_eq!(
+                    app.editor.document.model().schedules[&id].parameters.phase,
+                    SchedulePhase::PhaseAware {
+                        target: before.latest_phase(),
+                        filter
+                    }
+                );
+                app.editor.undo().unwrap();
+                assert_eq!(app.editor.document.model(), &before);
+            }
+        }
+    }
+}
+
+#[test]
 fn phase_definition_save_cancel_stale_revision_and_history_are_atomic() {
     use os_model::PhaseFilter;
 

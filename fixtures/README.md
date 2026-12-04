@@ -31,19 +31,35 @@ a floor plan for each level and a long section.
 
 | Project | What to inspect |
 | --- | --- |
-| [Tideline Rotunda](tideline-rotunda.osb) | Follow the portico and pier to the writing ledge. **Tide staff and writing ledge** cuts the bronze gauge, its submerged footing and the oak work surface. The bottom of the copper band marks the water level 600 mm below the deck. [Portfolio board](../output/portfolio/original-studies/tideline-rotunda.jpg) |
-| [Northlight Works](northlight-works.osb) | At the north end of the machine hall, paired larch doors open onto a covered dispatch apron beside the pedestrian entrance. **North dispatch threshold** cuts the zinc hood, folded gutter and hollow downpipe beside the outer post. The drawing loft overlooks the hall from the opposite corner of the same bay. [Portfolio board](../output/portfolio/original-studies/northlight-works.jpg) |
-| [Switchback Court](switchback-court.osb) | On gallery two, an oak bench faces two glazed model cases and an open terracotta relief. The plinth steps back under the relief to give visitors toe room. **Gallery two display aisle** cuts the bench and courtyard model across the 1.95 m aisle. [Portfolio board](../output/portfolio/original-studies/switchback-court.jpg) |
+| [Tideline Rotunda](tideline-rotunda.osb) | The northwest opening leads to a limestone fan with two oak-capped tiers facing the water. A six-tread aisle splits the seats. **Forum banks and promenade** cuts the junction with the ring and both seating tiers. [Portfolio board](../output/portfolio/original-studies/tideline-rotunda.jpg) |
+| [Northlight Works](northlight-works.osb) | Glazed fronts frame the entrance to the pattern archive beneath the north drawing loft. Its twelve flat drawers share a 4.56 m sorting top. **Pattern drawers under the loft** shows the work surface, the glazed front and the deck overhead. [Portfolio board](../output/portfolio/original-studies/northlight-works.jpg) |
+| [Switchback Court](switchback-court.osb) | On gallery five, a bronze pergola shades the existing west lookout seat. Terracotta bars cross the eaves and two banks of angled fins frame the west view. **West lookout shade frame** cuts the posts above the balcony supports. [Portfolio board](../output/portfolio/original-studies/switchback-court.jpg) |
 
-![Model details and sections of the tide station, dispatch bay and exhibition aisle](structure-gallery.png)
+![The tide forum, pattern archive and west lookout pergola with their measured sections](structure-gallery.png)
+
+### Residential studies
+
+| Home | What to inspect |
+| --- | --- |
+| [Lime Court House](lime-court-house.osb) | A two-pane rooflight brings daylight to the kitchen island beside the pergola court. The kitchen section shows the clear roof opening, raised curb and bronze glazing bar. The garden section cuts the potting counter and terracotta tray. [Portfolio board](../output/portfolio/residential/lime-court-house.jpg) |
+| [Lantern Stair House](lantern-stair-house.osb) | The roof-lit stair leads from the street porch to an upper landing library. A paired west casement lights a linen-topped oak seat. Open the bedroom-floor plan and the library section to see how the bookcase meets the seat. [Portfolio board](../output/portfolio/residential/lantern-stair-house.jpg) |
+| [Reedbank House](reedbank-house.osb) | A built-in breakfast booth beside the veranda doors frees the route to the galley. Two stools stow under the bench. The cabin plan also shows the screened outdoor writing table at the veranda’s east end. [Portfolio board](../output/portfolio/residential/reedbank-house.jpg) |
+
+![Three residential homes with details of the kitchen rooflight, landing library and breakfast booth](residential-gallery.png)
+
+### Public Space Studies
+
+The [nine-page portfolio](../output/pdf/public-space-studies.pdf) opens each
+project with an AI-assisted atmosphere study. Whole-building axonometrics,
+plans, detail views and measured sections show how each space fits together.
 
 | Project | What to inspect |
 | --- | --- |
-| [Oculus Market](oculus-market.osb) | Sixteen triangular glass panes sit on brass curbs above the original roof folds. Each tiled stall has two oak worktops, produce trays and a lower sales ledge. Open **Trading counter and glazed fold** to see the ledge beneath the canopy. [Portfolio board](../output/portfolio/public-spaces/oculus-market.jpg) |
-| [Atlas Reading Rooms](atlas-reading-rooms.osb) | Six north-facing lanterns bring daylight through the roof and ceiling to the flat files. Three ash desks line the north windows. **North light and window desk** cuts through the Contours room, its light shaft and desk. [Portfolio board](../output/portfolio/public-spaces/atlas-reading-rooms.jpg) |
-| [Contour Walk](contour-walk.osb) | A flush apron leads to four 14 m ramps lined with stepped glass panels in enamel channels. A side terrace opens off the halfway turn at +2.40 m. **Halfway seat and view** cuts through the limestone bench, its pedestal and a low-silled window. [Portfolio board](../output/portfolio/public-spaces/contour-walk.jpg) |
+| [Oculus Market](oculus-market.osb) | The four folds of each canopy drain to a square brass collector. **Collector and rain leader** follows the offset outlet past the mast and through the paving. The stall and shared table have their own saved sections. [Portfolio board](../output/portfolio/public-spaces/oculus-market.jpg) |
+| [Atlas Reading Rooms](atlas-reading-rooms.osb) | **South window and ash blades** cuts through three outward-sloping timber blades and their bronze brackets. The north-facing lanterns light the flat files, and the west porch shelters the entry bench. [Portfolio board](../output/portfolio/public-spaces/atlas-reading-rooms.jpg) |
+| [Contour Walk](contour-walk.osb) | Five glass facets enclose each east-facing balcony at the first and third turns. **East balcony at the third turn** cuts the limestone deck and a supporting pier. Other saved sections show the halfway seat and summit map ledge. [Portfolio board](../output/portfolio/public-spaces/contour-walk.jpg) |
 
-![Market stall, reading-room lantern and halfway terrace with measured sections](public-spaces-gallery.png)
+![Atmosphere studies and model details of the market collector, reading-room sunshade and walk balcony](public-spaces-gallery.png)
 
 Contour Walk also has an [IFC4 exchange copy](contour-walk.ifc). The native project
 contains the saved floor plans and sections. In the IFC file, each ramp flight has
@@ -69,9 +85,9 @@ one north rooflight and the covered upper bridge alongside their saved sections.
 To generate a fresh archive, choose an existing output directory and a new filename.
 For example, run `cargo run -p os-ui --example stress_structures -- rotunda tideline.osb`.
 The other generator choices are `northlight`, `court`, `contour`, `atlas`, `oculus`,
-`mews`, `kiln` and `strata`.
+`mews`, `kiln`, `strata`, `lime-court`, `lantern-stair` and `reedbank`.
 The generator verifies the meshes, undo/redo, native save/reopen and floor-plan
 and section output before publishing the file.
 
-To apply the original-trio refinements to an earlier copy while keeping its entity
-and view IDs, run `cargo run -p os-ui --example stress_structures -- --refine old-study.osb new-study.osb`.
+To refine an earlier residential home or original-trio study while keeping its
+entity and view IDs, run `cargo run -p os-ui --example stress_structures -- --refine old-study.osb new-study.osb`.

@@ -23,6 +23,14 @@ pub use history::{HistoryLimits, HistoryStats};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", content = "data")]
 pub enum Command {
+    AddProjectLink(ProjectLink),
+    UpdateProjectLink {
+        id: Id,
+        parameters: ProjectLinkParams,
+    },
+    RemoveProjectLink {
+        id: Id,
+    },
     /// Capture existing walls and their supported dependents without changing live IDs.
     CreateWallGroup {
         walls: BTreeSet<Id>,
@@ -761,6 +769,34 @@ impl Document {
                         candidate.plan_hidden_openings.insert(view, hidden);
                     }
                     view
+                }
+                Command::AddProjectLink(link) => {
+                    let id = link.id();
+                    ensure(
+                        !candidate.project_links.contains_key(&id),
+                        "project link already exists",
+                    )?;
+                    candidate.project_links.insert(id, link);
+                    id
+                }
+                Command::UpdateProjectLink { id, parameters } => {
+                    let link = candidate
+                        .project_links
+                        .get_mut(&id)
+                        .ok_or_else(|| Error::Invalid("project link missing".into()))?;
+                    ensure(
+                        link.parameters.source_project == parameters.source_project,
+                        "project link source identity cannot change; remove and reattach",
+                    )?;
+                    link.parameters = parameters;
+                    id
+                }
+                Command::RemoveProjectLink { id } => {
+                    ensure(
+                        candidate.project_links.remove(&id).is_some(),
+                        "project link missing",
+                    )?;
+                    id
                 }
                 Command::PutSheetSet(set) => {
                     let id = set.id;
@@ -2156,6 +2192,19 @@ impl Document {
     fn emit(&mut self, h: &History, label: &str) {
         let mut invalidated = os_constraints::affected_entities(&h.before, &h.changed);
         invalidated.extend(os_constraints::affected_entities(&h.after, &h.changed));
+        // Attachments affect composed views without changing native host meshes.
+        // Phase roster changes also invalidate the link mapping interpretation.
+        if h.before.project_links != h.after.project_links
+            || (h.before.phases != h.after.phases
+                && (!h.before.project_links.is_empty() || !h.after.project_links.is_empty()))
+        {
+            for model in [&h.before, &h.after] {
+                invalidated.extend(model.project_links.keys().copied());
+                invalidated.extend(model.rooms.keys().copied());
+                invalidated.extend(model.views.keys().copied());
+            }
+            invalidated.extend(h.changed.iter().copied());
+        }
         // Sheet placement edits invalidate both old and new referenced plans.
         // Conversely, changed plan contents/settings invalidate placed viewports
         // and sheets. Resolve to a fixed point so extension dependents also see

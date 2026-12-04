@@ -152,7 +152,7 @@ impl Draft {
         let mut candidate = model.clone();
         candidate.openings.get_mut(&self.id()).unwrap().parameters = parameters.clone();
         candidate.validate()?;
-        crate::opening_tools::host_mesh(&candidate, source.host)?;
+        crate::opening_tools::validate_host_mesh(&candidate, source.host)?;
         crate::opening_tools::panel_mesh(&candidate, self.id())?;
         let drawing = crate::opening_tools::opening_edit_preview(
             &candidate,

@@ -472,7 +472,7 @@ fn wall_assembly_array_rejects_room_boundary_changes() {
             ceiling_material: None,
             level,
             seed,
-            boundary_signature: face.key.as_signature().to_vec(),
+            boundary_signature: face.key.host_signature(),
         },
     );
     model.rooms.insert(room.id(), room);

@@ -551,25 +551,29 @@ impl Draft {
         id: Id,
     ) -> Result<()> {
         let mut model = std::borrow::Cow::Borrowed(&candidate.model);
-        let visibility = if self.mode.picks_two_walls() {
-            let settings = model.views[&self.context.view_id]
+        let plan_phase = || -> Result<_> {
+            let settings = candidate.model.views[&self.context.view_id]
                 .parameters
                 .plan
-                .ok_or_else(|| Error::Invalid("Corner preview plan settings are missing".into()))?;
+                .ok_or_else(|| Error::Invalid("Wall preview plan settings are missing".into()))?;
             let phase = settings
                 .target_phase
-                .or_else(|| model.latest_phase())
-                .ok_or_else(|| Error::Invalid("Corner preview plan phase is missing".into()))?;
-            // Match the plan snapshot: a phase-hidden neighbor contributes
-            // neither a physical station adjustment nor a contact seam.
+                .or_else(|| candidate.model.latest_phase())
+                .ok_or_else(|| Error::Invalid("Wall preview plan phase is missing".into()))?;
+            Ok((settings, phase))
+        };
+        let mut visibility = if self.mode.picks_two_walls() {
+            let (settings, phase) = plan_phase()?;
             for (join_id, join) in &candidate.model.wall_joins {
                 let members = join.parameters.members();
                 if members.contains(&id) {
                     for member in members {
-                        if !settings
-                            .phase_filter
-                            .includes(candidate.model.phase_status(member, phase)?)
-                        {
+                        let status = candidate.model.phase_status(member, phase)?;
+                        let retained = settings.phase_filter.includes(status)
+                            || (crate::plan::plan_retains_existing_join_support(
+                                settings.phase_filter,
+                            ) && status == os_model::PhaseStatus::Existing);
+                        if !retained {
                             model.to_mut().wall_joins.remove(join_id);
                             break;
                         }
@@ -581,21 +585,33 @@ impl Draft {
             None
         };
         let mut native = os_geometry::walls::NativeWall::from_model(&model, id)?;
+        if visibility.is_none() && native.has_overlapping_opening_stations() {
+            visibility = Some(plan_phase()?);
+        }
+        use os_model::PhaseStatus::{Existing, New, Temporary};
+        let host_status = visibility
+            .map(|(_, phase)| model.phase_status(id, phase))
+            .transpose()?;
         if visibility.is_some() {
             native.openings.clear();
         }
         let mut lines = Vec::new();
         for opening in model.openings.values().filter(|o| o.parameters.host == id) {
             let resolved = model.resolve_opening(&opening.parameters)?;
-            if let Some((settings, phase)) = visibility {
-                if !settings
-                    .phase_filter
-                    .includes(model.phase_status(opening.id(), phase)?)
+            if let (Some((settings, phase)), Some(host_status)) = (visibility, host_status) {
+                let status = model.phase_status(opening.id(), phase)?;
+                if matches!(host_status, Existing | New | Temporary)
+                    && matches!(status, Existing | New | Temporary)
                 {
-                    continue;
+                    native.openings.push(resolved.clone());
                 }
-                native.openings.push(resolved.clone());
-                if !settings.visibility.shows_opening(resolved.kind)
+                if !settings.phase_filter.includes(status)
+                    || !crate::plan::plan_opening_host_visible(
+                        settings.phase_filter,
+                        status,
+                        host_status,
+                    )
+                    || !settings.visibility.shows_opening(resolved.kind)
                     || model
                         .plan_hidden_openings
                         .get(&self.context.view_id)
@@ -617,7 +633,7 @@ impl Draft {
             );
         }
         let mut drawing = wall_preview_drawing(&native, self.context)?;
-        if visibility.is_some() {
+        if self.mode.picks_two_walls() {
             let seams = native
                 .seams()
                 .into_iter()

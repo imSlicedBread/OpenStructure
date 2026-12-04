@@ -96,7 +96,7 @@ fn fixture(h: &mut Harness) -> (Model, Vec<Id>, Id, Id) {
             ceiling_material: None,
             level,
             seed,
-            boundary_signature: faces.assign_seed(seed).unwrap().key.as_signature().to_vec(),
+            boundary_signature: faces.assign_seed(seed).unwrap().key.host_signature(),
         },
     );
     let room_id = room.id();
@@ -349,7 +349,7 @@ fn wall_assembly_transform_exact_pivot_mirror_rooms_tags_history_reopen_both_dpi
                         .assign_seed(r.parameters.seed)
                         .unwrap()
                         .key
-                        .as_signature(),
+                        .host_signature(),
                     r.parameters.boundary_signature
                 );
                 assert!((faces.assign_seed(r.parameters.seed).unwrap().area_m2 - 4.).abs() < 1e-9);

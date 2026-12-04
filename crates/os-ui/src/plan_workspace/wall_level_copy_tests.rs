@@ -1204,7 +1204,8 @@ fn aligned_level_copy_enclosed_rooms_phase_preview_and_history_both_dpis() {
                     .values()
                     .find(|w| {
                         w.parameters.level == level
-                            && w.parameters.path == model.walls[id].parameters.path
+                            && w.parameters.path
+                                == model.walls[&id.host_id().unwrap()].parameters.path
                     })
                     .unwrap();
                 (wall.id(), *forward)
@@ -1213,8 +1214,7 @@ fn aligned_level_copy_enclosed_rooms_phase_preview_and_history_both_dpis() {
         expected_room.parameters.boundary_signature =
             os_geometry::rooms::FaceKey::from_signature(&mapped)
                 .unwrap()
-                .as_signature()
-                .to_vec();
+                .host_signature();
         assert_eq!(room, &expected_room);
         let mut expected_tag = model.room_tags[&bay.room_tag].clone();
         expected_tag.header.id = tag.id();
@@ -1364,8 +1364,7 @@ fn aligned_level_copy_enclosed_rooms_refuses_destination_conflicts() {
         .assign_seed(room.seed)
         .unwrap()
         .key
-        .as_signature()
-        .to_vec();
+        .host_signature();
     let duplicate = Room::new("core.room", room);
     model.rooms.insert(duplicate.id(), duplicate);
     let error = draft
@@ -1418,21 +1417,11 @@ fn aligned_level_move_enclosed_rooms_and_linked_ceilings_both_dpis() {
         model.element_lifecycles.insert(divider, lifecycle.unwrap());
         let faces = derive_faces(&model.room_boundary_segments(source_level).unwrap()).unwrap();
         let left = &mut model.rooms.get_mut(&bay.room).unwrap().parameters;
-        left.boundary_signature = faces
-            .assign_seed(left.seed)
-            .unwrap()
-            .key
-            .as_signature()
-            .to_vec();
+        left.boundary_signature = faces.assign_seed(left.seed).unwrap().key.host_signature();
         let mut right = left.clone();
         right.seed = Point2::new(0.75, 1.);
         right.number = "102".into();
-        right.boundary_signature = faces
-            .assign_seed(right.seed)
-            .unwrap()
-            .key
-            .as_signature()
-            .to_vec();
+        right.boundary_signature = faces.assign_seed(right.seed).unwrap().key.host_signature();
         let right = Room::new("core.room", right);
         let adjacent = right.id();
         model.rooms.insert(adjacent, right);
@@ -1472,7 +1461,7 @@ fn aligned_level_move_enclosed_rooms_and_linked_ceilings_both_dpis() {
                 r.parameters
                     .boundary_signature
                     .iter()
-                    .find(|s| s.0 == copied_line.id())
+                    .find(|s| s.0.host_id() == Some(copied_line.id()))
                     .unwrap()
                     .1
             })
@@ -1501,7 +1490,9 @@ fn aligned_level_move_enclosed_rooms_and_linked_ceilings_both_dpis() {
                 .iter()
                 .find(|side| !left.iter().any(|shared| shared.0 == side.0))
                 .unwrap()
-                .0;
+                .0
+                .host_id()
+                .unwrap();
             assert!(selection.remove(&right_only));
             partial
                 .wall_joins

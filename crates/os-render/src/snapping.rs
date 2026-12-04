@@ -148,6 +148,7 @@ pub struct SnapScene {
     grids: BTreeSet<Id>,
     arcs: Vec<SnapArc>,
     annotations: BTreeSet<Id>,
+    secondary_entities: BTreeSet<Id>,
 }
 
 /// Immutable derived geometry, rebuilt with the revision-bound scene. In particular,
@@ -159,6 +160,11 @@ struct PreparedSegment {
     uy: f64,
 }
 impl SnapScene {
+    pub(crate) fn with_secondary_entities(mut self, entities: BTreeSet<Id>) -> Self {
+        self.secondary_entities = entities;
+        self
+    }
+
     pub fn with_annotation_entities(mut self, entities: BTreeSet<Id>) -> Self {
         self.annotations = entities;
         self
@@ -221,6 +227,7 @@ impl SnapScene {
             grids: BTreeSet::new(),
             arcs: Vec::new(),
             annotations: BTreeSet::new(),
+            secondary_entities: BTreeSet::new(),
         })
     }
 
@@ -358,6 +365,11 @@ impl SnapScene {
             if best.is_none_or(|old| {
                 kind.cmp(&old.kind)
                     .then_with(|| distance.total_cmp(&old.distance_pixels))
+                    .then_with(|| {
+                        self.secondary_entities
+                            .contains(&candidate.entity)
+                            .cmp(&self.secondary_entities.contains(&old.entity))
+                    })
                     .then_with(|| {
                         (
                             candidate.entity,

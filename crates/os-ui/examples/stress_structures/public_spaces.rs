@@ -259,7 +259,7 @@ pub(super) fn atlas(a: &mut Assembly, level: Id) -> Result<()> {
                     floor_material: Some(wood),
                     wall_material: Some(brick),
                     ceiling_material: Some(wood),
-                    boundary_signature: face.key.as_signature().to_vec(),
+                    boundary_signature: face.key.host_signature(),
                 },
             );
             let room_id = room.id();

@@ -224,7 +224,11 @@ fn saved_room_signature_and_stale_wall_ids_survive_reopen_and_history() {
             name: "Office".into(),
             level: *model.levels.keys().next().unwrap(),
             seed: Point2::new(2., 2.),
-            boundary_signature: vec![(wall, true), (Id::new(), true), (Id::new(), false)],
+            boundary_signature: os_model::host_room_boundary_signature(&[
+                (wall, true),
+                (Id::new(), true),
+                (Id::new(), false),
+            ]),
         },
     );
     let mut doc = Document::from_model_and_files(

@@ -17,6 +17,7 @@ pub(super) struct ExportDraft {
     kind: ReportKind,
     session: Id,
     revision: u64,
+    room_link_stamp: Option<Id>,
     schedule: Id,
     definition: ScheduleParams,
     bytes: Vec<u8>,
@@ -41,13 +42,22 @@ fn cell(value: &str, text: bool) -> String {
     }
 }
 
+#[cfg(test)]
 fn report(model: &Model, id: Id) -> Result<(Vec<u8>, Vec<String>, usize)> {
+    report_with_sources(model, id, None)
+}
+
+fn report_with_sources(
+    model: &Model,
+    id: Id,
+    editor: Option<&Editor>,
+) -> Result<(Vec<u8>, Vec<String>, usize)> {
     let definition = &model
         .schedules
         .get(&id)
         .ok_or_else(|| Error::Invalid("Saved schedule is missing".into()))?
         .parameters;
-    let table = instance_table(model, id)?;
+    let table = instance_table_with_sources(model, id, editor)?;
     // Schedule labels already carry the dimension units.
     let columns = table.columns;
     let mut bytes = Vec::new();
@@ -173,7 +183,9 @@ impl ExportDraft {
 
     fn with_kind(app: &DesktopApp, schedule: Id, kind: ReportKind) -> Result<Self> {
         let (bytes, columns, rows) = match kind {
-            ReportKind::Instances => report(app.editor.document.model(), schedule)?,
+            ReportKind::Instances => {
+                report_with_sources(app.editor.document.model(), schedule, Some(&app.editor))?
+            }
             ReportKind::Quantities => quantity_report(app.editor.document.model(), schedule)?,
         };
         let definition = app.editor.document.model().schedules[&schedule]
@@ -190,6 +202,7 @@ impl ExportDraft {
             kind,
             session: app.editor.document.session_id(),
             revision: app.editor.document.revision(),
+            room_link_stamp: app.editor.room_link_stamp(),
             schedule,
             definition,
             bytes,
@@ -204,6 +217,8 @@ impl ExportDraft {
     fn current(&self, app: &DesktopApp) -> bool {
         self.session == app.editor.document.session_id()
             && self.revision == app.editor.document.revision()
+            && (self.definition.category != ScheduleCategory::RoomFinish
+                || self.room_link_stamp == app.editor.room_link_stamp())
             && app.opening_schedule.open
             && app.opening_schedule.selected == Some(self.schedule)
             && app

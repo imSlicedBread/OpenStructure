@@ -223,7 +223,16 @@ fn opening_tag_presets_keep_every_orphan_diagnostic() {
                     .definition = OpeningDefinition::Typed { type_id: Id::new() };
             }
         }
-        for preset in [Full, InstanceName, TypeAndDimensions, DimensionsOnly] {
+        for preset in [
+            Full,
+            InstanceName,
+            TypeAndDimensions,
+            DimensionsOnly,
+            Mark,
+            CreatedPhase,
+            DemolishedPhase,
+            PhaseStatus,
+        ] {
             tag.parameters.label_preset = preset;
             assert_eq!(
                 tag.parameters.label(&model),
@@ -262,4 +271,151 @@ fn opening_tag_identity_uniqueness_view_ownership_and_serialization_are_strict()
     assert!(serde_json::from_value::<OpeningTag>(bad).is_err());
     model.views.remove(&tag.parameters.view);
     assert!(model.validate().is_err());
+}
+
+#[test]
+fn opening_phase_name_labels_use_effective_creation_and_live_bare_names() {
+    let (mut model, mut tag) = setup();
+    let opening = tag.parameters.opening;
+    let earliest = model.existing_phase().unwrap();
+    let latest = model.latest_phase().unwrap();
+    tag.parameters.label_preset = OpeningTagLabelPreset::CreatedPhase;
+    assert!(!model.element_lifecycles.contains_key(&opening));
+    assert_eq!(
+        tag.parameters.label(&model),
+        (model.phases[&earliest].parameters.name.clone(), None)
+    );
+    model.phases.get_mut(&earliest).unwrap().parameters.name = "Survey existing".into();
+    assert_eq!(
+        tag.parameters.label(&model),
+        ("Survey existing".into(), None)
+    );
+    model.element_lifecycles.insert(
+        opening,
+        ElementLifecycle {
+            created_in: latest,
+            demolished_in: None,
+        },
+    );
+    assert_eq!(
+        tag.parameters.label(&model),
+        (model.phases[&latest].parameters.name.clone(), None)
+    );
+    tag.parameters.label_preset = OpeningTagLabelPreset::DemolishedPhase;
+    assert_eq!(tag.parameters.label(&model), ("No demolition".into(), None));
+    model
+        .element_lifecycles
+        .get_mut(&opening)
+        .unwrap()
+        .demolished_in = Some(latest);
+    model.phases.get_mut(&latest).unwrap().parameters.name = "Renovation".into();
+    assert_eq!(tag.parameters.label(&model), ("Renovation".into(), None));
+}
+
+#[test]
+fn opening_phase_status_label_requires_explicit_plan_target_and_uses_all_derived_statuses() {
+    let (mut model, mut tag) = setup();
+    let opening = tag.parameters.opening;
+    let first = model.existing_phase().unwrap();
+    let target = model.latest_phase().unwrap();
+    let future = new_phase("Handover", 2);
+    let future_id = future.id();
+    model.phases.insert(future_id, future);
+    tag.parameters.label_preset = OpeningTagLabelPreset::PhaseStatus;
+    assert_eq!(
+        tag.parameters.label(&model),
+        ("No target phase".into(), None)
+    );
+    model
+        .views
+        .get_mut(&tag.parameters.view)
+        .unwrap()
+        .parameters
+        .plan
+        .as_mut()
+        .unwrap()
+        .target_phase = Some(target);
+    for (created_in, demolished_in, text) in [
+        (first, None, "Existing"),
+        (target, None, "New"),
+        (first, Some(target), "Demolished"),
+        (target, Some(target), "Temporary"),
+        (future_id, None, "Future"),
+        (first, Some(first), "Previously demolished"),
+    ] {
+        model.element_lifecycles.insert(
+            opening,
+            ElementLifecycle {
+                created_in,
+                demolished_in,
+            },
+        );
+        assert_eq!(tag.parameters.label(&model), (text.into(), None));
+    }
+    // Existing-in-earliest is a derived status, even when creation is explicit.
+    model.element_lifecycles.insert(
+        opening,
+        ElementLifecycle {
+            created_in: first,
+            demolished_in: None,
+        },
+    );
+    model
+        .views
+        .get_mut(&tag.parameters.view)
+        .unwrap()
+        .parameters
+        .plan
+        .as_mut()
+        .unwrap()
+        .target_phase = Some(first);
+    assert_eq!(tag.parameters.label(&model), ("Existing".into(), None));
+    model
+        .views
+        .get_mut(&tag.parameters.view)
+        .unwrap()
+        .parameters
+        .plan
+        .as_mut()
+        .unwrap()
+        .target_phase = None;
+    assert_eq!(
+        tag.parameters.label(&model),
+        ("No target phase".into(), None)
+    );
+}
+
+#[test]
+fn opening_tag_phase_presets_are_strict_wire_and_missing_phase_data_is_diagnostic() {
+    use serde_json::json;
+    let (mut model, mut tag) = setup();
+    for (preset, wire) in [
+        (OpeningTagLabelPreset::CreatedPhase, "CreatedPhase"),
+        (OpeningTagLabelPreset::DemolishedPhase, "DemolishedPhase"),
+        (OpeningTagLabelPreset::PhaseStatus, "PhaseStatus"),
+    ] {
+        assert_eq!(serde_json::to_value(preset).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<OpeningTagLabelPreset>(json!(wire)).unwrap(),
+            preset
+        );
+    }
+    for wire in [json!("created_phase"), json!("UnknownPhase"), json!(null)] {
+        assert!(serde_json::from_value::<OpeningTagLabelPreset>(wire).is_err());
+    }
+    model.element_lifecycles.insert(
+        tag.parameters.opening,
+        ElementLifecycle {
+            created_in: Id::new(),
+            demolished_in: None,
+        },
+    );
+    tag.parameters.label_preset = OpeningTagLabelPreset::CreatedPhase;
+    assert_eq!(
+        tag.parameters.label(&model),
+        (
+            "Opening tag · Missing creation phase".into(),
+            Some("Missing creation phase".into())
+        )
+    );
 }

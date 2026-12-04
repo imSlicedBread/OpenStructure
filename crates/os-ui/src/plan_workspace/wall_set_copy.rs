@@ -482,7 +482,7 @@ impl Identities {
         let model = document.preview_commands(commands.clone())?;
         ensure(model != *original, "Copy walls made no change")?;
         for id in self.walls.values() {
-            os_geometry::walls::NativeWall::from_model(&model, *id)?.mesh()?;
+            crate::opening_tools::validate_host_mesh(&model, *id)?;
         }
         for id in self.openings.values() {
             crate::opening_tools::panel_mesh(&model, *id)?;
@@ -582,6 +582,12 @@ fn validate_room_boundaries(original: &Model, candidate: &Model) -> Result<()> {
     let levels: BTreeSet<_> = original
         .rooms
         .values()
+        .filter(|r| {
+            r.parameters
+                .boundary_signature
+                .iter()
+                .all(|(source, _)| source.host_id().is_some())
+        })
         .map(|r| r.parameters.level)
         .collect();
     for level in levels {
@@ -592,11 +598,13 @@ fn validate_room_boundaries(original: &Model, candidate: &Model) -> Result<()> {
         };
         let before = faces(original)?;
         let after = faces(candidate)?;
-        for room in original
-            .rooms
-            .values()
-            .filter(|r| r.parameters.level == level)
-        {
+        for room in original.rooms.values().filter(|r| {
+            r.parameters.level == level
+                && r.parameters
+                    .boundary_signature
+                    .iter()
+                    .all(|(source, _)| source.host_id().is_some())
+        }) {
             let old = before.assign_seed(room.parameters.seed).map_err(|e| {
                 Error::Invalid(format!("Source room {} is unresolved: {e:?}", room.id()))
             })?;
@@ -604,7 +612,7 @@ fn validate_room_boundaries(original: &Model, candidate: &Model) -> Result<()> {
                 Error::Invalid(format!("Copy would invalidate room {}: {e:?}", room.id()))
             })?;
             ensure(
-                old.key.as_signature() == room.parameters.boundary_signature && old == new,
+                old.key.host_signature() == room.parameters.boundary_signature && old == new,
                 format!(
                     "Copy would change the accepted boundary of room {}",
                     room.id()

@@ -20,6 +20,9 @@ pub(super) enum PendingExchange {
         warnings: Vec<String>,
         path: PathBuf,
         replace: bool,
+        session: Id,
+        revision: u64,
+        phase: Option<Id>,
     },
 }
 fn io_error(e: impl std::fmt::Display) -> Error {
@@ -46,7 +49,12 @@ impl Editor {
         let document = Document::from_model(report.value)?;
         let mut scene = Scene::new();
         for id in document.model().walls.keys() {
-            scene.insert(*id, opening_tools::host_mesh(document.model(), *id)?);
+            if let Some(mesh) = opening_tools::unphased_host_mesh(document.model(), *id)? {
+                scene.insert(*id, mesh);
+            }
+        }
+        for id in document.model().openings.keys() {
+            scene.insert(*id, opening_tools::panel_mesh(document.model(), *id)?);
         }
         Ok(PreparedImport {
             document,
@@ -77,21 +85,68 @@ fn write_exchange(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     Ok(())
 }
 impl DesktopApp {
+    pub(super) fn ifc_export_phase_picker(&mut self, ui: &mut egui::Ui) {
+        let document = &self.editor.document;
+        let session = document.session_id();
+        let model = document.model();
+        if self
+            .ifc_export_phase
+            .is_some_and(|(owner, phase)| owner != session || !model.phases.contains_key(&phase))
+        {
+            self.ifc_export_phase = None;
+        }
+        let selected = self.ifc_export_phase.map_or("All phases", |(_, id)| {
+            model.phases[&id].parameters.name.as_str()
+        });
+        egui::CollapsingHeader::new(format!("IFC export phase · {selected}"))
+            .id_salt("ifc_export_phase")
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(140.0)
+                    .show(ui, |ui| {
+                        ui.selectable_value(&mut self.ifc_export_phase, None, "All phases");
+                        for phase in model.ordered_phases() {
+                            ui.selectable_value(
+                                &mut self.ifc_export_phase,
+                                Some((session, phase.id())),
+                                &phase.parameters.name,
+                            );
+                        }
+                    });
+            });
+    }
+
     pub(super) fn prepare_ifc_export(&mut self) {
+        self.exchange_pending = None;
         let result = (|| {
             let path = ifc_path(&self.ifc_path)?;
-            // An invalid regeneration must not be exported as a valid exchange copy.
-            self.editor.regenerate()?;
-            let report = os_ifc::WallIfc.export_report_with_files(
-                self.editor.document.model(),
-                self.editor
-                    .document
-                    .auxiliary_files()
-                    .keys()
-                    .map(String::as_str),
-            )?;
+            if self.ifc_export_phase.is_none() {
+                self.editor.regenerate()?;
+            }
+            let document = &self.editor.document;
+            let session = document.session_id();
+            let revision = document.revision();
+            let names = document.auxiliary_files().keys().map(String::as_str);
+            let phase = self.ifc_export_phase.map(|(_, id)| id);
+            let report = match self.ifc_export_phase {
+                Some((owner, id)) => {
+                    os_core::ensure(
+                        owner == session && document.model().phases.contains_key(&id),
+                        "Selected IFC phase is unavailable. Choose the export phase again.",
+                    )?;
+                    os_ifc::WallIfc.export_report_with_files_at_phase(
+                        document.model(),
+                        id,
+                        names,
+                    )?
+                }
+                None => os_ifc::WallIfc.export_report_with_files(document.model(), names)?,
+            };
             let replace = path.exists();
             Ok(PendingExchange::Export {
+                session,
+                revision,
+                phase,
                 bytes: report.value,
                 warnings: report.warnings,
                 path,
@@ -118,6 +173,32 @@ impl DesktopApp {
         let Some(pending) = self.exchange_pending.take() else {
             return;
         };
+        if let PendingExchange::Export {
+            session, revision, ..
+        } = &pending
+            && (*session != self.editor.document.session_id()
+                || *revision != self.editor.document.revision())
+        {
+            self.report(
+                Err(Error::Invalid(
+                    "The document changed. Prepare the IFC export again and review its warnings."
+                        .into(),
+                )),
+                "",
+            );
+            return;
+        }
+        let scope_label = |phase: Option<Id>| {
+            phase.map_or_else(
+                || "All phases".to_owned(),
+                |id| {
+                    format!(
+                        "Physical phase · {}",
+                        self.editor.document.model().phases[&id].parameters.name
+                    )
+                },
+            )
+        };
         let mut accept = false;
         let mut cancel = false;
         egui::Modal::new(egui::Id::new("confirm_ifc_exchange")).show(ctx, |ui| {
@@ -127,9 +208,12 @@ impl DesktopApp {
                 PendingExchange::Export {warnings, path, replace, ..} => (path, warnings, false, *replace),
             };
             ui.heading(if import {"Import IFC into a new document?"} else {"Export IFC exchange copy?"});
+            if let PendingExchange::Export { phase, .. } = &pending {
+                ui.label(scope_label(*phase));
+            }
             egui::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
                 ui.label(path.display().to_string());
-                ui.label("Restricted IFC4 rectangular walls only. This is not a complete native backup.");
+                ui.label("Restricted IFC4 exchange subset. Keep the native .osb project.");
                 for warning in warnings {ui.label(warning);}
                 if import {
                     ui.label(if self.editor.is_dirty() {
@@ -171,6 +255,9 @@ impl DesktopApp {
                     warnings,
                     path,
                     replace,
+                    phase,
+                    session,
+                    revision,
                 } => {
                     // A race-created destination needs fresh, explicit replace consent.
                     if !replace && path.exists() {
@@ -179,14 +266,18 @@ impl DesktopApp {
                             warnings,
                             path,
                             replace: true,
+                            phase,
+                            session,
+                            revision,
                         });
                     } else {
                         let result = write_exchange(&path, &bytes, replace);
                         self.report(
                             result,
                             &format!(
-                                "Exported {}. Native project save state unchanged.\n{}",
+                                "Exported {} ({}). Native project save state unchanged.\n{}",
                                 path.display(),
+                                scope_label(phase),
                                 warnings.join("\n")
                             ),
                         );

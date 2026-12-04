@@ -241,11 +241,29 @@ impl Draft {
             .values()
             .filter(|r| r.parameters.level == level)
         {
+            if room
+                .parameters
+                .boundary_signature
+                .iter()
+                .any(|(source, _)| source.host_id().is_none())
+            {
+                ensure(
+                    !room
+                        .parameters
+                        .boundary_signature
+                        .iter()
+                        .any(|(source, _)| {
+                            source.host_id().is_some_and(|id| self.ids.contains(&id))
+                        }),
+                    "Assembly transform cannot move a room with linked boundaries",
+                )?;
+                continue;
+            }
             let old = before
                 .assign_seed(room.parameters.seed)
                 .map_err(|e| Error::Invalid(format!("Source room is unresolved: {e:?}")))?;
             ensure(
-                old.key.as_signature() == room.parameters.boundary_signature,
+                old.key.host_signature() == room.parameters.boundary_signature,
                 "Source room does not resolve to its accepted boundary",
             )?;
             let moving = !boundary_ids(old).is_disjoint(&self.ids);
@@ -261,7 +279,7 @@ impl Draft {
                 "Transform changes the room's UUID boundary set",
             )?;
             if moving {
-                parameters.boundary_signature = new.key.as_signature().to_vec();
+                parameters.boundary_signature = new.key.host_signature();
                 commands.push(Command::UpdateRoom {
                     id: room.id(),
                     parameters,
@@ -300,7 +318,7 @@ impl Draft {
             dimension.parameters.validate_creation(&model)?;
         }
         for &id in &self.ids {
-            os_geometry::walls::NativeWall::from_model(&model, id)?.mesh()?;
+            crate::opening_tools::validate_host_mesh(&model, id)?;
         }
         for opening in model
             .openings
@@ -367,10 +385,9 @@ impl Draft {
                         .rooms
                         .get(&t.parameters.room)
                         .is_some_and(|r| {
-                            r.parameters
-                                .boundary_signature
-                                .iter()
-                                .any(|(id, _)| self.ids.contains(id))
+                            r.parameters.boundary_signature.iter().any(|(source, _)| {
+                                source.host_id().is_some_and(|id| self.ids.contains(&id))
+                            })
                         })
                 })
                 .map(|t| t.parameters.view),

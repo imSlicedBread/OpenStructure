@@ -139,7 +139,7 @@ fn move_commands(
         r.parameters
             .boundary_signature
             .iter()
-            .any(|side| walls.contains(&side.0))
+            .any(|side| side.0.host_id().is_some_and(|id| walls.contains(&id)))
     }) {
         ensure(
             include_rooms,
@@ -148,7 +148,9 @@ fn move_commands(
         ensure(
             Some(room.parameters.level) == source_level
                 && room.parameters.boundary_signature.iter().all(|side| {
-                    walls.contains(&side.0) || model.room_separation_lines.contains_key(&side.0)
+                    side.0.host_id().is_some_and(|id| {
+                        walls.contains(&id) || model.room_separation_lines.contains_key(&id)
+                    })
                 }),
             "Select the entire authored room boundary",
         )?;
@@ -161,7 +163,7 @@ fn move_commands(
             room.parameters
                 .boundary_signature
                 .iter()
-                .map(|side| side.0)
+                .filter_map(|side| side.0.host_id())
                 .filter(|id| model.room_separation_lines.contains_key(id)),
         );
         let mut parameters = room.parameters.clone();
@@ -179,7 +181,7 @@ fn move_commands(
                     .parameters
                     .boundary_signature
                     .iter()
-                    .any(|side| separators.contains(&side.0))
+                    .any(|side| side.0.host_id().is_some_and(|id| separators.contains(&id)))
         }),
         "A room sharing a moved separator needs its entire wall boundary selected",
     )?;

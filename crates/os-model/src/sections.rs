@@ -1,13 +1,61 @@
 //! Persisted, model-space definition for a linked vertical section view.
-use os_core::{Point2, Result, ensure};
+use crate::Model;
+use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const SECTION_SETTINGS_VERSION: u32 = 2;
+pub const SECTION_SETTINGS_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SectionDisplayMode {
     CutOnly,
     CutAndProjection,
+}
+
+/// Persisted section phase intent. Legacy views retain the full unphased model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SectionPhase {
+    LegacyUnphased,
+    Latest,
+    Pinned { phase: Id },
+}
+
+impl<'de> Deserialize<'de> for SectionPhase {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        // Empty struct variants enforce unknown-field rejection for modes without a pin.
+        #[derive(Deserialize)]
+        #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+        enum Wire {
+            LegacyUnphased {},
+            Latest {},
+            Pinned { phase: Id },
+        }
+
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::LegacyUnphased {} => Self::LegacyUnphased,
+            Wire::Latest {} => Self::Latest,
+            Wire::Pinned { phase } => Self::Pinned { phase },
+        })
+    }
+}
+
+impl SectionPhase {
+    pub fn resolve(&self, model: &Model) -> Result<Option<Id>> {
+        let phase = match self {
+            Self::LegacyUnphased => return Ok(None),
+            Self::Latest => model.latest_phase().ok_or_else(|| {
+                os_core::Error::Invalid("section latest phase is unavailable".into())
+            })?,
+            Self::Pinned { phase } => *phase,
+        };
+        ensure(
+            model.phases.contains_key(&phase),
+            "section target phase is missing",
+        )?;
+        Ok(Some(phase))
+    }
 }
 
 /// A vertical section plane and its authored view extents, in metres.
@@ -19,6 +67,7 @@ pub enum SectionDisplayMode {
 #[serde(deny_unknown_fields)]
 pub struct SectionViewSettings {
     pub schema_version: u32,
+    pub phase: SectionPhase,
     #[serde(deserialize_with = "strict_point")]
     pub start: Point2,
     #[serde(deserialize_with = "strict_point")]
@@ -37,6 +86,7 @@ impl SectionViewSettings {
     pub fn new(start: Point2, end: Point2, bottom_elevation: f64, top_elevation: f64) -> Self {
         Self {
             schema_version: SECTION_SETTINGS_VERSION,
+            phase: SectionPhase::LegacyUnphased,
             start,
             end,
             bottom_elevation,
@@ -184,6 +234,7 @@ mod tests {
         let section =
             SectionViewSettings::new(Point2::new(0.0, 0.0), Point2::new(8.0, 0.0), -1.0, 9.0);
         let mut view = crate::ViewParams {
+            perspective: None,
             drafting: None,
             facade: None,
             elevation: None,

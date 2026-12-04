@@ -261,7 +261,7 @@ impl OpeningTypeDraft {
         {
             // Preflight all placements, not only the instance displayed in preview.
             super::super::opening_tools::panel_mesh(&model, opening.id())?;
-            super::super::opening_tools::host_mesh(&model, opening.parameters.host)?;
+            super::super::opening_tools::validate_host_mesh(&model, opening.parameters.host)?;
         }
         Ok(model)
     }
@@ -354,7 +354,30 @@ impl OpeningTypeDraft {
         let mut lines =
             super::super::opening_tools::plan_symbol(id, &p, &wall.parameters, elevation, context)?;
         if include_host {
-            let host = os_geometry::walls::NativeWall::from_model(&model, p.host)?;
+            let mut host = os_geometry::walls::NativeWall::from_model(&model, p.host)?;
+            if host.has_overlapping_opening_stations() {
+                let lifecycle = model
+                    .element_lifecycle(id)
+                    .ok_or_else(|| Error::Invalid("Opening preview lifecycle is missing".into()))?;
+                let phase = view
+                    .and_then(|view| model.views.get(&view)?.parameters.plan)
+                    .and_then(|settings| settings.target_phase.or_else(|| model.latest_phase()))
+                    .filter(|phase| {
+                        matches!(
+                            model.phase_status(id, *phase),
+                            Ok(os_model::PhaseStatus::Existing
+                                | os_model::PhaseStatus::New
+                                | os_model::PhaseStatus::Temporary)
+                        )
+                    })
+                    .unwrap_or(lifecycle.created_in);
+                let (members, diagnostics) =
+                    crate::viewport::physical_wall_membership(&model, phase);
+                if let Some(message) = diagnostics.into_iter().next() {
+                    return Err(Error::Invalid(message));
+                }
+                host = os_geometry::walls::NativeWall::from_model_scoped(&model, p.host, &members)?;
+            }
             let part = host.mesh()?;
             let offset = mesh.vertices.len() as u32;
             if !mesh.surfaces.is_empty() {

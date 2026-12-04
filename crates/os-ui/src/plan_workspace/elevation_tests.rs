@@ -15,6 +15,168 @@ struct Harness {
 }
 
 #[test]
+fn saved_elevation_phase_scopes_replacement_geometry_preview_and_dimension_supports() {
+    use os_model::{
+        Dimension, DimensionLayout, DimensionParams, DimensionReference,
+        ElevationDimensionFeature as F,
+    };
+    let (mut editor, _, walls, phases, openings) = crate::viewport::split_phase_fixture();
+    let mut model = editor.document.model().clone();
+    let framed_window = os_model::OpeningType::new(
+        "core.opening_type",
+        os_model::OpeningTypeParams {
+            name: "Framed replacement window".into(),
+            kind: OpeningKind::Window,
+            width: 0.8,
+            height: 1.,
+            sill: 1.,
+            window_operation: Default::default(),
+            pane_position: Default::default(),
+            family: os_model::OpeningFamily {
+                frame_width: 0.04,
+                ..Default::default()
+            },
+        },
+    );
+    let type_id = framed_window.id();
+    model.opening_types.insert(type_id, framed_window);
+    for id in [openings[0], openings[1]] {
+        model.openings.get_mut(&id).unwrap().parameters.definition =
+            os_model::OpeningDefinition::Typed { type_id };
+    }
+    let station = model.openings[&openings[1]].parameters.offset;
+    model
+        .openings
+        .get_mut(&openings[0])
+        .unwrap()
+        .parameters
+        .offset = station;
+    editor.document = Document::from_model(model).unwrap();
+    let view = editor
+        .create_wall_elevation("Replacement elevation", walls[0], ElevationSide::Right)
+        .unwrap();
+    assert_eq!(
+        editor.document.model().views[&view]
+            .parameters
+            .elevation
+            .unwrap()
+            .phase,
+        SectionPhase::LegacyUnphased
+    );
+    assert!(
+        editor.native_drawing(view).is_err(),
+        "aggregate replacement apertures require a phase"
+    );
+    let dims = [openings[0], openings[1]].map(|opening| {
+        let reference = |feature| DimensionReference::ElevationOpening { opening, feature };
+        let dim = Dimension::new(
+            "core.dimension",
+            DimensionParams {
+                view,
+                layout: DimensionLayout::ElevationHorizontal,
+                first: reference(F::Start),
+                second: reference(F::End),
+                additional: Vec::new(),
+                baseline_spacing_m: 0.25,
+                offset_m: 0.2,
+                orphan_hint: Point2::new(station, 2.),
+            },
+        );
+        let id = dim.id();
+        editor
+            .command("Dimension opening", Command::AddDimension(dim))
+            .unwrap();
+        id
+    });
+    for (phase, visible) in [
+        (SectionPhase::Pinned { phase: phases[0] }, 0),
+        (SectionPhase::Latest, 1),
+    ] {
+        let mut parameters = editor.document.model().views[&view].parameters.clone();
+        parameters.elevation.as_mut().unwrap().phase = phase;
+        editor
+            .command(
+                "Change elevation phase",
+                Command::UpdateView {
+                    id: view,
+                    parameters,
+                },
+            )
+            .unwrap();
+        let context = editor.native_elevation_context(view).unwrap();
+        let drawing = editor.native_drawing(view).unwrap();
+        let preview = crate::plan::elevations::preview(editor.document.model(), context).unwrap();
+        let lines = drawing.provider_lines(context).unwrap();
+        assert_eq!(preview.provider_lines(context).unwrap(), lines);
+        assert!(lines.iter().any(|l| l.entity == openings[visible]));
+        assert!(!lines.iter().any(|l| l.entity == openings[1 - visible]));
+        let dimensions = drawing.dimensions(context).unwrap();
+        assert_eq!(dimensions.len(), 1);
+        assert_eq!(dimensions[0].entity, dims[visible]);
+        assert!(dimensions[0].value_m.is_some());
+    }
+
+    let future_host = walls[4];
+    let future_view = editor
+        .create_wall_elevation_at_phase(
+            "Future host",
+            future_host,
+            ElevationSide::Left,
+            SectionPhase::Latest,
+        )
+        .unwrap();
+    let wall_ref = |feature| DimensionReference::ElevationWall {
+        wall: future_host,
+        feature,
+    };
+    editor
+        .command(
+            "Dimension future wall",
+            Command::AddDimension(Dimension::new(
+                "core.dimension",
+                DimensionParams {
+                    view: future_view,
+                    layout: DimensionLayout::ElevationHorizontal,
+                    first: wall_ref(F::Start),
+                    second: wall_ref(F::End),
+                    additional: Vec::new(),
+                    baseline_spacing_m: 0.25,
+                    offset_m: 0.2,
+                    orphan_hint: Point2::new(2., 2.),
+                },
+            )),
+        )
+        .unwrap();
+    let c = editor.native_elevation_context(future_view).unwrap();
+    assert_eq!(
+        editor
+            .native_drawing(future_view)
+            .unwrap()
+            .dimensions(c)
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut parameters = editor.document.model().views[&future_view]
+        .parameters
+        .clone();
+    parameters.elevation.as_mut().unwrap().phase = SectionPhase::Pinned { phase: phases[0] };
+    editor
+        .command(
+            "Review before host creation",
+            Command::UpdateView {
+                id: future_view,
+                parameters,
+            },
+        )
+        .unwrap();
+    let c = editor.native_elevation_context(future_view).unwrap();
+    let empty = editor.native_drawing(future_view).unwrap();
+    assert!(empty.provider_lines(c).unwrap().is_empty());
+    assert!(empty.dimensions(c).unwrap().is_empty());
+}
+
+#[test]
 fn elevation_dimensions_real_egui_both_dpis_preview_commit_repair_cancel_and_paper() {
     use os_model::{DimensionLayout as L, ElevationDimensionFeature as F};
     for (size, scale, side) in [
@@ -232,20 +394,19 @@ impl Harness {
     fn click(&mut self, label: &str) {
         self.frame(vec![]);
         let output = self.frame(vec![]);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
         let p = output
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
                 egui::Shape::Text(t) if t.galley.job.text == label => {
-                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    (screen.contains_rect(rect) && s.clip_rect.contains_rect(rect))
+                        .then_some(rect.center())
                 }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing visible action {label}; {}", self.app.status));
-        assert!(
-            egui::Rect::from_min_size(egui::Pos2::ZERO, self.size).contains(p),
-            "{label} offscreen"
-        );
         self.click_at(p);
     }
     fn point(&self, p: Point2) -> egui::Pos2 {
@@ -467,6 +628,42 @@ fn elevation_real_egui_create_place_apply_cancel_pan_and_sheet_at_both_dpis() {
         let view = h.app.plans.active.unwrap();
         assert_eq!(h.app.editor.document.model().views.len(), count + 1);
         assert_eq!(h.app.active_elevation().unwrap().1.host, host);
+        let pinned = SectionPhase::Pinned {
+            phase: h.app.editor.document.model().latest_phase().unwrap(),
+        };
+        assert_eq!(h.app.active_elevation().unwrap().1.phase, pinned);
+        let saved = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        h.click("Elevation settings");
+        h.click("New Construction");
+        h.click("Pin to Existing");
+        assert_eq!(h.app.editor.document.model(), &saved);
+        h.click("Apply elevation settings");
+        h.settle();
+        let context = h.app.editor.native_elevation_context(view).unwrap();
+        let drawing = h.app.plans.drawing.as_ref().unwrap();
+        assert!(drawing.provider_lines(context).unwrap().is_empty());
+        assert!(drawing.dimensions(context).unwrap().is_empty());
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &saved);
+        h.click("Elevation settings");
+        h.click("New Construction");
+        h.click("Latest phase");
+        h.app
+            .editor
+            .command(
+                "Change project during elevation review",
+                Command::RenameProject("Revised".into()),
+            )
+            .unwrap();
+        h.settle();
+        assert!(h.app.plans.elevation.crop.is_none());
+        assert_eq!(h.app.active_elevation().unwrap().1.phase, pinned);
         assert_eq!(
             h.app.active_elevation().unwrap().1.side,
             ElevationSide::Left

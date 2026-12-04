@@ -459,6 +459,7 @@ mod tests {
         let section = View::new(
             "core.view",
             ViewParams {
+                perspective: None,
                 drafting: None,
                 facade: None,
                 elevation: None,
@@ -503,6 +504,7 @@ mod tests {
         let section = View::new(
             "core.view",
             ViewParams {
+                perspective: None,
                 drafting: None,
                 facade: None,
                 elevation: None,

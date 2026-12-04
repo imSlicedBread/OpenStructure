@@ -1,5 +1,5 @@
 //! View-owned labels resolved from live opening parameters.
-use crate::{Entity, Model, ResolvedOpening, ViewKind};
+use crate::{Entity, Model, PhaseStatus, ResolvedOpening, ViewKind};
 use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,9 @@ pub enum OpeningTagLabelPreset {
     TypeAndDimensions,
     DimensionsOnly,
     Mark,
+    CreatedPhase,
+    DemolishedPhase,
+    PhaseStatus,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,28 +72,81 @@ impl OpeningTagParams {
 
     /// Text is derived, never persisted or used as identity.
     pub fn label(&self, model: &Model) -> (String, Option<String>) {
-        match self.resolve(model) {
-            Ok(o) => {
-                let dimensions = format!("{:.3} × {:.3} m", o.width, o.height);
-                let type_name = o.type_name.as_deref().unwrap_or("Legacy");
-                let label = match self.label_preset {
-                    OpeningTagLabelPreset::Full => {
-                        format!("{} · {type_name} · {dimensions}", o.name)
-                    }
-                    OpeningTagLabelPreset::InstanceName => o.name,
-                    OpeningTagLabelPreset::TypeAndDimensions => {
-                        format!("{type_name} · {dimensions}")
-                    }
-                    OpeningTagLabelPreset::DimensionsOnly => dimensions,
-                    OpeningTagLabelPreset::Mark => model
-                        .opening_mark(self.opening)
-                        .unwrap_or("Unmarked")
-                        .to_owned(),
-                };
-                (label, None)
-            }
+        match self
+            .resolve(model)
+            .and_then(|opening| self.resolved_label(model, opening))
+        {
+            Ok(label) => (label, None),
             Err(reason) => (format!("Opening tag · {reason}"), Some(reason.into())),
         }
+    }
+
+    fn resolved_label(
+        &self,
+        model: &Model,
+        opening: ResolvedOpening,
+    ) -> std::result::Result<String, &'static str> {
+        let dimensions = format!("{:.3} × {:.3} m", opening.width, opening.height);
+        let type_name = opening.type_name.as_deref().unwrap_or("Legacy");
+        Ok(match self.label_preset {
+            OpeningTagLabelPreset::Full => format!("{} · {type_name} · {dimensions}", opening.name),
+            OpeningTagLabelPreset::InstanceName => opening.name,
+            OpeningTagLabelPreset::TypeAndDimensions => format!("{type_name} · {dimensions}"),
+            OpeningTagLabelPreset::DimensionsOnly => dimensions,
+            OpeningTagLabelPreset::Mark => model
+                .opening_mark(self.opening)
+                .unwrap_or("Unmarked")
+                .to_owned(),
+            OpeningTagLabelPreset::CreatedPhase => {
+                let lifecycle = model
+                    .element_lifecycle(self.opening)
+                    .ok_or("Missing opening lifecycle")?;
+                model
+                    .phases
+                    .get(&lifecycle.created_in)
+                    .ok_or("Missing creation phase")?
+                    .parameters
+                    .name
+                    .clone()
+            }
+            OpeningTagLabelPreset::DemolishedPhase => {
+                let lifecycle = model
+                    .element_lifecycle(self.opening)
+                    .ok_or("Missing opening lifecycle")?;
+                match lifecycle.demolished_in {
+                    Some(phase) => model
+                        .phases
+                        .get(&phase)
+                        .ok_or("Missing demolition phase")?
+                        .parameters
+                        .name
+                        .clone(),
+                    None => "No demolition".into(),
+                }
+            }
+            OpeningTagLabelPreset::PhaseStatus => {
+                let plan = model
+                    .views
+                    .get(&self.view)
+                    .and_then(|view| view.parameters.plan)
+                    .ok_or("Missing plan phase settings")?;
+                match plan.target_phase {
+                    None => "No target phase".into(),
+                    Some(target) => match model
+                        .phase_status(self.opening, target)
+                        .map_err(|_| "Invalid opening phase")?
+                    {
+                        PhaseStatus::Existing => "Existing",
+                        PhaseStatus::New => "New",
+                        PhaseStatus::Demolished => "Demolished",
+                        PhaseStatus::Temporary => "Temporary",
+                        PhaseStatus::Future => "Future",
+                        PhaseStatus::PreviouslyDemolished => "Previously demolished",
+                    }
+                    .into(),
+                }
+            }
+        })
     }
 
     pub fn validate_creation(&self, model: &Model) -> Result<()> {

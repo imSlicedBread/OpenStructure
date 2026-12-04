@@ -857,7 +857,7 @@ fn build_import_plan(
             + usize::from(opening.parameters.sill_override.is_some());
     }
     for host in hosts {
-        opening_tools::host_mesh(&candidate, host)?;
+        opening_tools::validate_host_mesh(&candidate, host)?;
     }
     Ok(ImportPlan {
         session: editor.document.session_id(),

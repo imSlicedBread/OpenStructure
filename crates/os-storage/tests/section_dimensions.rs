@@ -42,7 +42,15 @@ fn frozen_schema68_header_migration_preserves_payload_and_rejects_future_discrim
     assert_eq!(value["schema_version"], SCHEMA_VERSION);
     assert_eq!(value["extensions"], before["extensions"]);
     for (id, v) in before["views"].as_object().unwrap() {
-        assert_eq!(value["views"][id]["parameters"], v["parameters"]);
+        let mut expected = v["parameters"].clone();
+        if let Some(section) = expected
+            .get_mut("section")
+            .filter(|section| !section.is_null())
+        {
+            section["schema_version"] = 3.into();
+            section["phase"] = json!({"mode":"legacy_unphased"});
+        }
+        assert_eq!(value["views"][id]["parameters"], expected);
         assert_eq!(
             value["views"][id]["header"]["properties"],
             v["header"]["properties"]

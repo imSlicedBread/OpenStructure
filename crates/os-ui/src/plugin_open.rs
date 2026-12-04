@@ -58,7 +58,9 @@ impl Editor {
         let mut queue = BTreeMap::new();
         let mut unavailable = Vec::new();
         for id in document.model().walls.keys() {
-            scene.insert(*id, super::opening_tools::host_mesh(document.model(), *id)?);
+            if let Some(mesh) = super::opening_tools::unphased_host_mesh(document.model(), *id)? {
+                scene.insert(*id, mesh);
+            }
         }
         for (id, entity) in &document.model().extensions {
             if self.host.catalog(&entity.owner).is_some()

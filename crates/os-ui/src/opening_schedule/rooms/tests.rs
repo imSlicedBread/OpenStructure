@@ -1,6 +1,7 @@
 use super::*;
 use os_core::Point2;
 use os_document::Command;
+use os_geometry::rooms::derive_path_faces;
 use os_model::{
     ElementLifecycle, PhaseFilter, RoomSeparationLine, RoomSeparationLineParams, Schedule,
     SchedulePhase, Wall, new_phase,
@@ -50,7 +51,7 @@ pub(crate) fn fixture() -> (DesktopApp, Id, Id, Id, Id) {
                 &mut app.editor,
                 level,
                 seed,
-                faces.assign_seed(seed).unwrap().key.as_signature().to_vec(),
+                faces.assign_seed(seed).unwrap().key.host_signature(),
             )
             .unwrap(),
         );
@@ -93,7 +94,7 @@ fn room_area_subtotal_counts_only_resolved_schedule_rows() {
     };
     check(&mut app, "Area subtotal: 24.00 m²", None);
     let mut parameters = app.editor.document.model().rooms[&first].parameters.clone();
-    parameters.boundary_signature[0].0 = Id::new();
+    parameters.boundary_signature[0].0 = Id::new().into();
     app.editor
         .command(
             "Break accepted boundary",
@@ -158,7 +159,7 @@ fn phased_room_finish_rows_use_target_topology_and_demolished_rooms_previous_are
         .unwrap();
     let faces = derive_path_faces(&paths).unwrap();
     let seed = Point2::new(2.0, 1.0);
-    let signature = faces.assign_seed(seed).unwrap().key.as_signature().to_vec();
+    let signature = faces.assign_seed(seed).unwrap().key.host_signature();
     let undo_entries = app.editor.document.history_stats().undo_entries;
     let replacement = crate::room_tools::create_at_in_phase(
         &mut app.editor,

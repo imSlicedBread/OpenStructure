@@ -42,7 +42,7 @@ fn sized_frame(anchor: Point2, size: Point2) -> SheetPaperRect {
 }
 
 fn schedule_size(editor: &Editor, schedule: Id) -> Result<Point2> {
-    let table = crate::opening_schedule::paper_table(editor.document.model(), schedule)?;
+    let table = crate::opening_schedule::paper_table_for_editor(editor, schedule)?;
     os_render::sheet::minimum_schedule_size(&table)
 }
 

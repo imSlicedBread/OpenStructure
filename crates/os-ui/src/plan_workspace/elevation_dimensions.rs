@@ -236,6 +236,7 @@ fn pick(
     } else {
         [F::Bottom, F::Top]
     };
+    let phase = settings.resolve_phase(model)?;
     let mut refs = Vec::new();
     for feature in features {
         refs.push(DimensionReference::ElevationWall {
@@ -248,6 +249,11 @@ fn pick(
         .values()
         .filter(|o| o.parameters.host == settings.host)
     {
+        if let Some(target) = phase
+            && !crate::viewport::physically_present(model, o.id(), target)?
+        {
+            continue;
+        }
         for feature in features {
             refs.push(DimensionReference::ElevationOpening {
                 opening: o.id(),

@@ -1,5 +1,6 @@
 use super::*;
 use os_document::Command;
+mod lifecycle;
 mod phases;
 
 #[test]
@@ -753,6 +754,21 @@ fn room_finish_csv_uses_shared_phase_order_area_and_safe_text() {
             ScheduleSort::Name,
             vec!["Alpha", "Zulu"],
         ),
+        (
+            PhaseFilter::ShowComplete,
+            ScheduleSort::Name,
+            vec!["Alpha", "Zulu"],
+        ),
+        (
+            PhaseFilter::ShowExistingAndDemolished,
+            ScheduleSort::Name,
+            vec!["Alpha"],
+        ),
+        (
+            PhaseFilter::ShowNewAndDemolished,
+            ScheduleSort::Name,
+            vec!["Zulu"],
+        ),
         (PhaseFilter::ShowNew, ScheduleSort::Name, vec!["Zulu"]),
         (PhaseFilter::ShowExisting, ScheduleSort::Name, vec!["Alpha"]),
     ] {
@@ -827,7 +843,7 @@ fn room_finish_csv_rounds_complete_semicircle_area_from_analytic_paths() {
         os_geometry::rooms::derive_path_faces(&model.room_boundary_paths(level).unwrap()).unwrap();
     let face = faces.assign_seed(room.seed).unwrap();
     assert_ne!(format!("{:.2}", face.polygon_area_m2.unwrap()), "9.82");
-    room.boundary_signature = face.key.as_signature().to_vec();
+    room.boundary_signature = face.key.host_signature();
     let room = Room::new("core.room", room);
     model.rooms.insert(room.id(), room);
     model.schedules.get_mut(&id).unwrap().parameters.columns =

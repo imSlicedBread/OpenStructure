@@ -1,12 +1,15 @@
 //! World-oriented facade views, separate from host-local elevations.
-use crate::ElevationSide;
-use os_core::{Point2, Result, ensure};
+use crate::{ElevationSide, Model, SectionPhase};
+use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
+
+pub const FACADE_SETTINGS_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FacadeViewSettings {
     pub schema_version: u32,
+    pub phase: SectionPhase,
     #[serde(deserialize_with = "strict_point")]
     pub origin: Point2,
     /// Unit horizontal world axis. Never follows a wall's edited direction.
@@ -26,7 +29,8 @@ impl FacadeViewSettings {
     pub fn new(start: Point2, end: Point2, bottom: f64, top: f64) -> Result<Self> {
         let length = start.distance(end);
         let result = Self {
-            schema_version: 1,
+            schema_version: FACADE_SETTINGS_VERSION,
+            phase: SectionPhase::LegacyUnphased,
             origin: start,
             axis: Point2::new((end.x - start.x) / length, (end.y - start.y) / length),
             side: ElevationSide::Left,
@@ -43,7 +47,7 @@ impl FacadeViewSettings {
     }
     pub fn validate(self) -> Result<()> {
         ensure(
-            self.schema_version == 1,
+            self.schema_version == FACADE_SETTINGS_VERSION,
             "unsupported facade settings version",
         )?;
         ensure(
@@ -76,6 +80,23 @@ impl FacadeViewSettings {
             "facade marker exceeds world coordinate envelope",
         )
     }
+    /// Resolve saved physical phase intent without changing legacy global views.
+    pub fn resolve_phase(&self, model: &Model) -> Result<Option<Id>> {
+        self.validate()?;
+        let phase = match self.phase {
+            SectionPhase::LegacyUnphased => return Ok(None),
+            SectionPhase::Latest => model.latest_phase().ok_or_else(|| {
+                os_core::Error::Invalid("facade latest phase is unavailable".into())
+            })?,
+            SectionPhase::Pinned { phase } => phase,
+        };
+        ensure(
+            model.phases.contains_key(&phase),
+            "facade target phase is missing",
+        )?;
+        Ok(Some(phase))
+    }
+
     pub fn marker_end(self) -> Point2 {
         Point2::new(
             self.origin.x + self.axis.x * self.marker_length,

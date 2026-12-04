@@ -106,6 +106,21 @@ checked against the pinned 0.33.3 local crate source. No endpoint-handle native
 manual inspection was performed. This bounded slice does not complete D or
 general graphical editing, and changes no schema or protocol.
 
+The schema 89 desktop snapshot passed
+`endpoint_installed_drag_submits_and_worker_owns_completion` against the
+independent installed Wall guest. This exercises submission and completion
+through the bounded worker.
+
+The schema 90 desktop executable passed the 11 selected endpoint tests,
+including logical-pixel hit testing, viewport and pan precedence, cancellation,
+physical-phase replacement fit checks, and installed-worker completion.
+
+The schema 91 desktop suite passed 786 tests with eight opt-in tests skipped.
+Three installed Wall checks were run explicitly and passed, covering endpoint
+drag completion, atomic alignment, and phased door/window aperture and panel
+parity. The endpoint and hosted opening checks use the two desktop profiles
+listed above.
+
 ## Hosted door/window endpoint preview — 2026-10-06
 
 Start/end handle and toolbar resizes now build a disposable candidate when the

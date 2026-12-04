@@ -57,6 +57,12 @@ impl CeilingResolver {
         if room.parameters.level != parameters.level {
             return Ok(None);
         }
+        // The model-only resolver has no accepted linked source snapshots.
+        let Some(key) =
+            crate::rooms::FaceKey::from_host_signature(&room.parameters.boundary_signature)
+        else {
+            return Ok(None);
+        };
         let faces = match self.faces_by_level.entry((parameters.level, target)) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -70,10 +76,6 @@ impl CeilingResolver {
             }
         };
         let Some(faces) = faces else {
-            return Ok(None);
-        };
-        let Some(key) = crate::rooms::FaceKey::from_signature(&room.parameters.boundary_signature)
-        else {
             return Ok(None);
         };
         let Ok(face) = faces.resolve_seed(room.parameters.seed, &key) else {
@@ -290,7 +292,7 @@ mod tests {
                 ceiling_material: None,
                 level,
                 seed,
-                boundary_signature: face.key.as_signature().to_vec(),
+                boundary_signature: face.key.host_signature(),
             },
         );
         let room_id = room.id();
@@ -336,6 +338,36 @@ mod tests {
             mesh.surfaces
                 .iter()
                 .all(|surface| surface.material.is_none())
+        );
+    }
+
+    #[test]
+    fn linked_room_boundary_keeps_model_only_ceiling_unresolved() {
+        let (mut model, parameters, room, _) = room_backed_ceiling_fixture();
+        let signature = &mut model
+            .rooms
+            .get_mut(&room)
+            .unwrap()
+            .parameters
+            .boundary_signature;
+        let source_entity = signature[0].0.host_id().unwrap();
+        signature[0].0 = os_model::RoomBoundarySource::Linked {
+            link: Id::new(),
+            source_project: Id::new(),
+            source_entity,
+        };
+        let mut resolver = CeilingResolver::default();
+        assert!(
+            resolver
+                .effective_parameters(&model, &parameters)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resolver
+                .effective_parameters_at_phase(&model, &parameters, model.latest_phase().unwrap())
+                .unwrap()
+                .is_none()
         );
     }
 

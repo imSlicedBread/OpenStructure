@@ -17,6 +17,7 @@ mod curtain_properties;
 #[cfg(test)]
 mod curtain_tests;
 mod curtains;
+mod demolition;
 mod detail_lines;
 mod drafting_views;
 mod drawing_issues;
@@ -28,6 +29,10 @@ mod graphics_tests;
 mod groups;
 mod hidden_openings;
 mod junctions;
+#[cfg(test)]
+mod linked_plan_tests;
+#[cfg(test)]
+mod linked_room_tests;
 mod opening_align;
 mod opening_array;
 mod opening_batch;
@@ -951,6 +956,8 @@ pub(super) struct RoomRepair {
 
 #[derive(Default)]
 pub(super) struct PlanWorkspace {
+    demolition: Option<demolition::Draft>,
+    demolition_claimed: bool,
     facade: Option<facades::Draft>,
     facade_pointer_claimed: bool,
     elevation: elevations::State,
@@ -983,6 +990,8 @@ pub(super) struct PlanWorkspace {
     group_name: String,
     wall_level_copy: Option<wall_level_copy::Draft>,
     pub(super) clipboard_canvas: Option<egui::Id>,
+    pub(super) opening_shortcut_allowed: bool,
+    pub(super) opening_shortcut_initial_focus: Option<egui::Id>,
     clipboard_paste_seen: bool,
     // Fresh wall and dimension IDs from this capture are excluded only from clipboard source comparison.
     clipboard_placements: BTreeSet<Id>,
@@ -1057,6 +1066,7 @@ pub(super) struct PlanWorkspace {
     session: Option<Id>,
     cameras: BTreeMap<Id, PlanCamera>,
     desired: Option<PlanContext>,
+    room_link_stamp: Option<Id>,
     pending: Option<(JoinHandle<Result<PlanDrawing>>, bool)>,
     pub(super) drawing: Option<PlanDrawing>,
     error: Option<String>,
@@ -1305,6 +1315,7 @@ pub(super) fn plan_provider_signature(_editor: &Editor) -> Vec<(String, Id)> {
 
 struct OpeningPlacementPreview {
     host: Id,
+    lifecycle: Option<os_model::ElementLifecycle>,
     clearance: Option<os_model::OpeningClearance>,
     parameters: OpeningParams,
     resolved: ResolvedOpening,
@@ -1637,6 +1648,117 @@ pub(super) fn opening_host_hit(
     Ok(Some((host, station)))
 }
 
+fn placement_opening_lifecycle(
+    model: &Model,
+    view: Id,
+    host: Id,
+) -> Result<Option<os_model::ElementLifecycle>> {
+    use os_model::PhaseStatus;
+    let settings = model
+        .views
+        .get(&view)
+        .and_then(|v| v.parameters.plan)
+        .ok_or_else(|| Error::Invalid("Opening placement requires a floor plan".into()))?;
+    let latest = model
+        .latest_phase()
+        .ok_or_else(|| Error::Invalid("project has no phases".into()))?;
+    let target = settings.target_phase.unwrap_or(latest);
+    if target == latest {
+        return Ok(None);
+    }
+    os_core::ensure(
+        matches!(
+            model.phase_status(host, target)?,
+            PhaseStatus::Existing | PhaseStatus::New
+        ),
+        "Choose a wall that exists and is not being demolished in the target phase",
+    )?;
+    // Creation in the project's first phase is classified as Existing.
+    let status = if model.phases[&target].parameters.order == 0 {
+        PhaseStatus::Existing
+    } else {
+        PhaseStatus::New
+    };
+    os_core::ensure(
+        settings.phase_filter.includes(status),
+        "The plan phase filter hides this opening; change the filter to Show All",
+    )?;
+    let host = model
+        .element_lifecycle(host)
+        .ok_or_else(|| Error::Invalid("Host wall lifecycle is unavailable".into()))?;
+    Ok(Some(os_model::ElementLifecycle {
+        created_in: target,
+        demolished_in: host.demolished_in,
+    }))
+}
+
+fn effective_placement_lifecycle(
+    model: &Model,
+    explicit: Option<os_model::ElementLifecycle>,
+) -> Result<os_model::ElementLifecycle> {
+    explicit
+        .or_else(|| {
+            model
+                .latest_phase()
+                .map(|created_in| os_model::ElementLifecycle {
+                    created_in,
+                    demolished_in: None,
+                })
+        })
+        .ok_or_else(|| Error::Invalid("Opening creation phase is unavailable".into()))
+}
+
+// The host mask validates the bounded phase catalog without cloning a candidate
+// model on pointer movement. Opening lifetimes use the same exclusive demolition
+// boundary and Temporary singleton as Model::physical_phase_mask.
+fn placement_physical_mask(
+    model: &Model,
+    host: Id,
+    lifecycle: os_model::ElementLifecycle,
+) -> Result<u64> {
+    let host_mask = model.physical_phase_mask(host)?;
+    let order = |id: Id| {
+        model
+            .phases
+            .get(&id)
+            .map(|phase| phase.parameters.order)
+            .ok_or_else(|| Error::Invalid("phase reference is missing".into()))
+    };
+    let start = order(lifecycle.created_in)?;
+    let host_lifecycle = model
+        .element_lifecycle(host)
+        .ok_or_else(|| Error::Invalid("Host wall lifecycle is unavailable".into()))?;
+    os_core::ensure(
+        start >= order(host_lifecycle.created_in)?,
+        "hosted opening cannot be created before its wall",
+    )?;
+    let end = lifecycle.demolished_in.map(order).transpose()?;
+    if let Some(host_end) = host_lifecycle.demolished_in.map(order).transpose()? {
+        os_core::ensure(
+            start <= host_end,
+            "hosted opening cannot be created after its wall is demolished",
+        )?;
+        os_core::ensure(
+            end.is_some_and(|end| end <= host_end),
+            "hosted opening must be demolished no later than its wall",
+        )?;
+    }
+    let mask = if let Some(end) = end {
+        os_core::ensure(
+            start <= end,
+            "element cannot be demolished before it is created",
+        )?;
+        if start == end {
+            1u64 << start
+        } else {
+            (u64::MAX << start) & ((1u64 << end) - 1)
+        }
+    } else {
+        u64::MAX << start
+    };
+    Ok(mask & host_mask)
+}
+
 fn opening_placement_preview(
     model: &Model,
     drawing: &PlanDrawing,
@@ -1708,9 +1830,11 @@ fn opening_placement_preview(
     }
     parameters = draft.orientation.apply(model, parameters)?;
     let resolved = model.resolve_opening(&parameters)?;
+    let mut lifecycle = None;
     let message = resolved
         .validate_host(wall)
         .and_then(|()| {
+            lifecycle = placement_opening_lifecycle(model, context.view_id, host)?;
             if draft.exact_position.is_some() {
                 let center = wall.path.point(parameters.offset + resolved.width * 0.5);
                 os_core::ensure(
@@ -1718,15 +1842,24 @@ fn opening_placement_preview(
                     "Exact opening position is outside the plan crop",
                 )?;
             }
+            let phases = placement_physical_mask(
+                model,
+                host,
+                effective_placement_lifecycle(model, lifecycle)?,
+            )?;
             for opening in model
                 .openings
                 .values()
                 .filter(|opening| opening.parameters.host == host)
             {
                 let existing = model.resolve_opening(&opening.parameters)?;
+                if parameters.offset + resolved.width + 0.001 <= existing.offset
+                    || existing.offset + existing.width + 0.001 <= parameters.offset
+                {
+                    continue;
+                }
                 os_core::ensure(
-                    parameters.offset + resolved.width + 0.001 <= existing.offset
-                        || existing.offset + existing.width + 0.001 <= parameters.offset,
+                    phases & model.physical_phase_mask(opening.id())? == 0,
                     "openings require at least 1 mm separation along host",
                 )?;
             }
@@ -1736,6 +1869,7 @@ fn opening_placement_preview(
         .map(|error| error.to_string());
     Ok(Some(OpeningPlacementPreview {
         host,
+        lifecycle,
         clearance,
         parameters,
         resolved,
@@ -1841,8 +1975,10 @@ impl PlanWorkspace {
         );
         let requested = self.active.map(|id| editor.native_view_context(id));
         let current = requested.as_ref().and_then(|r| r.as_ref().ok()).copied();
-        if self.desired != current {
+        let room_link_stamp = editor.room_link_stamp();
+        if self.desired != current || self.room_link_stamp != room_link_stamp {
             self.desired = current;
+            self.room_link_stamp = room_link_stamp;
             self.drawing = None;
             self.error = None;
             self.attempted = false;
@@ -2037,6 +2173,7 @@ impl DesktopApp {
         let model = self.editor.document.model();
         parameters.validate(model)?;
         let mut views = Vec::new();
+        let mut linked_plans = Vec::new();
         let titles: Vec<_> = parameters
             .viewports
             .iter()
@@ -2053,7 +2190,8 @@ impl DesktopApp {
             let context = self.editor.native_view_context(viewport.view)?;
             let native_drawing = if self.plans.active == Some(viewport.view) {
                 os_core::ensure(
-                    self.plans.desired == Some(context),
+                    self.plans.desired == Some(context)
+                        && self.plans.room_link_stamp == self.editor.room_link_stamp(),
                     "source view is refreshing; wait for current graphics",
                 )?;
                 self.plans.drawing.as_ref().ok_or_else(|| {
@@ -2104,6 +2242,17 @@ impl DesktopApp {
                     parameters.number, viewport.view, message
                 ));
             }
+            let linked_plan = self.project_link_plan(context)?;
+            if let Some(message) = linked_plan
+                .as_ref()
+                .and_then(|layer| layer.diagnostics.first())
+            {
+                return Err(Error::Invalid(format!(
+                    "{} / {}: linked plan graphics are incomplete. {message}",
+                    parameters.number, viewport.view
+                )));
+            }
+            linked_plans.push(linked_plan);
             views.push((
                 titles[views.len()].as_str(),
                 PaperViewport {
@@ -2118,12 +2267,15 @@ impl DesktopApp {
             ));
         }
         let page_size = parameters.paper_size.dimensions_mm();
-        let compose = if strict {
-            os_render::sheet::compose_issue_sheet_views
-        } else {
-            compose_sheet_views
-        };
-        let mut page = compose(
+        let references: Vec<_> = linked_plans
+            .iter()
+            .map(|layer| {
+                layer
+                    .as_ref()
+                    .map_or(&[][..], |layer| layer.lines.as_slice())
+            })
+            .collect();
+        let mut page = os_render::sheet::compose_sheet_views_with_references(
             PaperSheetInfo {
                 width_mm: page_size.x,
                 height_mm: page_size.y,
@@ -2131,9 +2283,12 @@ impl DesktopApp {
                 name: &parameters.name,
             },
             &views,
+            &references,
+            strict,
         )?;
         for placement in &parameters.schedule_placements {
-            let table = crate::opening_schedule::paper_table(model, placement.schedule)?;
+            let table =
+                crate::opening_schedule::paper_table_for_editor(&self.editor, placement.schedule)?;
             page = os_render::sheet::append_schedule_table(
                 page,
                 os_render::sheet::PaperRect {
@@ -2921,14 +3076,9 @@ impl DesktopApp {
             .get(&draft.context.view_id)
             .and_then(|view| view.parameters.level)
             .ok_or_else(|| Error::Invalid("floor plan marker level is missing".into()))?;
-        let settings = draft.settings.unwrap_or_else(|| {
-            os_model::SectionViewSettings::new(
-                start,
-                end,
-                draft.bottom_elevation,
-                draft.top_elevation,
-            )
-        });
+        let settings = draft
+            .settings
+            .unwrap_or_else(|| draft.marker_settings(self.editor.document.model(), start, end));
         settings.validate()?;
         os_core::ensure(
             self.plans.active == Some(draft.context.view_id)
@@ -3327,6 +3477,14 @@ impl DesktopApp {
                 _ => unreachable!("placement only adds its opening and optional type"),
             }
         }
+        let lifecycle = effective_placement_lifecycle(&candidate, preview.lifecycle)?;
+        candidate.element_lifecycles.insert(id, lifecycle);
+        if preview.lifecycle.is_some() {
+            commands.push(Command::SetElementLifecycle {
+                element: id,
+                lifecycle,
+            });
+        }
         if let Some(lock) = preview.clearance {
             candidate.opening_clearances.insert(id, lock);
             commands.push(Command::SetOpeningClearance {
@@ -3358,7 +3516,7 @@ impl DesktopApp {
             commands.push(Command::AddOpeningTag(tag));
         }
         candidate.validate()?;
-        crate::opening_tools::host_mesh(&candidate, preview.host)?;
+        crate::opening_tools::validate_host_mesh(&candidate, preview.host)?;
         crate::opening_tools::panel_mesh(&candidate, id)?;
         self.editor.document.execute(
             if source.is_some() {
@@ -4170,6 +4328,8 @@ impl DesktopApp {
             self.plans.active_sheet = None;
         }
         if self.plans.active != id {
+            self.standalone_phase_roster = None;
+            self.plans.demolition = None;
             self.plans.section_dimension = None;
             self.plans.facade = None;
             self.plans.elevation.cancel();
@@ -4260,6 +4420,7 @@ impl DesktopApp {
         }
     }
     pub(super) fn plan_workspace(&mut self, ctx: &egui::Context) {
+        self.validate_demolition(ctx);
         self.validate_opening_pose(ctx);
         self.drafting_view_window(ctx);
         self.note_window(ctx);
@@ -4307,12 +4468,6 @@ impl DesktopApp {
                         .model()
                         .views
                         .values()
-                        .filter(|v| {
-                            matches!(
-                                v.parameters.kind,
-                                os_model::ViewKind::Plan | os_model::ViewKind::Section | os_model::ViewKind::Elevation | os_model::ViewKind::Facade | os_model::ViewKind::Drafting
-                            )
-                        })
                         .map(|v| {
                             let name = match v.parameters.kind {
                                 os_model::ViewKind::Plan => v.parameters.name.clone(),
@@ -4322,25 +4477,26 @@ impl DesktopApp {
                                 os_model::ViewKind::Elevation => format!("Elevation · {}", v.parameters.name),
                                 os_model::ViewKind::Facade => format!("Facade · {}", v.parameters.name),
                                 os_model::ViewKind::Drafting => format!("Drafting · {}", v.parameters.name),
-                                os_model::ViewKind::Perspective => unreachable!(),
+                                os_model::ViewKind::Perspective => format!("3D · {}", v.parameters.name),
                             };
-                            (v.id(), name)
+                            (v.id(), name, v.parameters.kind == os_model::ViewKind::Perspective)
                         })
                         .collect();
+                    let active = self.plans.active.or_else(|| self.standalone_view_id().filter(|_| self.plans.active_sheet.is_none()));
                     egui::ComboBox::from_id_salt("named_plan_picker")
                         .selected_text(
                             views
                                 .iter()
-                                .find(|(id, _)| Some(*id) == self.plans.active)
-                                .map_or("Choose view", |(_, name)| name.as_str()),
+                                .find(|(id, _, _)| Some(*id) == active)
+                                .map_or("Choose view", |(_, name, _)| name.as_str()),
                         )
                         .show_ui(ui, |ui| {
-                            for (id, name) in views {
+                            for (id, name, perspective) in views {
                                 if ui
-                                    .selectable_label(self.plans.active == Some(id), name)
+                                    .push_id(id, |ui| ui.selectable_label(active == Some(id), name)).inner
                                     .clicked()
                                 {
-                                    self.focus_plan(Some(id));
+                                    if perspective { self.focus_perspective(id); } else { self.focus_plan(Some(id)); }
                                     ui.close();
                                 }
                             }
@@ -4414,6 +4570,7 @@ impl DesktopApp {
                     {
                         self.begin_section_placement(view);
                     }
+                    self.demolition_button(ui);
                     self.sheet_menu(ui);
                     let drafting=self.active_drafting_view().is_some();
                     if drafting {self.plans.split=false;}
@@ -4900,6 +5057,9 @@ impl DesktopApp {
                     .toolbar_height
                     .max(toolbar_height)
                     .max(52.0);
+                if self.active_elevation().is_some() {
+                    self.elevation_settings_panel(ui);
+                }
                 ui.add_space(self.plans.toolbar_height - toolbar_height);
                 if self.wall_gesture.as_ref().is_some_and(|g| !g.current(&self.editor,self.plans.active)) { self.cancel_plan_wall(); }
                 self.plans.poll(&self.editor);
@@ -4937,6 +5097,7 @@ impl DesktopApp {
             });
         self.sheet_index_ui(ctx);
         if !ctx.input(|i| i.pointer.primary_down()) {
+            self.plans.demolition_claimed = false;
             self.plans.section_dimension_claimed = false;
             self.plans.crop.claimed = false;
             self.plans.curtain_pointer_claimed = false;
@@ -4959,6 +5120,8 @@ impl DesktopApp {
     }
 
     fn plan_canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.validate_demolition(ctx);
+        let demolition_input = self.plans.demolition.is_some() || self.plans.demolition_claimed;
         let stale_room_repair = self.plans.room_repair.as_ref().is_some_and(|draft| {
             !self.plans.room_placement_active
                 || self.plans.active != Some(draft.context.view_id)
@@ -5247,7 +5410,8 @@ impl DesktopApp {
         if stale_separator {
             self.plans.room_separation_line_draft = None;
         }
-        let cancelled = stale_dimension_input
+        let cancelled = demolition_input
+            || stale_dimension_input
             || (self.plans.dimension_pointer_claimed && !dimension_active)
             || stale_repair
             || (self.plans.dimension_repair_claimed && !repair_active)
@@ -5374,6 +5538,13 @@ impl DesktopApp {
             return;
         };
         let allow_placement_tag = self.can_tag_all_openings();
+        let linked_plan = self
+            .plans
+            .desired
+            .filter(|_| self.plans.drawing.is_some())
+            .map(|context| self.project_link_plan(context))
+            .transpose()
+            .map(Option::flatten);
         let camera = self.plans.cameras.entry(id).or_default();
         let fit = ui
             .horizontal_wrapped(|ui| {
@@ -5578,6 +5749,32 @@ impl DesktopApp {
         let Ok(casework) = drawing.casework(context) else {
             return;
         };
+        let linked_plan = match linked_plan {
+            Ok(layer) => layer,
+            Err(error) => {
+                ui.colored_label(theme::ERROR, error.to_string());
+                None
+            }
+        };
+        if let Some(layer) = linked_plan.as_ref()
+            && !layer.diagnostics.is_empty()
+        {
+            ui.collapsing(
+                format!("Linked plan diagnostics ({})", layer.diagnostics.len()),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(100.0)
+                        .show(ui, |ui| {
+                            for message in &layer.diagnostics {
+                                ui.label(message);
+                            }
+                        });
+                },
+            );
+        }
+        let reference_lines = linked_plan
+            .as_ref()
+            .map_or(&[][..], |layer| layer.lines.as_slice());
         let room_boundary_diagnostic = drawing.room_boundary_diagnostic(context).ok().flatten();
         if let Some(message) = room_boundary_diagnostic {
             ui.colored_label(theme::ERROR, message);
@@ -5660,6 +5857,11 @@ impl DesktopApp {
                 .chain(casework.iter())
                 .flat_map(|item| item.footprint.vertices().iter().copied())
                 .chain(grids.iter().flat_map(|grid| [grid.start, grid.end]))
+                .chain(
+                    reference_lines
+                        .iter()
+                        .flat_map(|line| [line.start, line.end]),
+                )
                 .chain(
                     provider_lines
                         .iter()
@@ -5775,7 +5977,8 @@ impl DesktopApp {
         // Both native placement tools take precedence over handles, tags and pan.
         let curtain_input =
             self.plans.curtain_draft.is_some() || self.plans.curtain_pointer_claimed;
-        let placement_input = self.plans.section_callouts.draft.is_some()
+        let placement_input = demolition_input
+            || self.plans.section_callouts.draft.is_some()
             || self.plans.section_callouts.claimed
             || self.plans.callouts.draft.is_some()
             || self.plans.callouts.claimed
@@ -6295,24 +6498,47 @@ impl DesktopApp {
                     .map(|(_, station)| station);
             }
         }
-        let placement_result = self
+        let preview_at_pointer = |draft: &OpeningPlacementDraft, p: egui::Pos2| {
+            opening_placement_preview(
+                self.editor.document.model(),
+                drawing,
+                context,
+                *camera,
+                size,
+                Point2::new(f64::from(p.x - rect.left()), f64::from(p.y - rect.top())),
+                draft,
+            )
+        };
+        let mut placement_result = self
             .plans
             .opening_placement
             .as_ref()
             .filter(|d| !cancelled && (d.draw_width || response.hovered()))
             .zip(width_pointer)
-            .map(|(draft, p)| {
-                opening_placement_preview(
-                    self.editor.document.model(),
-                    drawing,
-                    context,
-                    *camera,
-                    size,
-                    Point2::new(f64::from(p.x - rect.left()), f64::from(p.y - rect.top())),
-                    draft,
-                )
-            })
+            .map(|(draft, p)| preview_at_pointer(draft, p))
             .unwrap_or(Ok(None));
+        if self.plans.opening_shortcut_allowed
+            && self
+                .plans
+                .opening_shortcut_initial_focus
+                .is_none_or(|id| id == response.id)
+            && response.hovered()
+            && !pointer_gone
+            && matches!(&placement_result, Ok(Some(p)) if p.resolved.kind == OpeningKind::Door && p.message.is_none())
+            && ctx.memory(|m| {
+                m.top_modal_layer().is_none() && m.focused().is_none_or(|id| id == response.id)
+            })
+            && !egui::Popup::is_any_open(ctx)
+            && let (Some(draft), Some(pointer)) =
+                (self.plans.opening_placement.as_mut(), width_pointer)
+            && placement_orientation::take_swing_shortcut(ctx)
+        {
+            draft
+                .orientation
+                .toggle(crate::opening_tools::DoorFlip::Swing);
+            placement_result = preview_at_pointer(draft, pointer);
+            ctx.request_repaint();
+        }
         let (width_preview, mut placement_error) = match placement_result {
             Ok(preview) => (preview, None),
             Err(error) => (None, Some(error.to_string())),
@@ -6330,6 +6556,9 @@ impl DesktopApp {
                 let opening = Opening::new("core.opening", p.parameters.clone());
                 let id = opening.id();
                 model.openings.insert(id, opening);
+                if let Some(lifecycle) = p.lifecycle {
+                    model.element_lifecycles.insert(id, lifecycle);
+                }
                 if let Some(lock) = p.clearance {
                     model.opening_clearances.insert(id, lock);
                 }
@@ -6589,7 +6818,8 @@ impl DesktopApp {
             let delta = ctx.input(|i| i.pointer.delta());
             let _ = camera.pan(Point2::new(f64::from(delta.x), f64::from(delta.y)), size);
         }
-        if !crop_input
+        if !demolition_input
+            && !crop_input
             && !self.plans.area_selection.claimed
             && !opening_move_input
             && !detail_input
@@ -6609,6 +6839,24 @@ impl DesktopApp {
             );
         }
         painter.rect_filled(rect, 0.0, theme::CANVAS);
+        for line in reference_lines {
+            let (Ok(start), Ok(end)) = (
+                camera.project(line.start, size),
+                camera.project(line.end, size),
+            ) else {
+                continue;
+            };
+            let project = |p: Point2| rect.min + egui::vec2(p.x as f32, p.y as f32);
+            let weight = if line.role == os_geometry::plan::PlanRole::Cut {
+                1.0
+            } else {
+                0.75
+            };
+            painter.line_segment(
+                [project(start), project(end)],
+                egui::Stroke::new(weight, egui::Color32::from_rgb(122, 132, 145)),
+            );
+        }
         if drawing.is_section_drawing() {
             for line in provider_lines
                 .iter()
@@ -7405,6 +7653,22 @@ impl DesktopApp {
             rect,
         );
         let camera = *camera;
+        if demolition_input {
+            if let Some(draft) = self.plans.demolition.as_mut() {
+                let outcome = draft.input(
+                    &self.editor,
+                    drawing,
+                    camera,
+                    &response,
+                    ctx,
+                    &mut self.plans.demolition_claimed,
+                );
+                if let Some(result) = outcome {
+                    self.finish_demolition(result);
+                }
+            }
+            return;
+        }
         if !pose_input && self.opening_pose_available() {
             let button = egui::Rect::from_min_size(
                 rect.right_top() + egui::vec2(-166., 8.),
@@ -9030,12 +9294,8 @@ impl DesktopApp {
                     if let Some(first) = first {
                         let draft = self.plans.section_placement.as_mut().unwrap();
                         if draft.settings.is_none() {
-                            let mut settings = os_model::SectionViewSettings::new(
-                                first,
-                                point,
-                                draft.bottom_elevation,
-                                draft.top_elevation,
-                            );
+                            let mut settings =
+                                draft.marker_settings(self.editor.document.model(), first, point);
                             settings.mode = os_model::SectionDisplayMode::CutAndProjection;
                             match settings.validate() {
                                 Ok(()) => {
@@ -9217,6 +9477,10 @@ impl DesktopApp {
             && !self.plans.endpoint_pointer_claimed
             && !cancelled
             && response.clicked()
+            // egui can synthesize a focused canvas click from Space.
+            && ctx.input(|i| i.pointer.primary_released() || !i.raw.events.iter().any(|event|
+                matches!(event, egui::Event::Key { key: egui::Key::Space, pressed: true, .. })
+            ))
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let local = Point2::new(

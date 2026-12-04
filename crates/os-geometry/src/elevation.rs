@@ -62,6 +62,26 @@ impl ElevationSnapshot {
         Self::from_model(model, host, left_side)
     }
     pub fn from_model(model: &Model, host: Id, left_side: bool) -> Result<Self> {
+        Self::capture_with_scope(model, host, left_side, None)
+    }
+
+    /// Capture a physical host, aperture set and join network selected by the
+    /// caller. Panels and wall voids are derived from the same membership.
+    pub fn capture_scoped(
+        model: &Model,
+        host: Id,
+        left_side: bool,
+        members: &BTreeSet<Id>,
+    ) -> Result<Self> {
+        Self::capture_with_scope(model, host, left_side, Some(members))
+    }
+
+    fn capture_with_scope(
+        model: &Model,
+        host: Id,
+        left_side: bool,
+        members: Option<&BTreeSet<Id>>,
+    ) -> Result<Self> {
         let host_wall = model
             .walls
             .get(&host)
@@ -74,11 +94,20 @@ impl ElevationSnapshot {
         let instances: Vec<_> = model
             .openings
             .values()
-            .filter(|o| o.parameters.host == host)
+            .filter(|o| {
+                o.parameters.host == host && members.is_none_or(|ids| ids.contains(&o.id()))
+            })
             .take(33)
             .collect();
         ensure(instances.len() <= 32, "elevation opening limit exceeded")?;
-        let wall = NativeWall::from_model(model, host)?;
+        let wall = match members {
+            Some(ids) => NativeWall::from_model_scoped(model, host, ids)?,
+            None => NativeWall::from_model(model, host)?,
+        };
+        ensure(
+            !wall.has_overlapping_opening_stations(),
+            "Wall elevation contains overlapping historical apertures; select a physical elevation phase",
+        )?;
         let openings: Vec<_> = instances
             .into_iter()
             .map(|o| Ok((o.id(), model.resolve_opening(&o.parameters)?)))

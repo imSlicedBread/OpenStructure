@@ -295,7 +295,12 @@ impl Draft {
                 room.parameters
                     .boundary_signature
                     .iter()
-                    .any(|(id, _)| *id == self.id)
+                    .all(|(source, _)| source.host_id().is_some())
+                    && room
+                        .parameters
+                        .boundary_signature
+                        .iter()
+                        .any(|(source, _)| source.host_id() == Some(self.id))
             })
             .collect();
         let mut faces = BTreeMap::new();
@@ -318,10 +323,11 @@ impl Draft {
                 p.level == original.level,
                 "Split room boundary is on another level",
             )?;
-            let old_key = FaceKey::from_signature(&p.boundary_signature)
+            let old_key = FaceKey::from_host_signature(&p.boundary_signature)
                 .ok_or_else(|| Error::Invalid("Invalid room boundary signature".into()))?;
             ensure(
-                p.boundary_signature
+                old_key
+                    .as_signature()
                     .iter()
                     .filter(|(id, _)| *id == self.id)
                     .count()
@@ -404,17 +410,18 @@ impl Draft {
                     "Split changed room geometry or area",
                 )?;
                 ensure(
-                    replacement.as_ref().is_none_or(|sides| sides == new_sides),
+                    replacement.as_ref().is_none_or(|key| key == &new_face.key),
                     "Split would require different room boundaries across phases",
                 )?;
-                replacement = Some(new_sides.to_vec());
+                replacement = Some(new_face.key.clone());
                 if phase.is_some() && phase == active_phase {
                     rooms_in_active_phase.push(room.id());
                 }
             }
             let mut parameters = p.clone();
             parameters.boundary_signature = replacement
-                .ok_or_else(|| Error::Invalid("Cannot resolve room before split".into()))?;
+                .ok_or_else(|| Error::Invalid("Cannot resolve room before split".into()))?
+                .host_signature();
             commands.push(Command::UpdateRoom {
                 id: room.id(),
                 parameters,
@@ -445,13 +452,13 @@ impl Draft {
                 }
             }
             for host in hosts {
-                crate::opening_tools::host_mesh(model, host)?;
+                crate::opening_tools::validate_host_mesh(model, host)?;
             }
         }
         if !original.path.is_straight() {
             let model = candidate.model();
             for host in [self.id, self.split_id] {
-                crate::opening_tools::host_mesh(model, host)?;
+                crate::opening_tools::validate_host_mesh(model, host)?;
             }
             for opening in model
                 .openings

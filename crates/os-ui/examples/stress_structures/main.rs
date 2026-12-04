@@ -2,10 +2,17 @@
 mod buildings;
 mod early_studies;
 mod fittings;
+mod gathering_spaces;
 mod interventions;
+mod original_workrooms;
 mod portfolio;
 mod public_details;
+mod public_envelopes;
 mod public_spaces;
+mod public_thresholds;
+mod residential;
+mod residential_interiors;
+mod residential_porches;
 mod working_spaces;
 
 use fittings::{FramedGlass, RoofPlane, joinery, joinery_type};
@@ -225,10 +232,21 @@ fn verify_drawings(editor: &Editor) -> Result<()> {
                         "slab missing from floor plan",
                     )?;
                 }
-                ensure(
-                    !drawing.items(context)?.is_empty(),
-                    "walls missing from floor plan",
-                )?;
+                if model
+                    .walls
+                    .values()
+                    .any(|wall| Some(wall.parameters.level) == view.parameters.level)
+                {
+                    ensure(
+                        !drawing.items(context)?.is_empty(),
+                        "walls missing from floor plan",
+                    )?;
+                } else {
+                    ensure(
+                        !drawing.columns(context)?.is_empty(),
+                        "supports missing from pier plan",
+                    )?;
+                }
                 if view.parameters.name == "Folded canopy plan" {
                     let items = drawing.items(context)?;
                     let folds: Vec<_> = model
@@ -256,13 +274,25 @@ fn verify_drawings(editor: &Editor) -> Result<()> {
                 }
                 if !model.rooms.is_empty() {
                     let rooms = drawing.rooms(context)?;
+                    let count = model
+                        .rooms
+                        .values()
+                        .filter(|r| Some(r.parameters.level) == view.parameters.level)
+                        .count();
                     ensure(
-                        rooms.len() == 6
+                        rooms.len() == count
                             && rooms
                                 .iter()
-                                .all(|r| r.diagnostic.is_none() && (r.area_m2 - 35.0).abs() < 1e-7),
-                        "expected six resolved reading rooms of 35 square metres each",
+                                .all(|r| r.diagnostic.is_none() && r.area_m2 > 0.0),
+                        "saved plan lost a resolved room",
                     )?;
+                    if model.project.parameters.name == "Atlas Reading Rooms" {
+                        ensure(
+                            rooms.len() == 6
+                                && rooms.iter().all(|r| (r.area_m2 - 35.0).abs() < 1e-7),
+                            "expected six resolved reading rooms of 35 square metres each",
+                        )?;
+                    }
                 }
                 for ramp in model
                     .ramps
@@ -310,7 +340,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let refining = args.len() == 3 && args[0] == "--refine";
     if args.len() != 2 && !refining {
-        return Err("Usage: stress_structures <rotunda|northlight|court|contour|atlas|oculus|mews|kiln|strata> <new-file.osb> or stress_structures --refine <study.osb> <new-file.osb>".into());
+        return Err("Usage: stress_structures <rotunda|northlight|court|contour|atlas|oculus|mews|kiln|strata|lime-court|lantern-stair|reedbank> <new-file.osb> or stress_structures --refine <study.osb> <new-file.osb>".into());
     }
     let path = Path::new(args.last().unwrap());
     if path
@@ -323,7 +353,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut editor = Editor::new()?;
     if refining {
         editor.open(Path::new(&args[1]))?;
-        if public_details::supports(&editor.document.model().project.parameters.name) {
+        if residential_porches::supports(&editor.document.model().project.parameters.name) {
+            residential_porches::refine(&mut editor)?;
+        } else if public_details::supports(&editor.document.model().project.parameters.name) {
             public_details::refine(&mut editor)?;
         } else {
             early_studies::refine(&mut editor)?;
@@ -336,6 +368,18 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut assembly = Assembly::default();
     let (title, section_start, section_end, section_top) =
         match args[0].to_str() {
+            Some("lime-court") => {
+                residential::lime_court(&mut assembly,ground_id)?;
+                ("Lime Court House",p(-1.0,4.86),p(15.5,4.86),4.4)
+            }
+            Some("lantern-stair") => {
+                residential::lantern_stair(&mut assembly,ground_id,building)?;
+                ("Lantern Stair House",p(5.13,-1.5),p(5.13,15.4),7.8)
+            }
+            Some("reedbank") => {
+                residential::reedbank(&mut assembly,ground_id,building)?;
+                ("Reedbank House",p(7.562,-3.49),p(7.562,6.51),6.2)
+            }
             Some("rotunda") => {
                 buildings::rotunda(&mut assembly, ground_id);
                 ("Tideline Rotunda", p(-14.0, 0.9), p(14.0, 0.9), 5.5)
@@ -379,7 +423,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 ("Strata Lookout", p(-10.4, 0.77), p(10.4, 0.77), 14.5)
             }
             _ => return Err(
-                "Unknown structure. Choose rotunda, northlight, court, contour, atlas, oculus, mews, kiln, or strata"
+                "Unknown structure. Choose rotunda, northlight, court, contour, atlas, oculus, mews, kiln, strata, lime-court, lantern-stair, or reedbank"
                     .into(),
             ),
         };
@@ -421,6 +465,12 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     for level in assembled.levels.values() {
         let name = format!("{} plan", level.parameters.name);
         let id = editor.create_floor_plan(&name, level.id())?;
+        if args[0] == "reedbank" && level.id() == ground_id {
+            let mut settings = editor.document.model().views[&id].parameters.plan.unwrap();
+            settings.range.cut = 0.55;
+            settings.range.top = 1.02;
+            editor.update_floor_plan(id, &name, ground_id, settings)?;
+        }
         if args[0] == "strata" && level.parameters.name == "Gallery 2" {
             let mut settings = editor.document.model().views[&id].parameters.plan.unwrap();
             settings.range.depth = -0.16;
@@ -513,6 +563,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     if public_details::supports(title) {
         public_details::refine(&mut editor)?;
+    }
+    if residential_porches::supports(title) {
+        residential_porches::refine(&mut editor)?;
     }
     publish(&mut editor, path)
 }

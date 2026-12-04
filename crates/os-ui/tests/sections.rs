@@ -7,6 +7,134 @@ use os_model::{
 use os_ui::Editor;
 
 #[test]
+fn northlight_works_stock_bay_cut_keeps_section_fills() {
+    let mut editor = Editor::new().unwrap();
+    let model_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/northlight-works.osb");
+    editor.open(&model_path).unwrap();
+    let model = editor.document.model();
+    let ground = model
+        .levels
+        .values()
+        .find(|level| level.parameters.name == "Ground")
+        .unwrap()
+        .id();
+    let casement = model
+        .openings
+        .values()
+        .find(|opening| opening.parameters.name == "E-04")
+        .unwrap()
+        .id();
+    let section = editor
+        .create_section_view(
+            "Cutting bench and stock rack",
+            ground,
+            SectionViewSettings::new(
+                Point2::new(5.09, -3.69),
+                Point2::new(9.29, -3.69),
+                -0.30,
+                1.54,
+            ),
+        )
+        .unwrap();
+    let context = editor.native_section_context(section).unwrap();
+    let drawing = editor.native_drawing(section).unwrap();
+    assert!(
+        drawing.section_fills(context).unwrap().iter().any(|fill| {
+            fill.entity == casement
+                && fill
+                    .points
+                    .iter()
+                    .any(|p| (p.x - 3.5768755225).abs() < 1e-10 && p.y == 1.54)
+        }),
+        "the clipped E-04 casement fill should reach the top of the crop"
+    );
+}
+
+#[test]
+fn native_section_draws_the_boundary_and_fill_at_both_slab_opening_faces() {
+    use os_geometry::plan::PlanRole;
+
+    let mut editor = Editor::new().unwrap();
+    let level = *editor.document.model().levels.keys().next().unwrap();
+    let ring = |x0, x1, y0, y1| {
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .map(|(x, y)| Point2::new(x, y))
+            .to_vec()
+    };
+    let floor = Floor::new(
+        "core.floor",
+        FloorParams {
+            name: "Slab with an opening".into(),
+            level,
+            material: None,
+            boundary: ring(0., 8., -2., 2.),
+            holes: vec![ring(3., 5., -1., 1.)],
+            thickness: 0.2,
+            top_offset: 0.0,
+        },
+    );
+    let floor_id = floor.id();
+    editor
+        .commands("Add slab", vec![Command::AddFloor(floor)])
+        .unwrap();
+
+    for (y, spans) in [
+        (-1.006, &[(0., 8.)][..]),
+        (-1., &[(0., 8.)][..]),
+        (0., &[(0., 3.), (5., 8.)][..]),
+        (1., &[(0., 8.)][..]),
+        (1.006, &[(0., 8.)][..]),
+    ] {
+        let view = editor
+            .create_section_view(
+                &format!("Slab cut at y={y}"),
+                level,
+                SectionViewSettings::new(Point2::new(0., y), Point2::new(8., y), -0.5, 1.),
+            )
+            .unwrap();
+        let context = editor.native_section_context(view).unwrap();
+        let drawing = editor
+            .native_drawing(view)
+            .unwrap_or_else(|err| panic!("y={y}: {err}"));
+        let lines = drawing.provider_lines(context).unwrap();
+        assert_eq!(lines.len(), spans.len() * 4, "y={y}");
+        for &(x0, x1) in spans {
+            let corners = ring(x0, x1, -0.2, 0.);
+            for i in 0..corners.len() {
+                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                assert!(
+                    lines.iter().any(|line| {
+                        let near = |p: Point2, q: Point2| p.distance(q) < 1e-8;
+                        line.entity == floor_id
+                            && line.role == PlanRole::Cut
+                            && ((near(line.start, a) && near(line.end, b))
+                                || (near(line.start, b) && near(line.end, a)))
+                    }),
+                    "missing {a:?} to {b:?} at y={y}"
+                );
+            }
+        }
+        let fills = drawing.section_fills(context).unwrap();
+        for fill in fills {
+            assert_eq!(fill.entity, floor_id);
+            assert!(
+                spans.iter().any(|&(x0, x1)| fill.points.iter().all(|p| {
+                    p.x >= x0 - 1e-8 && p.x <= x1 + 1e-8 && p.y >= -0.2 - 1e-8 && p.y <= 1e-8
+                })),
+                "fill outside the slab cut at y={y}: {fill:?}"
+            );
+        }
+        let area: f64 = fills
+            .iter()
+            .map(|fill| os_geometry::floors::signed_area(&fill.points))
+            .sum();
+        let expected_area = spans.iter().map(|&(a, b)| (b - a) * 0.2).sum::<f64>();
+        assert!((area - expected_area).abs() < 1e-8, "y={y}: {area}");
+    }
+}
+
+#[test]
 fn cropped_roof_cut_skips_the_contour_of_a_stair_below_it() {
     use os_geometry::plan::PlanRole;
     use os_model::{Level, LevelParams, Roof, RoofParams, Stair, StairParams};
@@ -56,6 +184,7 @@ fn cropped_roof_cut_skips_the_contour_of_a_stair_below_it() {
             rise_per_run: 0.2,
         },
     );
+    let stair_id = stair.id();
     let roof_id = roof.id();
     editor
         .commands(
@@ -97,12 +226,18 @@ fn cropped_roof_cut_skips_the_contour_of_a_stair_below_it() {
             SectionViewSettings::new(start, end, -0.5, 18.35),
         )
         .unwrap();
-    let error = editor.native_drawing(full_view).err().unwrap();
-    assert!(
-        error
-            .to_string()
-            .contains("open or non-manifold section contour")
-    );
+    let context = editor.native_section_context(full_view).unwrap();
+    let drawing = editor.native_drawing(full_view).unwrap();
+    let lines = drawing.provider_lines(context).unwrap();
+    let fills = drawing.section_fills(context).unwrap();
+    for id in [stair_id, roof_id] {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.entity == id && line.role == PlanRole::Cut)
+        );
+        assert!(fills.iter().any(|fill| fill.entity == id));
+    }
 }
 
 #[test]

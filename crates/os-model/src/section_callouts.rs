@@ -56,6 +56,7 @@ impl Model {
             && a.end == b.end
             && a.side == b.side
             && a.mode == b.mode
+            && a.phase == b.phase
             && a.far_depth == b.far_depth
     }
     pub fn section_callout_reference(&self, p: &SectionCalloutParams) -> CalloutReference {

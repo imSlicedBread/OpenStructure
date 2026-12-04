@@ -27,7 +27,11 @@ fn room_separation_transactions_history_invalidation_and_failed_batch() {
             name: "Room".into(),
             level,
             seed: Point2::new(1.0, 1.0),
-            boundary_signature: vec![(line.id(), true), (Id::new(), true), (Id::new(), false)],
+            boundary_signature: os_model::host_room_boundary_signature(&[
+                (line.id(), true),
+                (Id::new(), true),
+                (Id::new(), false),
+            ]),
         },
     );
     let view = View::new("core.view", ViewParams::floor_plan("Plan", level));

@@ -501,10 +501,9 @@ pub(super) fn refine(editor: &mut Editor) -> Result<()> {
         }
     };
     let has_floor = |name| model.floors.values().any(|f| f.parameters.name == name);
-    ensure(
-        !has_floor(latest),
-        "This study already contains the refinements",
-    )?;
+    if has_floor(latest) {
+        return original_workrooms::refine(editor);
+    }
     let needs_second = !has_floor(second);
     if !has_floor(first) {
         first_round(editor)?;
@@ -512,7 +511,8 @@ pub(super) fn refine(editor: &mut Editor) -> Result<()> {
     if needs_second {
         interventions::refine(editor)?;
     }
-    working_spaces::refine(editor)
+    working_spaces::refine(editor)?;
+    original_workrooms::refine(editor)
 }
 
 fn first_round(editor: &mut Editor) -> Result<()> {

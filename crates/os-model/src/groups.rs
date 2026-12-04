@@ -667,6 +667,7 @@ mod tests {
         let view = View::new(
             "core.view",
             ViewParams {
+                perspective: None,
                 drafting: None,
                 name: "Plan".into(),
                 kind: ViewKind::Plan,

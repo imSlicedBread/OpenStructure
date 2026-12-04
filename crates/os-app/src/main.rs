@@ -35,7 +35,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     if args.first().is_some_and(|arg| arg == "--help") {
         println!(
-            "OpenStructure\n  os-app [project.osb]\n  os-app --smoke <new-output.osb>\n  os-app --export-ifc <input.osb> <new-output.ifc> [--allow-loss]\n  os-app --import-ifc <input.ifc> <new-output.osb>\nExperimental restricted IFC4 walls only. Outputs never overwrite existing files."
+            "OpenStructure\n  os-app [project.osb]\n  os-app --smoke <new-output.osb>\n  os-app --export-ifc <input.osb> <new-output.ifc> [--phase <UUID>] [--allow-loss]\n  os-app --import-ifc <input.ifc> <new-output.osb>\nExperimental restricted IFC4 walls only. --phase selects an explicit physical phase snapshot and requires --allow-loss. Outputs never overwrite existing files."
         );
         return Ok(());
     }
@@ -67,9 +67,35 @@ fn exchange(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Erro
     use os_storage::{StorageBackend, ZipJsonStorage};
     use std::io::{Read, Write};
     let export = args[0] == "--export-ifc";
-    let allow_loss = export && args.len() == 4 && args[3] == "--allow-loss";
-    if args.len() != 3 && !allow_loss {
+    if args.len() < 3 || (!export && args.len() != 3) {
         return Err("Use --help for IFC exchange command syntax.".into());
+    }
+    let (mut allow_loss, mut phase) = (false, None);
+    if export {
+        let mut options = args[3..].iter();
+        while let Some(option) = options.next() {
+            match option.as_str() {
+                "--allow-loss" => {
+                    if allow_loss {
+                        return Err("Duplicate --allow-loss option.".into());
+                    }
+                    allow_loss = true;
+                }
+                "--phase" => {
+                    if phase.is_some() {
+                        return Err("Duplicate --phase option.".into());
+                    }
+                    let value = options
+                        .next()
+                        .filter(|value| !value.starts_with("--"))
+                        .ok_or("--phase requires a UUID.")?;
+                    phase = Some(os_core::Id(
+                        value.parse().map_err(|_| "Invalid --phase UUID.")?,
+                    ));
+                }
+                _ => return Err(format!("Unknown IFC export option: {option}. Use --help.").into()),
+            }
+        }
     }
     let source = Path::new(&args[1]);
     let destination = Path::new(&args[2]);
@@ -89,10 +115,15 @@ fn exchange(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Erro
         .unwrap_or(Path::new("."));
     let data = if export {
         let document = ZipJsonStorage.open(source)?;
-        let report = os_ifc::WallIfc.export_report_with_files(
-            document.model(),
-            document.auxiliary_files().keys().map(String::as_str),
-        )?;
+        let names = document.auxiliary_files().keys().map(String::as_str);
+        let report = match phase {
+            Some(target) => os_ifc::WallIfc.export_report_with_files_at_phase(
+                document.model(),
+                target,
+                names,
+            )?,
+            None => os_ifc::WallIfc.export_report_with_files(document.model(), names)?,
+        };
         for warning in &report.warnings {
             eprintln!("IFC warning: {warning}");
         }

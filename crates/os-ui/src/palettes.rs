@@ -8,6 +8,9 @@ fn opening_tag_preset_name(preset: os_model::OpeningTagLabelPreset) -> &'static 
         InstanceName => "Instance name",
         TypeAndDimensions => "Type and dimensions",
         DimensionsOnly => "Dimensions only",
+        CreatedPhase => "Created in",
+        DemolishedPhase => "Demolished in",
+        PhaseStatus => "Phase status",
     }
 }
 
@@ -149,6 +152,7 @@ impl DesktopApp {
         }) {
             self.wall_instance_selection_menu(ui, type_id);
         }
+        self.batch_lifecycle_properties(ui);
         if self.opening_batch_properties(ui) {
             return;
         }
@@ -590,20 +594,28 @@ impl DesktopApp {
                 .id_salt("opening_tag_properties")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.label("Opening tag · live instance, type and dimensions");
+                    ui.label("Opening tag · live label");
                     ui.label(format!("Opening: {}", tag.parameters.opening));
-                    use os_model::OpeningTagLabelPreset;
+                    use os_model::OpeningTagLabelPreset::*;
+                    let presets = [
+                        Full,
+                        Mark,
+                        InstanceName,
+                        TypeAndDimensions,
+                        DimensionsOnly,
+                        CreatedPhase,
+                        DemolishedPhase,
+                        PhaseStatus,
+                    ];
                     ui.horizontal(|ui| {
                         egui::ComboBox::from_id_salt("opening_tag_label_preset")
+                            .height(
+                                presets.len() as f32
+                                    * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
+                            )
                             .selected_text(opening_tag_preset_name(self.opening_tag_label_preset))
                             .show_ui(ui, |ui| {
-                                for preset in [
-                                    OpeningTagLabelPreset::Full,
-                                    OpeningTagLabelPreset::Mark,
-                                    OpeningTagLabelPreset::InstanceName,
-                                    OpeningTagLabelPreset::TypeAndDimensions,
-                                    OpeningTagLabelPreset::DimensionsOnly,
-                                ] {
+                                for preset in presets {
                                     ui.selectable_value(
                                         &mut self.opening_tag_label_preset,
                                         preset,
@@ -917,24 +929,26 @@ impl DesktopApp {
         );
         actions.set_clip_rect(footer);
         actions.separator();
-        let volume = match self
+        let (volume, phase) = match self
             .selected
             .filter(|id| self.editor.document.model().walls.contains_key(id))
         {
             Some(id) => {
-                match os_geometry::walls::NativeWall::from_model(self.editor.document.model(), id)
-                    .and_then(|w| w.net_volume())
-                {
-                    Ok(volume) => format!("Model net volume: {volume:.3} m³"),
-                    Err(_) => "Model net volume unavailable".into(),
-                }
+                let quantities = self.selected_wall_quantities(id);
+                (quantities.net_label(), quantities.phase.as_deref())
             }
-            None => format!(
-                "Draft gross volume: {:.3} m³",
-                self.draft.length() * self.draft.height * self.draft.thickness
+            None => (
+                format!(
+                    "Draft gross volume: {:.3} m³",
+                    self.draft.length() * self.draft.height * self.draft.thickness
+                ),
+                None,
             ),
         };
-        actions.label(egui::RichText::new(volume).size(12.0).color(theme::MUTED));
+        let label = actions.label(egui::RichText::new(volume).size(12.0).color(theme::MUTED));
+        if let Some(phase) = phase {
+            label.on_hover_text(format!("Physical wall quantity in phase {phase}"));
+        }
         if actions
             .add_sized(
                 [actions.available_width(), 24.0],
@@ -1088,15 +1102,21 @@ impl DesktopApp {
         ui.heading("Project Browser");
         ui.separator();
         let model = self.editor.document.model().clone();
+        let active_perspective = self
+            .standalone_view_id()
+            .filter(|_| self.plans.active.is_none() && self.plans.active_sheet.is_none());
         egui::ScrollArea::vertical().id_salt("project_browser_scroll").auto_shrink([false,false]).show(ui, |ui| {
             // A fixed ID preserves expansion when the project is renamed.
             egui::CollapsingHeader::new(&model.project.parameters.name).id_salt("project_root").default_open(true).show(ui, |ui| {
                 egui::CollapsingHeader::new("Views").id_salt("views").default_open(true).show(ui, |ui| {
-                    if ui.selectable_label(self.plans.active.is_none(),"3D").on_hover_text("Focus the current 3D view.").clicked() {
+                    if !model.views.values().any(|v| v.parameters.kind == os_model::ViewKind::Perspective) && ui.selectable_label(self.plans.active.is_none(),"3D").on_hover_text("Focus the current 3D view.").clicked() {
                         self.focus_plan(None);
                         ui.ctx().memory_mut(|m| { if let Some(id)=m.focused() { m.surrender_focus(id); } });
                     }
                     for (id, view) in &model.views {
+                        if view.parameters.kind == os_model::ViewKind::Perspective && ui.push_id(id, |ui| ui.selectable_label(active_perspective == Some(*id), &view.parameters.name)).inner.clicked() {
+                            self.focus_perspective(*id);
+                        }
                         if view.parameters.kind == os_model::ViewKind::Plan && ui.selectable_label(self.plans.active == Some(*id), &view.parameters.name).clicked() {
                             self.focus_plan(Some(*id));
                         }

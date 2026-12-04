@@ -1,8 +1,16 @@
 use crate::egui;
 use os_model::{
-    MAX_SCHEDULE_FILTERS, ScheduleFilter, ScheduleNumericField, ScheduleNumericOperator,
+    MAX_SCHEDULE_FILTERS, Model, ScheduleFilter, ScheduleNumericField, ScheduleNumericOperator,
     ScheduleParams, ScheduleTextField, ScheduleTextOperator,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterKind {
+    Text,
+    Number,
+    CreatedIn,
+    DemolishedIn,
+}
 
 fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, choices: &[(T, &str)]) {
     egui::ComboBox::from_id_salt(id)
@@ -14,7 +22,7 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, choic
         });
 }
 
-pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams) {
+pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams, model: &Model) {
     ui.label("Filters · all rules must match (AND); no rules includes all category rows.");
     ui.label("Text ignores case using Rust lowercase; no accent or Unicode normalization.");
     ui.label("Numbers compare full precision in metres, before cell rounding.");
@@ -29,30 +37,57 @@ pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams) {
                 ui.push_id(("filter", index), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{}.", index + 1));
-                        let mut numeric = matches!(filter, ScheduleFilter::Numeric { .. });
-                        let previous = numeric;
+                        let mut kind = match filter {
+                            ScheduleFilter::Text { .. } => FilterKind::Text,
+                            ScheduleFilter::Numeric { .. } => FilterKind::Number,
+                            ScheduleFilter::CreatedIn { .. } => FilterKind::CreatedIn,
+                            ScheduleFilter::DemolishedIn { .. } => FilterKind::DemolishedIn,
+                        };
+                        let previous = kind;
                         choice(
                             ui,
                             "kind",
-                            &mut numeric,
-                            &[(false, "Text"), (true, "Number")],
+                            &mut kind,
+                            &[
+                                (FilterKind::Text, "Text"),
+                                (FilterKind::Number, "Number"),
+                                (FilterKind::CreatedIn, "Created in"),
+                                (FilterKind::DemolishedIn, "Demolished in"),
+                            ],
                         );
-                        if numeric != previous {
-                            *filter = if numeric {
-                                ScheduleFilter::Numeric {
+                        if kind != previous {
+                            *filter = match kind {
+                                FilterKind::Number => ScheduleFilter::Numeric {
                                     field: ScheduleNumericField::Width,
                                     operator: ScheduleNumericOperator::GreaterOrEqual,
                                     value: 0.0,
+                                },
+                                FilterKind::CreatedIn => ScheduleFilter::CreatedIn {
+                                    phase: model
+                                        .existing_phase()
+                                        .expect("validated model has phases"),
+                                },
+                                FilterKind::DemolishedIn => {
+                                    ScheduleFilter::DemolishedIn { phase: None }
                                 }
-                            } else {
-                                ScheduleFilter::Text {
+                                FilterKind::Text => ScheduleFilter::Text {
                                     field: ScheduleTextField::Name,
                                     operator: ScheduleTextOperator::Contains,
                                     value: String::new(),
-                                }
+                                },
                             };
                         }
                         match filter {
+                            ScheduleFilter::CreatedIn { phase } => {
+                                let mut selected = Some(*phase);
+                                phase_choice(ui, &mut selected, model, false);
+                                if let Some(id) = selected {
+                                    *phase = id;
+                                }
+                            }
+                            ScheduleFilter::DemolishedIn { phase } => {
+                                phase_choice(ui, phase, model, true);
+                            }
                             ScheduleFilter::Text {
                                 field,
                                 operator,
@@ -168,4 +203,27 @@ pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams) {
             value: String::new(),
         });
     }
+}
+
+fn phase_choice(
+    ui: &mut egui::Ui,
+    selected: &mut Option<os_core::Id>,
+    model: &Model,
+    allow_none: bool,
+) {
+    egui::ComboBox::from_id_salt("lifecycle_phase")
+        .selected_text(selected.map_or("No demolition", |id| {
+            model
+                .phases
+                .get(&id)
+                .map_or("Missing phase", |p| p.parameters.name.as_str())
+        }))
+        .show_ui(ui, |ui| {
+            if allow_none {
+                ui.selectable_value(selected, None, "No demolition");
+            }
+            for phase in model.ordered_phases() {
+                ui.selectable_value(selected, Some(phase.id()), &phase.parameters.name);
+            }
+        });
 }

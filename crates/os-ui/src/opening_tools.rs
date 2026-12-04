@@ -21,14 +21,85 @@ pub(super) fn has_openings(model: &Model, host: Id) -> bool {
     model.openings.values().any(|o| o.parameters.host == host)
 }
 
+#[cfg(test)]
 pub(super) fn host_mesh(model: &Model, id: Id) -> Result<os_geometry::Mesh> {
     os_geometry::walls::NativeWall::from_model(model, id)?.mesh()
+}
+
+/// The aggregate 3D display has no physical wall when it contains competing
+/// historical apertures. A scoped view can still build the wall for any phase.
+pub(super) fn unphased_host_mesh(model: &Model, id: Id) -> Result<Option<os_geometry::Mesh>> {
+    let wall = os_geometry::walls::NativeWall::from_model(model, id)?;
+    if wall.has_overlapping_opening_stations() {
+        model.validate_temporal_opening_conflicts()?;
+        return Ok(None);
+    }
+    wall.mesh().map(Some)
+}
+
+/// Check that a host affected by an edit can be built in every physical phase.
+pub(super) fn validate_host_mesh(model: &Model, id: Id) -> Result<()> {
+    if unphased_host_mesh(model, id)?.is_some() {
+        return Ok(());
+    }
+    for phase in model.ordered_phases() {
+        let (included, diagnostics) = crate::viewport::physical_wall_membership(model, phase.id());
+        if let Some(message) = diagnostics.into_iter().next() {
+            return Err(Error::Invalid(message));
+        }
+        if included.contains(&id) {
+            os_geometry::walls::NativeWall::from_model_scoped(model, id, &included)?.mesh()?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn panel_mesh(model: &Model, id: Id) -> Result<os_geometry::Mesh> {
     let p = model.resolve_opening(&model.openings[&id].parameters)?;
     let host = &model.resolve_wall(p.host)?.parameters;
     os_geometry::openings::component_mesh(&p, host, model.levels[&host.level].parameters.elevation)
+}
+
+#[cfg(test)]
+#[test]
+fn unphased_host_mesh_omits_temporally_disjoint_alternatives_and_rejects_live_collisions() {
+    use os_model::ElementLifecycle;
+
+    let (editor, _, walls, phases, openings) = crate::viewport::split_phase_fixture();
+    let mut model = editor.document.model().clone();
+    let host = walls[0];
+    assert_eq!(
+        unphased_host_mesh(&model, host).unwrap().unwrap(),
+        host_mesh(&model, host).unwrap()
+    );
+    let offset = model.openings[&openings[0]].parameters.offset;
+    model
+        .openings
+        .get_mut(&openings[1])
+        .unwrap()
+        .parameters
+        .offset = offset;
+    assert!(unphased_host_mesh(&model, host).unwrap().is_none());
+    validate_host_mesh(&model, host).unwrap();
+    for phase in [phases[0], phases[1]] {
+        let (included, diagnostics) = crate::viewport::physical_wall_membership(&model, phase);
+        assert!(diagnostics.is_empty());
+        assert!(
+            os_geometry::walls::NativeWall::from_model_scoped(&model, host, &included)
+                .unwrap()
+                .mesh()
+                .is_ok()
+        );
+    }
+    model.element_lifecycles.insert(
+        openings[1],
+        ElementLifecycle {
+            created_in: phases[0],
+            demolished_in: None,
+        },
+    );
+    assert!(unphased_host_mesh(&model, host).is_err());
+    assert!(validate_host_mesh(&model, host).is_err());
 }
 
 /// Validate and derive a disposable endpoint-resize candidate for every hosted
@@ -68,14 +139,21 @@ pub(super) fn endpoint_resize_preview(
 
     // A valid model is not sufficient: preflight the host cut and every panel
     // mesh so commit and the transient symbols agree about geometric support.
-    host_mesh(&candidate, wall_id)?;
+    validate_host_mesh(&candidate, wall_id)?;
+    let (physical, diagnostics) =
+        crate::viewport::physical_wall_membership(&candidate, target_phase);
+    if let Some(message) = diagnostics.into_iter().next() {
+        return Err(Error::Invalid(message));
+    }
+    if physical.contains(&wall_id) {
+        os_geometry::walls::NativeWall::from_model_scoped(&candidate, wall_id, &physical)?
+            .mesh()?;
+    }
     let resolved_wall = candidate.resolve_wall(wall_id)?;
     let elevation = candidate.levels[&resolved_wall.parameters.level]
         .parameters
         .elevation;
-    let wall_phase_visible = settings
-        .phase_filter
-        .includes(candidate.phase_status(wall_id, target_phase)?);
+    let wall_status = candidate.phase_status(wall_id, target_phase)?;
     let opening_ids: Vec<_> = candidate
         .openings
         .values()
@@ -86,11 +164,15 @@ pub(super) fn endpoint_resize_preview(
     for id in opening_ids {
         panel_mesh(&candidate, id)?;
         let opening = candidate.resolve_opening(&candidate.openings[&id].parameters)?;
-        if !settings.visibility.shows_opening(opening.kind)
-            || !wall_phase_visible
-            || !settings
-                .phase_filter
-                .includes(candidate.phase_status(id, target_phase)?)
+        let status = candidate.phase_status(id, target_phase)?;
+        if !context.show_walls
+            || !settings.visibility.shows_opening(opening.kind)
+            || !crate::plan::plan_opening_host_visible(settings.phase_filter, status, wall_status)
+            || !settings.phase_filter.includes(status)
+            || candidate
+                .plan_hidden_openings
+                .get(&context.view_id)
+                .is_some_and(|hidden| hidden.contains(&id))
         {
             continue;
         }
@@ -2046,6 +2128,37 @@ impl OpeningDraft {
             .transpose()
     }
 
+    fn placement_lifecycle(&self, model: &Model) -> Result<os_model::ElementLifecycle> {
+        if let Some(settings) = model.views[&self.view].parameters.elevation
+            && let Some(created_in) = settings.resolve_phase(model)?
+        {
+            let host = self.params.host;
+            ensure(
+                matches!(
+                    model.phase_status(host, created_in)?,
+                    os_model::PhaseStatus::Existing
+                        | os_model::PhaseStatus::New
+                        | os_model::PhaseStatus::Temporary
+                ),
+                "The host is outside the elevation phase",
+            )?;
+            let host_lifecycle = model
+                .element_lifecycle(host)
+                .ok_or_else(|| Error::Invalid("Elevation host lifecycle is missing".into()))?;
+            return Ok(os_model::ElementLifecycle {
+                created_in,
+                demolished_in: host_lifecycle.demolished_in,
+            });
+        }
+        let created_in = model
+            .latest_phase()
+            .ok_or_else(|| Error::Invalid("project has no phases".into()))?;
+        Ok(os_model::ElementLifecycle {
+            created_in,
+            demolished_in: None,
+        })
+    }
+
     /// Validate a disposable candidate. Preview never changes model or history.
     pub(crate) fn preview(
         &self,
@@ -2062,9 +2175,11 @@ impl OpeningDraft {
         if self.editing {
             model.openings.get_mut(&self.id).unwrap().parameters = params;
         } else {
+            let lifecycle = self.placement_lifecycle(&model)?;
             let mut opening = Opening::new("core.opening", params);
             opening.header.id = self.id;
             model.openings.insert(self.id, opening);
+            model.element_lifecycles.insert(self.id, lifecycle);
         }
         if let Some(lock) = self.clearance()? {
             model.opening_clearances.insert(self.id, lock);
@@ -2074,7 +2189,7 @@ impl OpeningDraft {
         model.settle_opening_clearances(editor.document.model())?;
         model.validate()?;
         let resolved = model.resolve_opening(&model.openings[&self.id].parameters)?;
-        host_mesh(&model, resolved.host)?;
+        validate_host_mesh(&model, resolved.host)?;
         for opening in model
             .openings
             .values()
@@ -2082,7 +2197,14 @@ impl OpeningDraft {
         {
             panel_mesh(&model, opening.id())?;
         }
-        if model.views[&self.view].parameters.elevation.is_some() {
+        if let Some(settings) = model.views[&self.view].parameters.elevation {
+            if let Some(phase) = settings.resolve_phase(&model)? {
+                ensure(
+                    crate::viewport::physically_present(&model, resolved.host, phase)?
+                        && crate::viewport::physically_present(&model, self.id, phase)?,
+                    "Opening is outside the elevation phase. Choose a phase where the host and opening are present.",
+                )?;
+            }
             return Ok(crate::plan::elevations::preview(&model, self.context)?
                 .provider_lines(self.context)?
                 .to_vec());
@@ -2129,6 +2251,7 @@ impl OpeningDraft {
             editor.regenerate()?;
         } else {
             self.preview(editor, view, selected)?;
+            let lifecycle = self.placement_lifecycle(editor.document.model())?;
             let mut parameters = self.parameters()?;
             let mut commands = Vec::new();
             if self.type_id.is_none() {
@@ -2157,6 +2280,10 @@ impl OpeningDraft {
             let mut opening = Opening::new("core.opening", parameters);
             opening.header.id = self.id;
             commands.push(Command::AddOpening(opening));
+            commands.push(Command::SetElementLifecycle {
+                element: self.id,
+                lifecycle,
+            });
             editor.document.execute("Create opening", commands)?;
             editor.regenerate()?;
         }

@@ -23,6 +23,21 @@ impl PlanDrawing {
         self.attach_lines(lines, MAX_NATIVE_PLAN_LINES_PER_ELEMENT)
     }
 
+    /// Mark lower-priority native identities for coincident pick and snap ties.
+    /// Attach after native lines and before snaps; drawing order is unchanged.
+    pub fn with_secondary_native_lines(mut self, ids: BTreeSet<Id>) -> Result<Self> {
+        ensure(
+            self.snaps.is_none(),
+            "attach secondary native lines before snap features",
+        )?;
+        ensure(
+            ids.is_subset(&self.native_line_ids),
+            "secondary line identity is not native",
+        )?;
+        self.secondary_native_lines = ids;
+        Ok(self)
+    }
+
     pub fn is_native_line(&self, entity: Id) -> bool {
         self.native_line_ids.contains(&entity)
     }
@@ -121,6 +136,7 @@ impl PlanDrawing {
         radius: f64,
         native_only: bool,
     ) -> Result<Option<Id>> {
+        let mut first: Option<(Id, PlanRole, Point2)> = None;
         for line in self.provider_lines(current)?.iter().rev() {
             if native_only && !self.native_line_ids.contains(&line.entity) {
                 continue;
@@ -129,18 +145,221 @@ impl PlanDrawing {
             let b = camera.project(line.end, viewport)?;
             let length = a.distance(b);
             ensure(length.is_finite(), "provider pick projection overflow")?;
-            let distance = if length == 0.0 {
-                a.distance(pointer)
+            let closest = if length == 0.0 {
+                a
             } else {
                 let (ux, uy) = ((b.x - a.x) / length, (b.y - a.y) / length);
                 let along = ((pointer.x - a.x) * ux + (pointer.y - a.y) * uy).clamp(0.0, length);
-                pointer.distance(Point2::new(a.x + ux * along, a.y + uy * along))
+                Point2::new(a.x + ux * along, a.y + uy * along)
             };
+            let distance = pointer.distance(closest);
             ensure(distance.is_finite(), "provider pick distance overflow")?;
-            if distance <= radius {
+            if distance > radius {
+                continue;
+            }
+            if let Some((_, role, first_point)) = first {
+                if line.role == role
+                    && self.native_line_ids.contains(&line.entity)
+                    && !self.secondary_native_lines.contains(&line.entity)
+                    && closest.distance(first_point) <= 1e-6
+                {
+                    return Ok(Some(line.entity));
+                }
+            } else if !self.secondary_native_lines.contains(&line.entity) {
                 return Ok(Some(line.entity));
+            } else {
+                first = Some((line.entity, line.role, closest));
             }
         }
-        Ok(None)
+        Ok(first.map(|(id, _, _)| id))
+    }
+}
+
+#[cfg(test)]
+mod secondary_tests {
+    use super::*;
+    use crate::snapping::SnapQuery;
+
+    fn ids() -> [Id; 2] {
+        [
+            Id("00000000-0000-0000-0000-000000000001".parse().unwrap()),
+            Id("00000000-0000-0000-0000-000000000002".parse().unwrap()),
+        ]
+    }
+
+    fn context() -> PlanContext {
+        PlanContext {
+            session_id: Id::new(),
+            model_revision: 0,
+            view_id: Id::new(),
+            settings_revision: 0,
+            basis: Default::default(),
+            range: Default::default(),
+            crop: None,
+            annotation_crop: None,
+            scale_denominator: 100.0,
+            show_walls: true,
+            show_extensions: true,
+        }
+    }
+
+    fn drawing(context: PlanContext, y: [f64; 2], roles: [PlanRole; 2]) -> PlanDrawing {
+        let ids = ids();
+        PlanDrawing::from_layered_footprints(context, &BTreeMap::new(), ids.to_vec())
+            .unwrap()
+            .with_native_lines(
+                ids.into_iter()
+                    .enumerate()
+                    .map(|(i, id)| {
+                        (
+                            id,
+                            vec![PlanLine {
+                                entity: id,
+                                feature: 0,
+                                start: Point2::new(0.0, y[i]),
+                                end: Point2::new(1.0, y[i]),
+                                role: roles[i],
+                            }],
+                        )
+                    })
+                    .collect(),
+            )
+            .unwrap()
+    }
+
+    fn query() -> SnapQuery {
+        SnapQuery {
+            camera: PlanCamera {
+                center: Point2::default(),
+                pixels_per_metre: 100.0,
+            },
+            viewport: [800.0, 600.0],
+            pointer: Point2::new(400.0, 300.0),
+            radius_pixels: 8.0,
+            endpoints: true,
+            midpoints: false,
+            intersections: false,
+            perpendicular_from: None,
+            nearest: false,
+            axis_extensions: false,
+            exclude_entity: None,
+        }
+    }
+
+    #[test]
+    fn coincident_native_ties_prefer_primary_for_either_uuid_order_without_reordering_lines() {
+        let context = context();
+        let ids = ids();
+        let q = query();
+        for secondary in ids {
+            let primary = ids.into_iter().find(|id| *id != secondary).unwrap();
+            let original = drawing(context, [0.0; 2], [PlanRole::Cut; 2]);
+            let order = original.provider_lines(context).unwrap().to_vec();
+            assert_eq!(
+                original
+                    .pick_screen(context, q.camera, q.viewport, q.pointer, 8.0)
+                    .unwrap(),
+                Some(ids[1])
+            );
+            let marked = original
+                .with_secondary_native_lines(BTreeSet::from([secondary]))
+                .unwrap();
+            assert_eq!(marked.provider_lines(context).unwrap(), order.as_slice());
+            assert_eq!(
+                marked
+                    .pick_screen(context, q.camera, q.viewport, q.pointer, 8.0)
+                    .unwrap(),
+                Some(primary)
+            );
+            let marked = marked.with_snap_segments(vec![]).unwrap();
+            assert_eq!(
+                marked
+                    .snap(context, q)
+                    .unwrap()
+                    .candidate(context, q)
+                    .unwrap()
+                    .unwrap()
+                    .entity,
+                primary
+            );
+            let excluded = BTreeSet::from([primary]);
+            assert_eq!(
+                marked
+                    .snap_excluding(context, q, &excluded)
+                    .unwrap()
+                    .candidate_excluding(context, q, &excluded)
+                    .unwrap()
+                    .unwrap()
+                    .entity,
+                secondary
+            );
+        }
+    }
+
+    #[test]
+    fn pick_retains_first_for_separated_points_or_different_roles() {
+        let context = context();
+        let ids = ids();
+        let q = query();
+        for (y, roles) in [
+            ([0.0, 0.02], [PlanRole::Cut; 2]),
+            ([-0.02, 0.02], [PlanRole::Cut; 2]),
+            ([0.0, 2e-8], [PlanRole::Cut; 2]),
+            ([0.0; 2], [PlanRole::Projected, PlanRole::Cut]),
+        ] {
+            let marked = drawing(context, y, roles)
+                .with_secondary_native_lines(BTreeSet::from([ids[1]]))
+                .unwrap();
+            assert_eq!(
+                marked
+                    .pick_screen(context, q.camera, q.viewport, q.pointer, 8.0)
+                    .unwrap(),
+                Some(ids[1])
+            );
+        }
+    }
+
+    #[test]
+    fn pick_coincidence_epsilon_is_in_logical_pixels() {
+        let context = context();
+        let ids = ids();
+        let q = query();
+        let marked = drawing(context, [0.0, 1e-9], [PlanRole::Cut; 2])
+            .with_secondary_native_lines(BTreeSet::from([ids[1]]))
+            .unwrap();
+        assert_eq!(
+            marked
+                .pick_screen(context, q.camera, q.viewport, q.pointer, 8.0)
+                .unwrap(),
+            Some(ids[0])
+        );
+    }
+
+    #[test]
+    fn snap_distance_precedes_secondary_priority_and_metadata_requires_native_before_snaps() {
+        let context = context();
+        let ids = ids();
+        let q = query();
+        let marked = drawing(context, [0.02, 0.0], [PlanRole::Cut; 2])
+            .with_secondary_native_lines(BTreeSet::from([ids[1]]))
+            .unwrap()
+            .with_snap_segments(vec![])
+            .unwrap();
+        assert_eq!(
+            marked
+                .snap(context, q)
+                .unwrap()
+                .candidate(context, q)
+                .unwrap()
+                .unwrap()
+                .entity,
+            ids[1]
+        );
+        assert!(marked.with_secondary_native_lines(BTreeSet::new()).is_err());
+        assert!(
+            drawing(context, [0.0; 2], [PlanRole::Cut; 2])
+                .with_secondary_native_lines(BTreeSet::from([Id::new()]))
+                .is_err()
+        );
     }
 }

@@ -3711,7 +3711,8 @@ fn wall_align_installed_worker_commits_or_cancels_atomically() {
         std::env::var_os("OPENSTRUCTURE_WALL_TEST_PLUGIN").expect("Wall guest directory");
     for cancel in [false, true] {
         let mut h = Harness::new(PROFILES[0].0, PROFILES[0].1);
-        install_transform_openings(&mut h, os_model::WindowPanePosition::LeftFace, true);
+        // The installed generic Wall guest edits untyped walls.
+        install_transform_openings(&mut h, os_model::WindowPanePosition::LeftFace, false);
         add_align_reference(&mut h);
         h.app.editor.host.unload(os_walls::PLUGIN_ID).unwrap();
         h.app
@@ -3732,7 +3733,20 @@ fn wall_align_installed_worker_commits_or_cancels_atomically() {
         let context = h.app.editor.native_plan_context(h.view).unwrap();
         let point = context.basis.world_to_plane(Point2::new(0.0, 0.8)).unwrap();
         let draft = Draft::begin(&h.app, Mode::Align).unwrap();
-        let expected = draft.candidate(point).unwrap().model;
+        let mut expected = draft.candidate(point).unwrap().model;
+        let manifest = h
+            .app
+            .editor
+            .host
+            .manifests()
+            .find(|manifest| manifest.id == os_walls::PLUGIN_ID)
+            .unwrap();
+        expected.plugin_requirements.insert(
+            manifest.id.clone(),
+            os_model::PluginRequirement {
+                version: manifest.version.clone(),
+            },
+        );
         assert!(!h.app.editor.plugin_work_pending());
         assert_eq!(h.app.editor.document.model(), &before);
         draft.commit(&mut h.app, point).unwrap();

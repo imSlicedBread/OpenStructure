@@ -78,12 +78,68 @@ impl PlanScope {
             ),
             None => (hosts.clone(), ids.clone()),
         };
-        let drawing = crate::opening_tools::opening_batch_preview(
-            model,
-            &symbols.iter().copied().collect::<Vec<_>>(),
-            &hosts.iter().copied().collect::<Vec<_>>(),
-            self.context,
-        )?;
+        let context = self.context;
+        let phase = model.views[&context.view_id]
+            .parameters
+            .plan
+            .and_then(|settings| settings.target_phase)
+            .or_else(|| model.latest_phase())
+            .ok_or_else(|| Error::Invalid("Plan phase missing".into()))?;
+        let (physical, diagnostics) = crate::viewport::physical_wall_membership(model, phase);
+        if let Some(error) = diagnostics.into_iter().next() {
+            return Err(Error::Invalid(error));
+        }
+        let mut host_cells = BTreeMap::new();
+        let mut host_seams = BTreeMap::new();
+        for &host in &hosts {
+            // A visible demolition host has an outline, but no physical apertures.
+            let mut members = &physical;
+            let ghost_scope;
+            if !physical.contains(&host) {
+                ghost_scope = BTreeSet::from([host]);
+                members = &ghost_scope;
+            }
+            let wall = os_geometry::walls::NativeWall::from_model_scoped(model, host, members)?;
+            let mut cells = Vec::new();
+            for (layer, footprints) in
+                wall.layer_plan_footprints(context.range, context.basis, context.crop)?
+            {
+                let surface = os_geometry::SurfaceIdentity {
+                    layer: layer.id,
+                    material: layer.material,
+                };
+                cells.extend(footprints.into_iter().map(|footprint| (surface, footprint)));
+            }
+            host_cells.insert(host, cells);
+            let seams = wall
+                .seams()
+                .into_iter()
+                .map(|(a, b)| {
+                    Ok((
+                        context.basis.world_to_plane(a)?,
+                        context.basis.world_to_plane(b)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            host_seams.insert(host, seams);
+        }
+        let mut lines = BTreeMap::new();
+        for &id in &symbols {
+            let p = model.resolve_opening(&model.openings[&id].parameters)?;
+            let wall = model.resolve_wall(p.host)?.parameters;
+            let elevation = model.levels[&wall.level].parameters.elevation;
+            lines.insert(
+                id,
+                crate::opening_tools::plan_symbol(id, &p, &wall, elevation, context)?,
+            );
+        }
+        let drawing = PlanDrawing::from_layered_footprints(
+            context,
+            &host_cells,
+            symbols.iter().copied().collect(),
+        )?
+        .without_wall_seams(&host_seams)?
+        .with_native_lines(lines)?;
         Ok(PlanPreview {
             drawing,
             hosts,
@@ -215,7 +271,6 @@ impl Scope {
         candidate.settle_opening_clearances(model)?;
         // Diagnose affected instances before the authoritative whole-model check.
         for &host in &hosts {
-            let mut intervals = Vec::new();
             for opening in candidate
                 .openings
                 .values()
@@ -226,22 +281,13 @@ impl Scope {
                     .parameters
                     .validate(&candidate)
                     .map_err(|e| Error::Invalid(format!("Opening {id}: {e}")))?;
-                let p = candidate.resolve_opening(&opening.parameters)?;
-                intervals.push((p.offset, p.width, id));
                 crate::opening_tools::panel_mesh(&candidate, id)
                     .map_err(|e| Error::Invalid(format!("Opening {id}: {e}")))?;
             }
-            intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for pair in intervals.windows(2) {
-                ensure(
-                    pair[0].0 + pair[0].1 + 0.001 <= pair[1].0,
-                    format!(
-                        "Openings {} and {} require at least 1 mm separation",
-                        pair[0].2, pair[1].2
-                    ),
-                )?;
-            }
-            crate::opening_tools::host_mesh(&candidate, host).map_err(|e| {
+        }
+        candidate.validate()?;
+        for &host in &hosts {
+            crate::opening_tools::validate_host_mesh(&candidate, host).map_err(|e| {
                 Error::Invalid(format!(
                     "Host {host} (openings {:?}): {e}",
                     self.ids
@@ -251,7 +297,6 @@ impl Scope {
                 ))
             })?;
         }
-        candidate.validate()?;
         let plan = self
             .plan
             .as_ref()

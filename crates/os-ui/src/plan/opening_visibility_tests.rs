@@ -242,7 +242,7 @@ fn opening_visibility_independent_categories_views_cutouts_annotations_picks_sna
         }
         assert!(paper.to_pdf().unwrap().starts_with(b"%PDF"));
     }
-    // A phase-hidden aperture is physically absent in the view-only wall model.
+    // A future aperture is physically absent in the view-only wall model.
     phase_tests::set_phase(&mut editor, view, phases[0], PhaseFilter::ShowAll);
     let c = editor.native_plan_context(view).unwrap();
     let d = editor.native_drawing(view).unwrap();

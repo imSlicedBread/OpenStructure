@@ -74,6 +74,10 @@ the linked slice document. These are automated input/shape/model assertions,
 not native visual inspection. The earlier 2026-09-12 observations do not verify
 the new handles. Native manual endpoint-handle acceptance remains open.
 
+The schema 91 desktop suite passed 786 tests. The installed Wall endpoint
+drag, alignment, and phased door/window geometry checks also passed in a
+separate opt-in run against the independent guest.
+
 ## Compact wall gesture controls
 
 The wall gesture controls wrap with the plan toolbar so starting a resize does
@@ -83,6 +87,12 @@ cancel, history and ordinary panning at 1280×800 / 100% and 1000×650 / 150%.
 Nine endpoint tests passed with the bundled Wall provider. The ignored
 installed endpoint case also passed when run explicitly against a freshly
 built independent Wasm Wall guest. The host's 26 Wasm transport tests passed.
+The installed endpoint drag passed again on schema 89 with the existing
+independent guest fixture.
+
+The schema 90 endpoint run passed 11 tests, including resize previews and
+single-step history with hosted doors and windows. The two desktop DPI
+profiles exercised the existing grip input workflow.
 
 ## Hosted opening endpoint preflight — 2026-10-06
 
@@ -314,6 +324,12 @@ open states, clearance locks, lifecycle, and source metadata are retained.
 Snapped or exact metric displacement is previewed without changing the model,
 scene, history, or camera. A validated commit adds the entire assembly in one
 undo step and regenerates the plan/3D scene.
+
+When historical door or window replacements share a station, move and copy
+preserve every opening and its lifecycle. The preview cuts the wall using the
+target phase, and the plan's phase and category settings control its symbols.
+Preflight checks that the relocated assembly can be built in each physical
+phase before committing.
 
 Copy requires complete join membership and rejects wall collisions, invalid
 opening geometry, stale contexts, and out-of-bounds coordinates. It does not

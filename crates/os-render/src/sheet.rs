@@ -19,6 +19,22 @@ mod tables;
 pub use annotations::{AnnotationGraphic, AnnotationKind, annotation_graphics};
 pub use tables::{PaperTable, append_schedule_table, minimum_schedule_size};
 
+/// Owned view-plane reference geometry. Identity and source freshness remain
+/// with the caller; these marks never enter host picking, snapping or editing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanReferenceLine {
+    pub start: Point2,
+    pub end: Point2,
+    pub role: PlanRole,
+}
+
+const PLAN_REFERENCE_COLOR: PaperColor = PaperColor {
+    red: 122,
+    green: 132,
+    blue: 145,
+};
+const MAX_PLAN_REFERENCE_COORDINATE: f64 = 1_000_000.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaperRect {
     pub min_mm: Point2,
@@ -442,12 +458,60 @@ pub fn compose_issue_sheet_views(
     compose_sheet_views_checked(paper, views, true)
 }
 
+/// Compose checked host drawings with independently captured, paint-only
+/// references, one slice per viewport. References share source cropping, paper
+/// clipping and strict issue preflight with the host, and paint beneath it.
+/// Caller must check linked-source freshness before supplying the owned lines.
+pub fn compose_sheet_views_with_references(
+    paper: PaperSheetInfo<'_>,
+    views: &[(&str, PaperViewport, PlanContext, &PlanDrawing)],
+    references: &[&[PlanReferenceLine]],
+    strict: bool,
+) -> Result<SheetPage> {
+    compose_sheet_views_impl(paper, views, Some(references), strict)
+}
+
 fn compose_sheet_views_checked(
     paper: PaperSheetInfo<'_>,
     views: &[(&str, PaperViewport, PlanContext, &PlanDrawing)],
     strict: bool,
 ) -> Result<SheetPage> {
+    compose_sheet_views_impl(paper, views, None, strict)
+}
+
+fn compose_sheet_views_impl(
+    paper: PaperSheetInfo<'_>,
+    views: &[(&str, PaperViewport, PlanContext, &PlanDrawing)],
+    references: Option<&[&[PlanReferenceLine]]>,
+    strict: bool,
+) -> Result<SheetPage> {
     ensure(views.len() <= 64, "sheet supports up to 64 viewports")?;
+    if let Some(references) = references {
+        ensure(
+            references.len() == views.len(),
+            "sheet reference slices must match viewports",
+        )?;
+        let count = references
+            .iter()
+            .fold(0usize, |count, lines| count.saturating_add(lines.len()));
+        ensure(
+            count <= MAX_SHEET_MARKS,
+            "sheet reference line budget exceeded",
+        )?;
+        ensure(
+            references
+                .iter()
+                .flat_map(|lines| lines.iter())
+                .all(|line| {
+                    [line.start, line.end].into_iter().all(|point| {
+                        point.is_finite()
+                            && point.x.abs() <= MAX_PLAN_REFERENCE_COORDINATE
+                            && point.y.abs() <= MAX_PLAN_REFERENCE_COORDINATE
+                    })
+                }),
+            "invalid or unbounded sheet reference line",
+        )?;
+    }
     let mut marks = Vec::new();
     if views.is_empty() {
         ensure(
@@ -495,6 +559,7 @@ fn compose_sheet_views_checked(
             index,
             views.len(),
             strict,
+            references.map_or(&[], |references| references[index]),
         )?;
         marks.extend(page.marks);
         ensure(marks.len() <= MAX_SHEET_MARKS, "sheet mark budget exceeded")?;
@@ -621,6 +686,7 @@ fn compose_view_marks(
     index: usize,
     count: usize,
     strict: bool,
+    references: &[PlanReferenceLine],
 ) -> Result<SheetPage> {
     ensure(
         !paper.number.trim().is_empty()
@@ -658,6 +724,17 @@ fn compose_view_marks(
     let mut marks = Vec::new();
     let clip = Some(viewport_rect);
     if let Some(bounds) = model_bounds {
+        // References are paper marks only, below all host bodies and symbols.
+        for line in references {
+            if let Some((start, end)) = clip_segment(line.start, line.end, bounds) {
+                ensure(marks.len() < MAX_SHEET_MARKS, "sheet mark budget exceeded")?;
+                let stroke = PaperStroke {
+                    color: PLAN_REFERENCE_COLOR,
+                    ..style_for_role(line.role)
+                };
+                push_line(&mut marks, start, end, stroke, viewport, clip)?;
+            }
+        }
         let viewport_color = PaperColor::BLACK;
         if drawing.is_section_drawing() {
             for line in drawing
@@ -2665,5 +2742,274 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    fn reference_context() -> PlanContext {
+        PlanContext {
+            annotation_crop: None,
+            session_id: Id::new(),
+            model_revision: 1,
+            view_id: Id::new(),
+            settings_revision: 0,
+            basis: HorizontalBasis::default(),
+            range: PlanRange::default(),
+            crop: None,
+            scale_denominator: 100.,
+            show_walls: true,
+            show_extensions: false,
+        }
+    }
+
+    fn reference_host(context: PlanContext) -> PlanDrawing {
+        let id = Id::new();
+        PlanDrawing::from_prisms(context, &BTreeMap::new(), vec![id])
+            .unwrap()
+            .with_native_lines(BTreeMap::from([(
+                id,
+                vec![PlanLine {
+                    entity: id,
+                    feature: 0,
+                    start: Point2::new(-1., 0.),
+                    end: Point2::new(1., 0.),
+                    role: PlanRole::Projected,
+                }],
+            )]))
+            .unwrap()
+    }
+
+    fn reference_paper() -> PaperSheetInfo<'static> {
+        PaperSheetInfo {
+            width_mm: 420.,
+            height_mm: 297.,
+            number: "A101",
+            name: "References",
+        }
+    }
+
+    fn reference_viewport() -> PaperViewport {
+        PaperViewport {
+            center_mm: Point2::new(110., 100.),
+            width_mm: 100.,
+            height_mm: 80.,
+            model_center_m: Point2::default(),
+            scale_denominator: 100.,
+        }
+    }
+
+    #[test]
+    fn reference_lines_are_view_specific_clipped_muted_under_host_and_shared_with_pdf() {
+        let first = PlanContext {
+            crop: Some(PlanCrop {
+                min: Point2::new(-2., -2.),
+                max: Point2::new(2., 2.),
+            }),
+            ..reference_context()
+        };
+        let second = PlanContext {
+            view_id: Id::new(),
+            crop: None,
+            ..first
+        };
+        let a = reference_host(first);
+        let b = reference_host(second);
+        let left = reference_viewport();
+        let right = PaperViewport {
+            center_mm: Point2::new(310., 100.),
+            scale_denominator: 50.,
+            ..left
+        };
+        let views = [("Prior", left, first, &a), ("Target", right, second, &b)];
+        let horizontal = [PlanReferenceLine {
+            start: Point2::new(-20., 0.),
+            end: Point2::new(20., 0.),
+            role: PlanRole::Cut,
+        }];
+        let vertical = [PlanReferenceLine {
+            start: Point2::new(1., -20.),
+            end: Point2::new(1., 20.),
+            role: PlanRole::Overhead,
+        }];
+        let page = compose_sheet_views_with_references(
+            reference_paper(),
+            &views,
+            &[&horizontal, &vertical],
+            false,
+        )
+        .unwrap();
+        let refs = page
+            .marks()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, mark)| match &mark.kind {
+                PaperMarkKind::Path {
+                    points_mm,
+                    stroke: Some(stroke),
+                    ..
+                } if stroke.color == PLAN_REFERENCE_COLOR => Some((index, mark, points_mm, stroke)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(refs.len(), 2);
+        for (index, viewport, start, end, dashed, weight) in [
+            (
+                0,
+                left,
+                Point2::new(-2., 0.),
+                Point2::new(2., 0.),
+                false,
+                0.35,
+            ),
+            (
+                1,
+                right,
+                Point2::new(1., -2.),
+                Point2::new(1., 2.),
+                true,
+                0.18,
+            ),
+        ] {
+            let (reference_index, mark, points, stroke) = refs[index];
+            assert_eq!(mark.clip, Some(viewport.paper_rect().unwrap()));
+            let expected = [
+                viewport.model_to_paper(start).unwrap(),
+                viewport.model_to_paper(end).unwrap(),
+            ];
+            assert_eq!(points.len(), expected.len());
+            assert!(
+                points
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| actual.distance(expected) < 1e-8)
+            );
+            assert_eq!(stroke.dashed, dashed);
+            assert_eq!(stroke.width_mm, weight);
+            let host_points = [
+                viewport.model_to_paper(Point2::new(-1., 0.)).unwrap(),
+                viewport.model_to_paper(Point2::new(1., 0.)).unwrap(),
+            ];
+            let host_index = page.marks().iter().position(|mark| matches!(&mark.kind,
+                PaperMarkKind::Path {points_mm,stroke:Some(stroke),..} if stroke.color==PaperColor::BLACK && points_mm.as_slice()==host_points.as_slice())).unwrap();
+            assert!(
+                reference_index < host_index,
+                "references must paint below host geometry"
+            );
+        }
+        let pdf = page.to_pdf().unwrap();
+        let pdf = String::from_utf8_lossy(&pdf);
+        assert!(pdf.starts_with("%PDF"));
+        assert_eq!(pdf.matches("0.478431 0.517647 0.568627 RG").count(), 2);
+        for (_, _, points, _) in refs {
+            let command = format!(
+                "{:.6} {:.6} m\n{:.6} {:.6} l\n",
+                points[0].x * MM_TO_PT,
+                (page.height_mm - points[0].y) * MM_TO_PT,
+                points[1].x * MM_TO_PT,
+                (page.height_mm - points[1].y) * MM_TO_PT
+            );
+            assert!(
+                pdf.contains(&command),
+                "PDF must use the same clipped paper segments"
+            );
+        }
+        let legacy = compose_sheet_views(reference_paper(), &views).unwrap();
+        assert_eq!(
+            legacy,
+            compose_sheet_views_with_references(reference_paper(), &views, &[&[], &[]], false)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn references_cannot_publish_stale_or_unavailable_host_drawings_and_share_strict_preflight() {
+        let context = reference_context();
+        let drawing = reference_host(context);
+        let viewport = reference_viewport();
+        let lines = [PlanReferenceLine {
+            start: Point2::new(-1., 1.),
+            end: Point2::new(1., 1.),
+            role: PlanRole::Projected,
+        }];
+        let stale = PlanContext {
+            model_revision: context.model_revision + 1,
+            ..context
+        };
+        for strict in [false, true] {
+            assert!(
+                compose_sheet_views_with_references(
+                    reference_paper(),
+                    &[("Host", viewport, stale, &drawing)],
+                    &[&lines],
+                    strict
+                )
+                .is_err()
+            );
+            let unavailable =
+                PlanDrawing::from_prisms(context, &BTreeMap::new(), vec![Id::new()]).unwrap();
+            assert!(
+                compose_sheet_views_with_references(
+                    reference_paper(),
+                    &[("Host", viewport, context, &unavailable)],
+                    &[&lines],
+                    strict
+                )
+                .is_err()
+            );
+        }
+        let views = [("Host", viewport, context, &drawing)];
+        assert!(
+            compose_sheet_views_with_references(reference_paper(), &views, &[&lines], true).is_ok()
+        );
+        assert_eq!(
+            compose_issue_sheet_views(reference_paper(), &views).unwrap(),
+            compose_sheet_views_with_references(reference_paper(), &views, &[&[]], true).unwrap()
+        );
+        let crossing = [PlanReferenceLine {
+            start: Point2::new(-20., 0.),
+            end: Point2::new(20., 0.),
+            role: PlanRole::Projected,
+        }];
+        assert!(
+            compose_sheet_views_with_references(reference_paper(), &views, &[&crossing], false)
+                .is_ok()
+        );
+        assert!(
+            compose_sheet_views_with_references(reference_paper(), &views, &[&crossing], true)
+                .unwrap_err()
+                .to_string()
+                .contains("overflow")
+        );
+    }
+
+    #[test]
+    fn reference_alignment_coordinates_and_input_budget_are_checked_before_clipping() {
+        let context = reference_context();
+        let drawing = reference_host(context);
+        let viewport = reference_viewport();
+        let views = [("Host", viewport, context, &drawing)];
+        assert!(
+            compose_sheet_views_with_references(reference_paper(), &views, &[], false).is_err()
+        );
+        let valid = PlanReferenceLine {
+            start: Point2::new(0., 0.),
+            end: Point2::new(1., 0.),
+            role: PlanRole::Depth,
+        };
+        for coordinate in [f64::NAN, f64::INFINITY, MAX_PLAN_REFERENCE_COORDINATE + 1.] {
+            let bad = [PlanReferenceLine {
+                start: Point2::new(coordinate, 0.),
+                ..valid
+            }];
+            assert!(
+                compose_sheet_views_with_references(reference_paper(), &views, &[&bad], false)
+                    .is_err()
+            );
+        }
+        let excess = vec![valid; MAX_SHEET_MARKS + 1];
+        assert!(
+            compose_sheet_views_with_references(reference_paper(), &views, &[&excess], false)
+                .unwrap_err()
+                .to_string()
+                .contains("reference line budget")
+        );
     }
 }

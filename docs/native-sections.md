@@ -1,7 +1,7 @@
 # Native linked building sections
 
 Schema 68 introduced `SectionViewSettings` version 2 for linked vertical
-section views; current model schema is 74 / native Model API 55. The plan-space `start`→`end` line defines positive
+section views. The plan-space `start`→`end` line defines positive
 station; its viewer side selects the looking direction without reversing that
 axis. Bottom/top are absolute project elevations. A section also stores
 `CutOnly` or `CutAndProjection`, finite far depth, an independent station crop
@@ -24,7 +24,9 @@ intersecting contours instead of repairing them. Native section derivation
 includes supported walls/layers and hosted door/window openings and components,
 floors, ceilings, supported roofs, stairs/ramps, columns, casework, curtain
 components, and railing members. Components are sectioned independently to
-preserve material and identity. Unknown extension/plugin geometry fails closed
+preserve material and identity. Surviving door and window cut edges keep
+their feature and surface identity when a section crop hides other
+components of the same opening. Unknown extension/plugin geometry fails closed
 with an explicit incomplete-section diagnostic. Geometry and visibility work
 are bounded; exceeding those limits rejects the drawing rather than returning
 partial geometry.
@@ -37,11 +39,39 @@ and projected geometry retain source entity/material attribution. The checked
 drawing feeds the canvas, linked sheets and vector PDF; transient selection
 accents are not model geometry. The split 2D/3D model changes only on commit.
 
+Section settings can save **All phases**, **Latest phase**, or a specific
+project phase. **Latest phase** follows the project phase order. A section
+placed in a pinned floor plan starts with that plan's phase. Existing sections
+migrate to **All phases**, preserving their drawings.
+When creating or retargeting a reference callout, the target section must use
+the same saved phase mode and pin as the source. Existing callouts keep their
+targets when the views are later edited independently.
+
+A phase-specific section scopes physically present construction, including host
+cutouts, opening fillings, and joins, before the cut and hidden-line passes.
+A future or demolished opening leaves solid wall in the section. Dimensions
+with references outside the phase are omitted.
+
+Sections saved to Latest or a named phase show a dashed outline where the cut
+plane crosses a door or window demolished in that phase and its host remains
+physical. The outline follows the section crop and contributes no cutout, fill,
+projection, or occlusion. Physical replacement edges keep priority at
+coincident locations. The canvas, linked sheet, and vector PDF use the same
+saved phase and outlines.
+The 17-test opening-section run passed, including historical replacement
+geometry, cropped sheet/PDF strokes, and coincident projected edges.
+
+Schema 88 upgrades section settings from version 2 to 3. Full-model native
+plugins require API 68. Generic API 2 and the `.osb` container format are unchanged.
+The 15 model and storage tests for section phases and callouts passed. They
+cover strict decoding, migration, save/reopen, pinned phase deletion, and
+reference compatibility.
+
 Use `Place section` in a floor plan and click two points to draft the marker.
 Endpoint/intersection/midpoint/grid snapping follows current plan settings. The
 second click opens a review draft rather than changing the model. Review/edit
-viewer side, display mode, line endpoints, station crop, vertical extents, far
-depth and scale, then Apply for one undoable view change. Existing sections
+viewer side, display mode, phase, line endpoints, station crop, vertical
+extents, far depth and scale, then Apply for one undoable view change. Existing sections
 have a `Section settings` editor. Escape, document/session/provider changes,
 view changes or invalid geometry discard/reject the draft; preview does not
 write model/history state. The marker shows viewing direction and, when enabled,

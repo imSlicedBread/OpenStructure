@@ -11,8 +11,12 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 pub mod drawing_issue;
+mod elevation_migration;
+mod facade_migration;
 mod json_guard;
 pub mod opening_type_library;
+mod perspective_migration;
+mod section_migration;
 pub use opening_type_library::{
     MAX_OPENING_TYPE_LIBRARY_BYTES, MAX_OPENING_TYPE_LIBRARY_ENTRIES,
     MAX_OPENING_TYPE_LIBRARY_PACKAGES, OpeningTypeLibraryEntry, OpeningTypeLibraryIssue,
@@ -102,39 +106,72 @@ impl StorageBackend for ZipJsonStorage {
     }
     fn open(&self, path: &Path) -> Result<Document> {
         let file = File::open(path).map_err(storage)?;
-        let mut zip = ZipArchive::new(file.try_clone().map_err(storage)?).map_err(storage)?;
-        ensure(zip.len() <= 1024, "too many archive entries")?;
-        validate_directory(file, zip.central_directory_start(), zip.len())?;
-        let text = read_entry(&mut zip, "manifest.toml", MAX_MANIFEST_BYTES)?;
-        let manifest: Manifest = toml::from_str(&text).map_err(storage)?;
-        ensure(
-            manifest.format == "OpenStructure" && matches!(manifest.container_version, 1 | 2),
-            "unsupported container format/version",
-        )?;
-        ensure(
-            manifest.model_entry == "model.json" && manifest.units == "metres",
-            "unsupported model backend or units",
-        )?;
-        ensure(
-            manifest.schema_version <= SCHEMA_VERSION,
-            "file requires a newer OpenStructure version",
-        )?;
-        let raw = read_entry(&mut zip, "model.json", MAX_MODEL_BYTES)?;
-        json_guard::validate(&raw).map_err(storage)?;
-        let mut value: serde_json::Value = serde_json::from_str(&raw).map_err(storage)?;
-        ensure(
-            value["schema_version"].as_u64() == Some(manifest.schema_version as u64),
-            "manifest/model schema mismatch",
-        )?;
-        migrate(&mut value, manifest.schema_version)?;
-        let model: Model = serde_json::from_value(value).map_err(storage)?;
-        ensure(
-            model.project.id() == manifest.project_id,
-            "manifest project identity mismatch",
-        )?;
-        let auxiliary_files = read_auxiliary_files(&mut zip)?;
-        Document::from_model_and_files(model, auxiliary_files)
+        open_project_archive(file.try_clone().map_err(storage)?, file)
     }
+}
+
+/// Opens a native project as an immutable link snapshot. The digest identifies
+/// the exact container bytes used to decode the returned document.
+pub fn read_project_link_source(path: &Path) -> Result<(Document, String)> {
+    // Bound the compressed snapshot as well as the existing limits on entries
+    // after decompression. Leave room for ZIP overhead.
+    const MAX_LINK_CONTAINER_BYTES: u64 = 160 * 1024 * 1024;
+    let file = File::open(path).map_err(storage)?;
+    let metadata = file.metadata().map_err(storage)?;
+    ensure(metadata.is_file(), "linked source must be a file")?;
+    ensure(
+        metadata.len() <= MAX_LINK_CONTAINER_BYTES,
+        "linked project archive exceeds 160 MiB",
+    )?;
+    let mut bytes = Vec::new();
+    file.take(MAX_LINK_CONTAINER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(storage)?;
+    ensure(
+        bytes.len() as u64 <= MAX_LINK_CONTAINER_BYTES,
+        "linked project archive exceeds 160 MiB",
+    )?;
+    let snapshot = std::io::Cursor::new(bytes.as_slice());
+    let document = open_project_archive(snapshot.clone(), snapshot)?;
+    Ok((document, os_model::sha256(&bytes)))
+}
+
+fn open_project_archive<R: Read + Seek>(
+    archive: R,
+    directory: impl Read + Seek,
+) -> Result<Document> {
+    let mut zip = ZipArchive::new(archive).map_err(storage)?;
+    ensure(zip.len() <= 1024, "too many archive entries")?;
+    validate_directory(directory, zip.central_directory_start(), zip.len())?;
+    let text = read_entry(&mut zip, "manifest.toml", MAX_MANIFEST_BYTES)?;
+    let manifest: Manifest = toml::from_str(&text).map_err(storage)?;
+    ensure(
+        manifest.format == "OpenStructure" && matches!(manifest.container_version, 1 | 2),
+        "unsupported container format/version",
+    )?;
+    ensure(
+        manifest.model_entry == "model.json" && manifest.units == "metres",
+        "unsupported model backend or units",
+    )?;
+    ensure(
+        manifest.schema_version <= SCHEMA_VERSION,
+        "file requires a newer OpenStructure version",
+    )?;
+    let raw = read_entry(&mut zip, "model.json", MAX_MODEL_BYTES)?;
+    json_guard::validate(&raw).map_err(storage)?;
+    let mut value: serde_json::Value = serde_json::from_str(&raw).map_err(storage)?;
+    ensure(
+        value["schema_version"].as_u64() == Some(manifest.schema_version as u64),
+        "manifest/model schema mismatch",
+    )?;
+    migrate(&mut value, manifest.schema_version)?;
+    let model: Model = serde_json::from_value(value).map_err(storage)?;
+    ensure(
+        model.project.id() == manifest.project_id,
+        "manifest project identity mismatch",
+    )?;
+    let auxiliary_files = read_auxiliary_files(&mut zip)?;
+    Document::from_model_and_files(model, auxiliary_files)
 }
 /// ZIP lookup deduplicates names internally. Inspect the actual directory rather
 /// than counting an already-deduplicated iterator. No archive path is extracted.
@@ -163,7 +200,7 @@ fn validate_directory(mut file: impl Read + Seek, start: u64, expected: usize) -
             .map_err(storage)?;
     }
 }
-fn read_entry(zip: &mut ZipArchive<File>, name: &str, limit: u64) -> Result<String> {
+fn read_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str, limit: u64) -> Result<String> {
     ensure(
         zip.file_names().filter(|entry| *entry == name).count() == 1,
         format!("missing or duplicate {name}"),
@@ -271,7 +308,9 @@ fn validate_auxiliary_files(files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
     Ok(())
 }
 
-fn read_auxiliary_files(zip: &mut ZipArchive<File>) -> Result<BTreeMap<String, Vec<u8>>> {
+fn read_auxiliary_files<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     validate_path_set(zip.file_names())?;
     let mut total = 0_u64;
     // Inspect every entry before allocating contents. Special files and links
@@ -434,6 +473,136 @@ fn migrate_opening_family_v8(parameters: &mut serde_json::Value) -> Result<()> {
 
 /// Explicit native schema chain; never infer a version from optional field shapes.
 fn migrate_inner(value: &mut serde_json::Value, from: u32) -> Result<()> {
+    if from < 93 {
+        ensure(
+            value.get("project_links").is_none(),
+            "project links require schema 93",
+        )?;
+    }
+    if from < 95 {
+        for link in value["project_links"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            ensure(
+                link["parameters"].get("room_level_map").is_none(),
+                "project link room_level_map requires schema 95",
+            )?;
+        }
+    }
+    if from < 94 {
+        for link in value["project_links"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            ensure(
+                link["parameters"].get("room_bounding").is_none(),
+                "project link room_bounding requires schema 94",
+            )?;
+        }
+        for room in value["rooms"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            ensure(
+                !room["parameters"]["boundary_signature"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|side| side.get(0).is_some_and(serde_json::Value::is_object)),
+                "qualified linked room boundaries require schema 94",
+            )?;
+        }
+    }
+    if from < 92 {
+        let template_tags = value["group_definitions"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+            .flat_map(|group| {
+                group["parameters"]["template"]["opening_tags"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|map| map.values())
+            });
+        for tag in value["opening_tags"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+            .chain(template_tags)
+        {
+            ensure(
+                !matches!(
+                    tag["parameters"]["label_preset"].as_str(),
+                    Some("CreatedPhase" | "DemolishedPhase" | "PhaseStatus")
+                ),
+                "opening tag phase presets require schema 92",
+            )?;
+        }
+    }
+    section_migration::reject_premature(value, from)?;
+    elevation_migration::reject_premature(value, from)?;
+    facade_migration::reject_premature(value, from)?;
+    perspective_migration::reject_premature(value, from)?;
+    if from < 90 {
+        let new_filter = |value: &serde_json::Value| {
+            matches!(
+                value.as_str(),
+                Some("ShowComplete" | "ShowExistingAndDemolished" | "ShowNewAndDemolished")
+            )
+        };
+        // Inspect authored fields only, never opaque properties or extension payloads.
+        for view in value["views"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            ensure(
+                !new_filter(&view["parameters"]["plan"]["phase_filter"]),
+                "combined plan phase filters require schema 90",
+            )?;
+        }
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            ensure(
+                !new_filter(&schedule["parameters"]["phase"]["filter"]),
+                "combined schedule phase filters require schema 90",
+            )?;
+        }
+    }
+    if from < 87 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            let parameters = &schedule["parameters"];
+            let lifecycle_field =
+                |v: &serde_json::Value| matches!(v.as_str(), Some("CreatedIn" | "DemolishedIn"));
+            ensure(
+                !lifecycle_field(&parameters["sort"])
+                    && !parameters["columns"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(lifecycle_field)
+                    && !parameters["filters"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|f| {
+                            matches!(f["kind"].as_str(), Some("created_in" | "demolished_in"))
+                        }),
+                "opening schedule lifecycle fields require schema 87",
+            )?;
+        }
+    }
     if from < 86 {
         for schedule in value["schedules"]
             .as_object()
@@ -924,6 +1093,71 @@ fn migrate_step(value: &mut serde_json::Value, from: u32) -> Result<()> {
             }
         }
     }
+    if from == 93
+        && let Some(links) = value
+            .get_mut("project_links")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        for link in links.values_mut() {
+            let parameters = link["parameters"]
+                .as_object_mut()
+                .ok_or_else(|| storage("invalid legacy project link parameters"))?;
+            ensure(
+                !parameters.contains_key("room_bounding"),
+                "ambiguous legacy room_bounding",
+            )?;
+            parameters.insert("room_bounding".into(), false.into());
+        }
+    }
+    if from == 92 {
+        ensure(
+            value.get("project_links").is_none(),
+            "ambiguous legacy project links",
+        )?;
+        // The serde default adopts an empty link map without expanding old JSON.
+    }
+    if from == 90 {
+        perspective_migration::upgrade_views(value)?;
+    }
+    if from == 89 {
+        for view in value["views"]
+            .as_object_mut()
+            .ok_or_else(|| Error::Invalid("missing views".into()))?
+            .values_mut()
+        {
+            if let Some(facade) = view["parameters"].get_mut("facade")
+                && !facade.is_null()
+            {
+                *facade = facade_migration::upgrade_v1(facade)?;
+            }
+        }
+    }
+    if from == 88 {
+        for view in value["views"]
+            .as_object_mut()
+            .ok_or_else(|| Error::Invalid("missing views".into()))?
+            .values_mut()
+        {
+            if let Some(elevation) = view["parameters"].get_mut("elevation")
+                && !elevation.is_null()
+            {
+                *elevation = elevation_migration::upgrade_v1(elevation)?;
+            }
+        }
+    }
+    if from == 87 {
+        for view in value["views"]
+            .as_object_mut()
+            .ok_or_else(|| Error::Invalid("missing views".into()))?
+            .values_mut()
+        {
+            if let Some(section) = view["parameters"].get_mut("section")
+                && !section.is_null()
+            {
+                *section = section_migration::upgrade_v2(section)?;
+            }
+        }
+    }
     if from == 67 {
         for view in value["views"]
             .as_object_mut()
@@ -933,33 +1167,7 @@ fn migrate_step(value: &mut serde_json::Value, from: u32) -> Result<()> {
             if let Some(section) = view["parameters"].get_mut("section")
                 && !section.is_null()
             {
-                #[derive(serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Legacy {
-                    schema_version: u32,
-                    start: serde_json::Value,
-                    end: serde_json::Value,
-                    bottom_elevation: f64,
-                    top_elevation: f64,
-                }
-                let old: Legacy = serde_json::from_value(section.clone()).map_err(storage)?;
-                ensure(old.schema_version == 1, "ambiguous legacy section settings")?;
-                // Deserialize through the strict current point readers as well.
-                let mut next = serde_json::to_value(os_model::SectionViewSettings::new(
-                    serde_json::from_value(old.start.clone()).map_err(storage)?,
-                    serde_json::from_value(old.end.clone()).map_err(storage)?,
-                    old.bottom_elevation,
-                    old.top_elevation,
-                ))
-                .map_err(storage)?;
-                next["start"] = old.start;
-                next["end"] = old.end;
-                next["bottom_elevation"] = section["bottom_elevation"].clone();
-                next["top_elevation"] = section["top_elevation"].clone();
-                let settings: os_model::SectionViewSettings =
-                    serde_json::from_value(next.clone()).map_err(storage)?;
-                settings.validate()?;
-                *section = next;
+                *section = section_migration::upgrade_v1(section)?;
             }
         }
     }
@@ -982,7 +1190,7 @@ fn migrate_step(value: &mut serde_json::Value, from: u32) -> Result<()> {
         }
     }
     match from {
-        63..=85 => {
+        63..=94 => {
             let object = value
                 .as_object_mut()
                 .ok_or_else(|| Error::Invalid("invalid model".into()))?;

@@ -422,7 +422,7 @@ impl Draft {
             if let Some(command) = command {
                 let mut candidate = os_document::Document::from_model(model.clone())?;
                 candidate.execute("Edit host-end clearance", vec![command.clone()])?;
-                host_mesh(
+                validate_host_mesh(
                     candidate.model(),
                     model.openings[&self.snapshot.id].parameters.host,
                 )?;
@@ -451,7 +451,7 @@ impl Draft {
             .unwrap()
             .parameters = parameters.clone();
         candidate.validate()?;
-        host_mesh(&candidate, parameters.host)?;
+        validate_host_mesh(&candidate, parameters.host)?;
         panel_mesh(&candidate, self.snapshot.id)?;
         editor.command(
             "Edit opening spacing",

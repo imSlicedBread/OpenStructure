@@ -131,6 +131,31 @@ fn plan_phase_settings_draft_canvas_sheet_pdf_history_and_stale_workers_at_both_
         h.settle_plan();
         let before = h.app.editor.document.model().clone();
         let history = h.app.editor.document.history_stats();
+        for filter in [
+            PhaseFilter::ShowComplete,
+            PhaseFilter::ShowExistingAndDemolished,
+            PhaseFilter::ShowNewAndDemolished,
+        ] {
+            h.click("Plan settings");
+            h.frame(vec![]);
+            h.frame(vec![]);
+            h.click("Show all");
+            h.click(filter.label());
+            assert_eq!(h.app.editor.document.model(), &before);
+            h.click("Apply plan settings");
+            h.settle_plan();
+            assert_eq!(
+                h.app.editor.document.model().views[&view]
+                    .parameters
+                    .plan
+                    .unwrap()
+                    .phase_filter,
+                filter
+            );
+            h.click("Undo");
+            h.settle_plan();
+            assert_eq!(h.app.editor.document.model(), &before);
+        }
         let old = h.app.editor.plan_snapshot(view).unwrap();
         h.click("Plan settings");
         h.frame(vec![]);

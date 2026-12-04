@@ -6,6 +6,7 @@ use super::*;
 struct Key {
     session: Id,
     revision: u64,
+    room_link_stamp: Option<Id>,
     sheet: Id,
     contexts: Vec<PlanContext>,
     providers: Vec<(String, Id)>,
@@ -58,6 +59,7 @@ impl State {
         Some(Key {
             session: editor.document.session_id(),
             revision: editor.document.revision(),
+            room_link_stamp: editor.room_link_stamp(),
             sheet,
             contexts: ids
                 .into_iter()
@@ -180,6 +182,7 @@ impl State {
                 Some(k.sheet) == sheet
                     && k.session == editor.document.session_id()
                     && k.revision == editor.document.revision()
+                    && k.room_link_stamp == editor.room_link_stamp()
                     && k.providers == plan_provider_signature(editor)
                     && k.contexts.contains(&context)
             }),

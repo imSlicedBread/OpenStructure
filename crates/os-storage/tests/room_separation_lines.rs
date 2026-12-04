@@ -43,7 +43,7 @@ fn schema_eighteen_with_wall_room() -> (Value, Id, Id, Vec<(Id, bool)>, Point2) 
             name: "Office".into(),
             level,
             seed,
-            boundary_signature: signature.clone(),
+            boundary_signature: os_model::host_room_boundary_signature(&signature),
         },
     );
     let room_id = room.id();
@@ -242,7 +242,7 @@ fn migrated_room_and_new_separator_save_and_reopen_without_identity_loss() {
         reopened.model().rooms[&room_id]
             .parameters
             .boundary_signature,
-        signature
+        os_model::host_room_boundary_signature(&signature)
     );
     assert_eq!(
         reopened.model().room_separation_lines[&line_id].id(),

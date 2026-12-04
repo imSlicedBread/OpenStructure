@@ -281,7 +281,7 @@ impl DesktopApp {
                     draft.parameters.group_by.swap(0, 1);
                 }
                 ui.label(format!("Grouping order: {:?}", draft.parameters.group_by));
-                filters::controls(ui, &mut draft.parameters);
+                filters::controls(ui, &mut draft.parameters, self.editor.document.model());
             } else {
                 ui.label("RoomFinish filters are not supported.");
             }
@@ -341,16 +341,14 @@ fn phase_controls(ui: &mut egui::Ui, phase: &mut SchedulePhase, model: &Model) {
                     }
                 });
             egui::ComboBox::from_id_salt("schedule_phase_filter")
-                .selected_text(format!("{filter:?}"))
+                .height(
+                    PhaseFilter::PRESETS.len() as f32
+                        * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
+                )
+                .selected_text(filter.label())
                 .show_ui(ui, |ui| {
-                    for value in [
-                        PhaseFilter::ShowAll,
-                        PhaseFilter::ShowExisting,
-                        PhaseFilter::ShowNew,
-                        PhaseFilter::ShowDemolished,
-                        PhaseFilter::ShowTemporary,
-                    ] {
-                        ui.selectable_value(filter, value, format!("{value:?}"));
+                    for &value in PhaseFilter::PRESETS.iter() {
+                        ui.selectable_value(filter, value, value.label());
                     }
                 });
         }

@@ -251,3 +251,131 @@ fn opening_tags_schema_30_migration_is_explicit_atomic_and_preserves_prior_field
     missing.as_object_mut().unwrap().remove("opening_tags");
     assert!(serde_json::from_value::<Model>(missing).is_err());
 }
+
+fn tag_wire_headers(value: &mut serde_json::Value, version: u32) {
+    value["schema_version"] = version.into();
+    for (name, data) in value.as_object_mut().unwrap() {
+        if name == "project" {
+            data["header"]["schema_version"] = version.into();
+        } else if name != "extensions"
+            && let Some(map) = data.as_object_mut()
+        {
+            for entity in map.values_mut().filter(|v| v.get("header").is_some()) {
+                entity["header"]["schema_version"] = version.into();
+            }
+        }
+    }
+}
+
+#[test]
+fn schema91_tag_upgrade_is_header_only_and_preserves_old_presets_and_opaque_phase_strings() {
+    use serde_json::json;
+    let (mut model, tag) = setup();
+    model.opening_tags.insert(tag.id(), tag.clone());
+    let base = serde_json::to_value(model).unwrap();
+    for preset in [
+        "Full",
+        "InstanceName",
+        "TypeAndDimensions",
+        "DimensionsOnly",
+        "Mark",
+    ] {
+        let mut old = base.clone();
+        tag_wire_headers(&mut old, 91);
+        old["opening_tags"][tag.id().to_string()]["parameters"]["label_preset"] = preset.into();
+        let opaque = json!({"label_preset":"CreatedPhase","nested":{"label_preset":"DemolishedPhase"},"status":"PhaseStatus"});
+        old["opening_tags"][tag.id().to_string()]["header"]["properties"]["opaque"] =
+            opaque.clone();
+        old["project"]["header"]["properties"]["opaque"] = opaque;
+        let mut expected = old.clone();
+        tag_wire_headers(&mut expected, SCHEMA_VERSION);
+        migrate(&mut old, 91).unwrap();
+        assert_eq!(old, expected);
+    }
+}
+
+#[test]
+fn phase_tag_discriminants_are_rejected_before92_only_at_authored_tag_fields() {
+    use serde_json::json;
+    let (mut model, tag) = setup();
+    model.opening_tags.insert(tag.id(), tag.clone());
+    let base = serde_json::to_value(model).unwrap();
+    for version in [40, 85, 91] {
+        for preset in ["CreatedPhase", "DemolishedPhase", "PhaseStatus"] {
+            for template in [false, true] {
+                let mut old = base.clone();
+                tag_wire_headers(&mut old, version);
+                if template {
+                    old["group_definitions"] = json!({"group":{"parameters":{"template":{"opening_tags":{
+                        "slot":{"parameters":{"label_preset":preset}}
+                    }}}}});
+                } else {
+                    old["opening_tags"][tag.id().to_string()]["parameters"]["label_preset"] =
+                        preset.into();
+                }
+                let before = old.clone();
+                assert!(
+                    migrate(&mut old, version)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("opening tag phase presets require schema 92")
+                );
+                assert_eq!(old, before);
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_tag_phase_presets_roundtrip_live_and_orphan_without_cached_text() {
+    let (mut model, mut tag) = setup();
+    let opening = tag.parameters.opening;
+    let first = model.existing_phase().unwrap();
+    let target = model.latest_phase().unwrap();
+    model.element_lifecycles.insert(
+        opening,
+        ElementLifecycle {
+            created_in: first,
+            demolished_in: Some(target),
+        },
+    );
+    model
+        .views
+        .get_mut(&tag.parameters.view)
+        .unwrap()
+        .parameters
+        .plan
+        .as_mut()
+        .unwrap()
+        .target_phase = Some(target);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("phase-tags.osb");
+    for preset in [
+        OpeningTagLabelPreset::CreatedPhase,
+        OpeningTagLabelPreset::DemolishedPhase,
+        OpeningTagLabelPreset::PhaseStatus,
+    ] {
+        tag.parameters.label_preset = preset;
+        let mut doc = Document::from_model(model.clone()).unwrap();
+        doc.execute("Tag", vec![Command::AddOpeningTag(tag.clone())])
+            .unwrap();
+        for orphan in [false, true] {
+            if orphan {
+                doc.execute("Remove opening", vec![Command::RemoveOpening(opening)])
+                    .unwrap();
+            }
+            ZipJsonStorage.save(&doc, &path).unwrap();
+            let opened = ZipJsonStorage.open(&path).unwrap();
+            assert_eq!(opened.model(), doc.model());
+            assert_eq!(opened.model().opening_tags[&tag.id()], tag);
+            assert_eq!(
+                tag.parameters.label(opened.model()),
+                tag.parameters.label(doc.model())
+            );
+            assert_eq!(tag.parameters.label(opened.model()).1.is_some(), orphan);
+            let parameters = serde_json::to_value(&tag.parameters).unwrap();
+            assert_eq!(parameters.as_object().unwrap().len(), 4);
+            assert!(parameters.get("label").is_none());
+        }
+    }
+}

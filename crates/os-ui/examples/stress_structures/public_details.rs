@@ -520,7 +520,7 @@ fn walk(a: &mut Assembly, model: &Model, ground: Id) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn refine(editor: &mut Editor) -> Result<()> {
+fn public_spaces(editor: &mut Editor) -> Result<()> {
     let model = editor.document.model();
     let ground = model
         .levels
@@ -564,5 +564,230 @@ pub(super) fn refine(editor: &mut Editor) -> Result<()> {
     }
     apply_assembly(editor, name, a)?;
     editor.create_section_view(name, ground, SectionViewSettings::new(start, end, lo, hi))?;
+    Ok(())
+}
+
+// Fit out the occupied edges after the roof, facade and terrace assemblies exist.
+pub(super) fn refine(editor: &mut Editor) -> Result<()> {
+    let model = editor.document.model();
+    let (previous, complete) = match model.project.parameters.name.as_str() {
+        "Oculus Market" => ("Trading counter and glazed fold", "Stall 1 / packing shelf"),
+        "Atlas Reading Rooms" => ("North light and window desk", "Soundings / map stool seat"),
+        "Contour Walk" => ("Halfway seat and view", "Rest bay / oak backrest"),
+        _ => return Err(Error::Invalid("Unknown public-space study".into())),
+    };
+    if model.views.values().any(|v| {
+        v.parameters.name == public_thresholds::section_name(&model.project.parameters.name)
+    }) {
+        return public_envelopes::add(editor);
+    }
+    let furnished = model
+        .casework
+        .values()
+        .any(|c| c.parameters.name == complete)
+        || model.floors.values().any(|f| f.parameters.name == complete);
+    if !model.views.values().any(|v| v.parameters.name == previous) {
+        public_spaces(editor)?;
+    }
+    if !furnished {
+        let model = editor.document.model();
+        let mut a = Assembly::default();
+        match model.project.parameters.name.as_str() {
+            "Oculus Market" => packing_shelves(&mut a, model)?,
+            "Atlas Reading Rooms" => map_furniture(&mut a, model)?,
+            _ => seat_and_sills(&mut a, model)?,
+        }
+        apply_assembly(editor, "Furnish the occupied edges", a)?;
+    }
+    public_thresholds::add(editor)?;
+    public_envelopes::add(editor)
+}
+
+fn packing_shelves(a: &mut Assembly, m: &Model) -> Result<()> {
+    let oak = material(m, "Oiled market oak")?;
+    let brass = material(m, "Brushed brass")?;
+    let shelf = joinery_type(a, "Packing shelf / oiled oak", [2.40, 0.32, 0.045], oak);
+    let cleat = joinery_type(
+        a,
+        "Packing shelf / folded brass support",
+        [0.045, 0.28, 0.12],
+        brass,
+    );
+    let slat = joinery_type(
+        a,
+        "Produce tray / removable slat",
+        [0.515, 0.115, 0.020],
+        oak,
+    );
+    for (index, (x, y)) in [(-4.0, -4.0_f64), (4.0, -4.0), (-4.0, 4.0), (4.0, 4.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let n = index + 1;
+        let wall = m
+            .walls
+            .values()
+            .find(|w| w.parameters.name == format!("Stall {n} display"))
+            .ok_or_else(|| Error::Invalid("Missing stall screen".into()))?;
+        let level = wall.parameters.level;
+        let side = y.signum();
+        let inner = y + side * (1.65 - wall.parameters.thickness / 2.0);
+        joinery(
+            a,
+            &format!("Stall {n} / packing shelf"),
+            level,
+            shelf,
+            p(x, inner - side * 0.16),
+            1.275,
+            0.0,
+        );
+        for (j, dx) in [-0.93, 0.93].into_iter().enumerate() {
+            joinery(
+                a,
+                &format!("Stall {n} / shelf cleat {}", j + 1),
+                level,
+                cleat,
+                p(x + dx, inner - side * 0.14),
+                1.155,
+                0.0,
+            );
+        }
+        for (tray, along) in [-0.25, 0.76].into_iter().enumerate() {
+            for k in 0..6 {
+                joinery(
+                    a,
+                    &format!("Stall {n} / tray {} slat {}", tray + 1, k + 1),
+                    level,
+                    slat,
+                    p(x - 1.65, y + side * along + (f64::from(k) - 2.5) * 0.14),
+                    1.065,
+                    0.0,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn map_furniture(a: &mut Assembly, m: &Model) -> Result<()> {
+    let ash = material(m, "Oiled ash")?;
+    let bronze = material(m, "Patinated bronze")?;
+    let front = joinery_type(a, "Map drawer / ash face", [1.59, 0.018, 0.090], ash);
+    let grip = joinery_type(a, "Map drawer / bronze pull", [0.20, 0.027, 0.018], bronze);
+    for instance in m.casework.values() {
+        let q = &instance.parameters;
+        let ty = &m.casework_types[&q.type_id].parameters;
+        if ty.name != "Flat file cabinet" {
+            continue;
+        }
+        let (s, c) = q.yaw.sin_cos();
+        let position = |x: f64, y: f64| p(q.center.x + c * x - s * y, q.center.y + s * x + c * y);
+        // Fronts face the central aisle on both sides of the room.
+        let side = -q.center.y.signum();
+        for k in 0..8 {
+            let z = q.base_offset + 0.075 + 0.098 * f64::from(k);
+            joinery(
+                a,
+                &format!("{} / drawer {}", q.name, k + 1),
+                q.level,
+                front,
+                position(0.0, side * (ty.depth / 2.0 + 0.009)),
+                z,
+                q.yaw,
+            );
+            for (j, dx) in [-0.43, 0.43].into_iter().enumerate() {
+                joinery(
+                    a,
+                    &format!("{} / drawer {} pull {}", q.name, k + 1, j + 1),
+                    q.level,
+                    grip,
+                    position(dx, side * (ty.depth / 2.0 + 0.018 + 0.0135)),
+                    z + 0.056,
+                    q.yaw,
+                );
+            }
+        }
+    }
+    let seat = joinery_type(a, "Map stool / seat", [0.46, 0.37, 0.035], ash);
+    let end = joinery_type(a, "Map stool / end frame", [0.035, 0.31, 0.415], ash);
+    let tie = joinery_type(a, "Map stool / cross rail", [0.325, 0.045, 0.06], ash);
+    for desk in m.casework.values() {
+        let q = &desk.parameters;
+        let Some(room) = q.name.strip_suffix(" / window desk") else {
+            continue;
+        };
+        let x = q.center.x + 0.64;
+        let y = q.center.y - 0.73;
+        joinery(
+            a,
+            &format!("{room} / map stool seat"),
+            q.level,
+            seat,
+            p(x, y),
+            0.415,
+            0.0,
+        );
+        joinery(
+            a,
+            &format!("{room} / stool cross rail"),
+            q.level,
+            tie,
+            p(x, y),
+            0.12,
+            0.0,
+        );
+        for (i, dx) in [-0.18, 0.18].into_iter().enumerate() {
+            joinery(
+                a,
+                &format!("{room} / stool end {}", i + 1),
+                q.level,
+                end,
+                p(x + dx, y),
+                0.0,
+                0.0,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn seat_and_sills(a: &mut Assembly, m: &Model) -> Result<()> {
+    let seat = m
+        .floors
+        .values()
+        .find(|f| f.parameters.name == "Rest bay / limestone seat")
+        .ok_or_else(|| Error::Invalid("Missing rest bay seat".into()))?;
+    let level = seat.parameters.level;
+    let stone = material(m, "Limestone aggregate")?;
+    let enamel = material(m, "Petrol blue enamel")?;
+    let oak = a.material("Weathered oak", 690.0, [159, 124, 85]);
+    for (i, y) in [-1.13, 1.13].into_iter().enumerate() {
+        a.layer(
+            &format!("Rest bay / reading sill {}", i + 1),
+            level,
+            contour_rectangle(-13.08, y - 0.89, -12.80, y + 0.89),
+            vec![],
+            stone,
+            (0.82, 0.06),
+        );
+    }
+    for (i, y) in [-1.72, -0.54].into_iter().enumerate() {
+        a.layer(
+            &format!("Rest bay / back standard {}", i + 1),
+            level,
+            contour_rectangle(-11.285, y - 0.025, -11.245, y + 0.025),
+            vec![],
+            enamel,
+            (0.82, 0.37),
+        );
+    }
+    a.layer(
+        "Rest bay / oak backrest",
+        level,
+        contour_rectangle(-11.33, -2.01, -11.285, -0.25),
+        vec![],
+        oak,
+        (0.82, 0.17),
+    );
     Ok(())
 }

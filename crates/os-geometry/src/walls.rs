@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 mod arcs;
 mod profiles;
+mod scope;
 
 #[derive(Clone, Debug)]
 pub struct ButtInterface {
@@ -113,42 +114,33 @@ pub struct NativeWall {
 impl NativeWall {
     /// Capture bounded semantic inputs from a validated model for worker use.
     pub fn from_model(model: &Model, entity: Id) -> Result<Self> {
-        let wall = model
-            .walls
-            .get(&entity)
-            .ok_or_else(|| os_core::Error::Invalid("native wall missing".into()))?;
-        let mut interfaces = Vec::new();
-        for join in model.wall_joins.values() {
-            if join.parameters.members().contains(&entity) {
-                join.parameters.validate(model)?;
-                interfaces.push(os_model::wall_join_trace(model, &join.parameters)?);
-            }
-        }
-        let resolved = model.resolve_wall(wall.id())?;
-        let mut parameters = resolved.parameters;
-        parameters.name = "Native wall geometry".into();
-        let elevation = model
-            .levels
-            .get(&parameters.level)
-            .ok_or_else(|| os_core::Error::Invalid("wall level missing".into()))?
-            .parameters
-            .elevation;
-        let openings = model
-            .openings
-            .values()
-            .filter(|o| o.parameters.host == entity)
-            .map(|o| model.resolve_opening(&o.parameters))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            layers: resolved.layers,
-            entity,
-            parameters,
-            elevation,
-            openings,
-            stations: os_model::wall_station_limits(model, entity)?,
-            interfaces,
-        })
+        scope::capture(model, entity, None)
     }
+    /// Capture only included apertures and joins whose members are both included.
+    /// The validated source model remains unchanged; no model snapshot is cloned.
+    pub fn from_model_scoped(
+        model: &Model,
+        entity: Id,
+        included: &std::collections::BTreeSet<Id>,
+    ) -> Result<Self> {
+        ensure(included.contains(&entity), "scoped wall is excluded")?;
+        scope::capture(model, entity, Some(included))
+    }
+
+    /// An aggregate capture can contain alternative historical apertures at
+    /// the same station. A physical capture must resolve them to one phase.
+    pub fn has_overlapping_opening_stations(&self) -> bool {
+        let mut stations: Vec<_> = self
+            .openings
+            .iter()
+            .map(|opening| (opening.offset, opening.offset + opening.width))
+            .collect();
+        stations.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        stations
+            .windows(2)
+            .any(|pair| pair[0].1 + 0.001 > pair[1].0)
+    }
+
     pub fn cells(&self) -> Result<Vec<Solid>> {
         Ok(self
             .layer_cells()?

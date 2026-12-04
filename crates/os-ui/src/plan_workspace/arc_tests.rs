@@ -64,7 +64,7 @@ fn room_enclosed_by_a_wall_arc_and_separators_places_at_both_dpis() {
             assert_eq!(
                 face.boundary_signature
                     .iter()
-                    .filter(|(id, _)| *id == h.wall)
+                    .filter(|(id, _)| id.host_id() == Some(h.wall))
                     .count(),
                 1
             );
@@ -159,9 +159,12 @@ fn room_enclosed_by_a_wall_arc_and_separators_places_at_both_dpis() {
             assert_eq!(repaired.len(), 4);
             // The first fragment travels toward larger x, the second toward smaller x.
             // The room's counterclockwise walk follows the stored arc only for positive sweep.
-            assert!(repaired.contains(&(h.wall, sweep > 0.)));
-            assert!(repaired.contains(&(new_id, sweep < 0.)));
-            for side in signature.iter().filter(|(id, _)| *id != h.wall) {
+            assert!(repaired.contains(&(h.wall.into(), sweep > 0.)));
+            assert!(repaired.contains(&(new_id.into(), sweep < 0.)));
+            for side in signature
+                .iter()
+                .filter(|(id, _)| id.host_id() != Some(h.wall))
+            {
                 assert!(repaired.contains(side));
             }
             let mut expected_rooms = committed.rooms.clone();
@@ -427,7 +430,7 @@ fn repair_room_boundary_picks_new_arc_face_and_preserves_room_intent_both_dpis()
         let seed = Point2::new(-0.5, 0.25);
         let paths = before.room_boundary_paths_at_phase(level, phase).unwrap();
         let faces = os_geometry::rooms::derive_path_faces(&paths).unwrap();
-        let signature = faces.assign_seed(seed).unwrap().key.as_signature().to_vec();
+        let signature = faces.assign_seed(seed).unwrap().key.host_signature();
         let room = Room::new(
             "core.room",
             RoomParams {

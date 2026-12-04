@@ -1,9 +1,9 @@
 //! Persisted crops for elevations linked to a native straight wall.
-use crate::{Model, SCHEMA_VERSION, WallParams};
+use crate::{Model, SCHEMA_VERSION, SectionPhase, WallParams};
 use os_core::{Id, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const ELEVATION_SETTINGS_VERSION: u32 = 1;
+pub const ELEVATION_SETTINGS_VERSION: u32 = 2;
 
 /// Wall-local side of the current directed host. Reversing start/end flips the
 /// physical viewed face; it does not preserve a world-facing direction.
@@ -22,6 +22,7 @@ pub enum ElevationSide {
 #[serde(deny_unknown_fields)]
 pub struct ElevationViewSettings {
     pub schema_version: u32,
+    pub phase: SectionPhase,
     pub host: Id,
     pub side: ElevationSide,
     pub min_station: f64,
@@ -41,6 +42,7 @@ impl ElevationViewSettings {
     ) -> Self {
         Self {
             schema_version: ELEVATION_SETTINGS_VERSION,
+            phase: SectionPhase::LegacyUnphased,
             host,
             side,
             min_station,
@@ -74,6 +76,23 @@ impl ElevationViewSettings {
                 && self.top_elevation > self.bottom_elevation,
             "elevation crop must be finite, positive and within +/- 1000000 metres",
         )
+    }
+
+    /// Resolve persisted phase intent independently of host availability.
+    pub fn resolve_phase(&self, model: &Model) -> Result<Option<Id>> {
+        self.validate()?;
+        let phase = match self.phase {
+            SectionPhase::LegacyUnphased => return Ok(None),
+            SectionPhase::Latest => model.latest_phase().ok_or_else(|| {
+                os_core::Error::Invalid("elevation latest phase is unavailable".into())
+            })?,
+            SectionPhase::Pinned { phase } => phase,
+        };
+        ensure(
+            model.phases.contains_key(&phase),
+            "elevation target phase is missing",
+        )?;
+        Ok(Some(phase))
     }
 
     /// Resolve current effective native parameters, including compound-wall thickness.

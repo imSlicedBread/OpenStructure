@@ -595,3 +595,57 @@ fn mark_filter_and_sort_can_be_chosen_in_definition_controls_both_dpis() {
         );
     }
 }
+
+#[test]
+fn lifecycle_filter_controls_render_phase_names_and_empty_demolition_without_mutation() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (app, _, _) = fixture();
+        let model = app.editor.document.model();
+        let phase = model.existing_phase().unwrap();
+        let mut parameters = ScheduleParams::new("Lifecycle filters", ScheduleCategory::All);
+        parameters.filters = vec![
+            ScheduleFilter::CreatedIn { phase },
+            ScheduleFilter::DemolishedIn { phase: None },
+        ];
+        let before = parameters.clone();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::super::filters::controls(ui, &mut parameters, model);
+                });
+            });
+            labels = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+        }
+        for text in [
+            "Created in",
+            "Demolished in",
+            "No demolition",
+            model.phases[&phase].parameters.name.as_str(),
+        ] {
+            assert!(labels.iter().any(|label| label == text), "Missing {text}");
+        }
+        assert_eq!(parameters, before);
+    }
+}

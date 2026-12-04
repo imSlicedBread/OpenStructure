@@ -1,6 +1,7 @@
 //! Live room intent and topology resolution shared by the schedule window and paper table.
 use super::*;
-use os_geometry::rooms::{FaceKey, SeedDiagnostic, derive_path_faces};
+use crate::project_links::RoomInputs;
+use os_geometry::rooms::{SeedDiagnostic, derive_qualified_path_faces};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -15,7 +16,16 @@ pub(super) struct RoomRow {
     pub status: String,
 }
 
+#[cfg(test)]
 pub(super) fn rows(model: &Model, definition: &ScheduleParams) -> Result<Vec<RoomRow>> {
+    rows_with_sources(model, definition, None)
+}
+
+pub(super) fn rows_with_sources(
+    model: &Model,
+    definition: &ScheduleParams,
+    editor: Option<&crate::Editor>,
+) -> Result<Vec<RoomRow>> {
     definition.validate()?;
     os_core::ensure(
         definition.category == ScheduleCategory::RoomFinish,
@@ -42,17 +52,22 @@ pub(super) fn rows(model: &Model, definition: &ScheduleParams) -> Result<Vec<Roo
         };
         let topology_key = (p.level, boundary_phase);
         if let std::collections::btree_map::Entry::Vacant(entry) = levels.entry(topology_key) {
-            let paths = match boundary_phase {
-                Some(phase) => model.room_boundary_paths_at_phase(p.level, phase),
-                None => model.room_boundary_paths(p.level),
-            }?;
-            entry.insert(derive_path_faces(&paths));
+            let inputs = match editor {
+                Some(editor) => editor.room_boundary_inputs(p.level, boundary_phase)?,
+                None => RoomInputs::native(model, p.level, boundary_phase)?,
+            };
+            entry.insert(match inputs.diagnostic {
+                Some(message) => Err(message),
+                None => derive_qualified_path_faces(&inputs.paths)
+                    .map_err(|error| format!("Room boundary derivation failed: {error:?}")),
+            });
         }
         let resolved = match &levels[&topology_key] {
-            Err(error) => Err(format!("Room boundary derivation failed: {error:?}")),
-            Ok(faces) => FaceKey::from_signature(&p.boundary_signature)
+            Err(error) => Err(error.clone()),
+            Ok(faces) => faces
+                .key(&p.boundary_signature)
                 .ok_or(SeedDiagnostic::FaceChanged)
-                .and_then(|key| faces.resolve_seed(p.seed, &key))
+                .and_then(|key| faces.faces.resolve_seed(p.seed, &key))
                 .map(|face| face.area_m2)
                 .map_err(|error| {
                     match error {
@@ -186,7 +201,7 @@ impl DesktopApp {
 
     pub(super) fn room_schedule_rows(&mut self, ui: &mut egui::Ui, definition: &ScheduleParams) {
         ui.label("Materials and finish codes • Area in m² from schedule-phase boundaries • Click a row to edit room properties");
-        match rows(self.editor.document.model(), definition) {
+        match rows_with_sources(self.editor.document.model(), definition, Some(&self.editor)) {
             Err(error) => {
                 ui.colored_label(crate::theme::ERROR, error.to_string());
             }

@@ -19,7 +19,11 @@ fn setup() -> (Document, RoomTag) {
             name: "Office".into(),
             level,
             seed: Point2::new(1., 1.),
-            boundary_signature: vec![(Id::new(), true), (Id::new(), true), (Id::new(), false)],
+            boundary_signature: os_model::host_room_boundary_signature(&[
+                (Id::new(), true),
+                (Id::new(), true),
+                (Id::new(), false),
+            ]),
         },
     );
     let tag = RoomTag::new(

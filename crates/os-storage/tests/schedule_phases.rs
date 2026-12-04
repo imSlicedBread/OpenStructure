@@ -4,6 +4,53 @@ use os_storage::{StorageBackend, ZipJsonStorage, migrate};
 use serde_json::{Value, json};
 mod common;
 
+#[test]
+fn lifecycle_schedule_roundtrip_and_referenced_phase_deletion_are_atomic() {
+    use os_model::{
+        Schedule, ScheduleCategory, ScheduleColumn, ScheduleFilter, ScheduleParams, ScheduleSort,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lifecycle.osb");
+    for sort in [ScheduleSort::CreatedIn, ScheduleSort::DemolishedIn] {
+        for demolition_filter in [false, true] {
+            let mut model = Model::new("Phase references");
+            let phase = os_model::new_phase("Renovation", 2);
+            let id = phase.id();
+            model.phases.insert(id, phase);
+            let mut p = ScheduleParams::new("Openings", ScheduleCategory::All);
+            p.columns = vec![ScheduleColumn::CreatedIn, ScheduleColumn::DemolishedIn];
+            p.sort = sort;
+            p.filters = if demolition_filter {
+                vec![ScheduleFilter::DemolishedIn { phase: Some(id) }]
+            } else {
+                vec![
+                    ScheduleFilter::CreatedIn { phase: id },
+                    ScheduleFilter::DemolishedIn { phase: None },
+                ]
+            };
+            let schedule = Schedule::new("core.schedule", p);
+            model.schedules.insert(schedule.id(), schedule);
+            let document = Document::from_model(model).unwrap();
+            ZipJsonStorage.save(&document, &path).unwrap();
+            let mut opened = ZipJsonStorage.open(&path).unwrap();
+            assert_eq!(opened.model(), document.model());
+            let history = opened.history_stats();
+            let revision = opened.revision();
+            let error = opened
+                .execute("Remove referenced phase", vec![Command::RemovePhase(id)])
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("schedule lifecycle filter references a missing phase")
+            );
+            assert_eq!(opened.model(), document.model());
+            assert_eq!(opened.revision(), revision);
+            assert_eq!(opened.history_stats(), history);
+        }
+    }
+}
+
 fn frozen() -> Value {
     serde_json::from_str(include_str!("fixtures/schema-47-schedule-phases.json")).unwrap()
 }

@@ -72,7 +72,7 @@ pub(super) fn preflight_lengths(model: &Model) -> Result<()> {
     let hosts: std::collections::BTreeSet<_> =
         model.openings.values().map(|o| o.parameters.host).collect();
     for host in hosts {
-        super::opening_tools::host_mesh(model, host)?;
+        super::opening_tools::validate_host_mesh(model, host)?;
     }
     Ok(())
 }

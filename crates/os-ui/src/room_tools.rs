@@ -2,8 +2,8 @@
 use crate::Editor;
 use os_core::{Error, Id, Point2, Result, ensure};
 use os_document::{Command, Document};
-use os_geometry::rooms::FaceKey;
-use os_model::{Model, Room, RoomParams};
+use os_geometry::rooms::{FaceKey, derive_qualified_path_faces};
+use os_model::{Model, Room, RoomBoundarySignature, RoomBoundarySource, RoomParams};
 
 fn present_in_phase(model: &Model, id: Id, phase: Id) -> bool {
     matches!(
@@ -18,7 +18,7 @@ pub(super) fn room_in_face(
     model: &Model,
     level: Id,
     phase: Id,
-    signature: &[(Id, bool)],
+    signature: &[(RoomBoundarySource, bool)],
     except: Option<Id>,
 ) -> Option<Id> {
     model
@@ -39,7 +39,7 @@ pub(super) fn repair_boundary(
     view: Id,
     phase: Id,
     seed: Point2,
-    signature: Vec<(Id, bool)>,
+    signature: RoomBoundarySignature,
 ) -> Result<()> {
     let model = editor.document.model();
     let room = model
@@ -55,19 +55,16 @@ pub(super) fn repair_boundary(
         room_in_face(model, level, phase, &signature, Some(id)).is_none(),
         "This space already has a room",
     )?;
-    let paths = model.room_boundary_paths_at_phase(level, phase)?;
-    let key = FaceKey::from_signature(&signature)
-        .ok_or_else(|| Error::Invalid("Room face has an invalid boundary signature".into()))?;
-    os_geometry::rooms::derive_path_faces(&paths)
-        .map_err(|error| Error::Invalid(format!("Room boundaries are unresolved: {error:?}")))?
-        .resolve_seed(seed, &key)
-        .map_err(|error| Error::Invalid(format!("Choose a point inside the room: {error:?}")))?;
+    validate_room_face(editor, level, Some(phase), seed, &signature)?;
     let mut parameters = room.parameters.clone();
     parameters.seed = seed;
     parameters.boundary_signature = signature;
     let command = Command::UpdateRoom { id, parameters };
     let mut staged = Editor::new()?;
     staged.document = Document::from_model(model.clone())?;
+    staged.room_link_sources = editor
+        .room_link_sources
+        .for_session(staged.document.session_id());
     staged.scene = editor.scene.clone();
     staged.pending_geometry = editor.pending_geometry.clone();
     staged
@@ -110,7 +107,7 @@ pub(super) fn create_at(
     editor: &mut Editor,
     level: Id,
     seed: Point2,
-    boundary_signature: Vec<(Id, bool)>,
+    boundary_signature: RoomBoundarySignature,
 ) -> Result<Id> {
     create_at_in_phase(editor, level, seed, boundary_signature, None)
 }
@@ -119,27 +116,15 @@ pub(super) fn create_at_in_phase(
     editor: &mut Editor,
     level: Id,
     seed: Point2,
-    boundary_signature: Vec<(Id, bool)>,
+    boundary_signature: RoomBoundarySignature,
     created_in: Option<Id>,
 ) -> Result<Id> {
-    let key = FaceKey::from_signature(&boundary_signature)
-        .filter(|key| key.as_signature() == boundary_signature)
-        .ok_or_else(|| Error::Invalid("Room face has an invalid boundary signature".into()))?;
-    if let Some(phase) = created_in {
-        let paths = editor
-            .document
-            .model()
-            .room_boundary_paths_at_phase(level, phase)?;
-        if paths.iter().any(|(_, path)| !path.is_straight()) {
-            os_geometry::rooms::derive_path_faces(&paths)
-                .map_err(|reason| {
-                    Error::Invalid(format!("Room boundaries are unresolved: {reason:?}"))
-                })?
-                .resolve_seed(seed, &key)
-                .map_err(|reason| {
-                    Error::Invalid(format!("Choose a point inside the room: {reason:?}"))
-                })?;
-        }
+    if created_in.is_some() {
+        validate_room_face(editor, level, created_in, seed, &boundary_signature)?;
+    } else {
+        FaceKey::from_host_signature(&boundary_signature)
+            .filter(|key| key.host_signature() == boundary_signature)
+            .ok_or_else(|| Error::Invalid("Room face has an invalid boundary signature".into()))?;
     }
     let number = next_number(editor, level);
     let room = Room::new(
@@ -172,6 +157,30 @@ pub(super) fn create_at_in_phase(
     }
     editor.commands("Place room", commands)?;
     Ok(id)
+}
+
+fn validate_room_face(
+    editor: &Editor,
+    level: Id,
+    phase: Option<Id>,
+    seed: Point2,
+    signature: &[(RoomBoundarySource, bool)],
+) -> Result<()> {
+    let inputs = editor.room_boundary_inputs(level, phase)?;
+    if let Some(message) = inputs.diagnostic {
+        return Err(Error::Invalid(message));
+    }
+    let faces = derive_qualified_path_faces(&inputs.paths)
+        .map_err(|error| Error::Invalid(format!("Room boundaries are unresolved: {error:?}")))?;
+    let key = faces
+        .key(signature)
+        .filter(|key| faces.signature(key) == signature)
+        .ok_or_else(|| Error::Invalid("Room face has an invalid boundary signature".into()))?;
+    faces
+        .faces
+        .resolve_seed(seed, &key)
+        .map_err(|error| Error::Invalid(format!("Choose a point inside the room: {error:?}")))?;
+    Ok(())
 }
 
 fn next_number(editor: &Editor, level: Id) -> u32 {
@@ -226,4 +235,87 @@ pub(super) fn apply_properties(
 
 pub(super) fn delete(editor: &mut Editor, id: Id) -> Result<()> {
     editor.command("Delete room", Command::RemoveRoom(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use os_model::{RoomSeparationLine, RoomSeparationLineParams, Wall, WallParams, WallPath};
+
+    #[test]
+    fn room_along_both_sides_of_a_recess_resolves_after_reopen() {
+        let mut editor = Editor::new().unwrap();
+        let level = *editor.document.model().levels.keys().next().unwrap();
+        let mut commands = Vec::new();
+        let mut add_wall = |name: &str, (x1, y1), (x2, y2)| {
+            let wall = Wall::new(
+                "org.openstructure.walls.wall",
+                WallParams {
+                    name: name.into(),
+                    path: WallPath::Straight {
+                        start: Point2::new(x1, y1),
+                        end: Point2::new(x2, y2),
+                    },
+                    height: 3.0,
+                    thickness: 0.2,
+                    level,
+                    material: None,
+                },
+            );
+            let id = wall.id();
+            commands.push(Command::AddWall(wall));
+            id
+        };
+        let west = add_wall("West", (0.0, 13.2), (0.0, 0.0));
+        add_wall("South", (0.0, 0.0), (6.4, 0.0));
+        add_wall("East", (6.4, 0.0), (6.4, 13.2));
+        add_wall("North", (6.4, 13.2), (0.0, 13.2));
+        add_wall("WC south", (0.0, 4.45), (2.04, 4.45));
+        add_wall("WC east", (2.04, 4.45), (2.04, 7.08));
+        add_wall("WC north", (2.04, 7.08), (0.0, 7.08));
+        commands.push(Command::AddRoomSeparationLine(RoomSeparationLine::new(
+            "core.room_separation_line",
+            RoomSeparationLineParams {
+                level,
+                start: Point2::new(0.0, 8.92),
+                end: Point2::new(6.4, 8.92),
+            },
+        )));
+        editor.commands("Add boundaries", commands).unwrap();
+        let view = editor.create_floor_plan("Ground floor", level).unwrap();
+        let context = editor.native_plan_context(view).unwrap();
+        let seed = Point2::new(2.47, 2.66);
+        let drawing = editor.native_drawing(view).unwrap();
+        let face = drawing
+            .room_face_at(context, context.basis.world_to_plane(seed).unwrap())
+            .unwrap()
+            .unwrap();
+        let signature = face.boundary_signature.clone();
+        assert_eq!(signature.len(), 8);
+        assert_eq!(
+            signature
+                .iter()
+                .filter(|&&side| side == (west.into(), false))
+                .count(),
+            2
+        );
+        let room_id = create_at(&mut editor, level, seed, signature.clone()).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("continuous-wall.osb");
+        editor.save(&path).unwrap();
+        let mut reopened = Editor::new().unwrap();
+        reopened.open(&path).unwrap();
+        let drawing = reopened.native_drawing(view).unwrap();
+        let rooms = drawing
+            .rooms(reopened.native_plan_context(view).unwrap())
+            .unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].entity, room_id);
+        assert_eq!(rooms[0].boundary_signature, signature);
+        assert_eq!(rooms[0].boundary, face.boundary);
+        assert_eq!(rooms[0].diagnostic, None);
+        let expected_area = 6.4 * 8.92 - 2.04 * (7.08 - 4.45);
+        assert!((rooms[0].area_m2 - expected_area).abs() < 1e-8);
+    }
 }

@@ -504,12 +504,13 @@ impl DesktopApp {
             if ui.button("Create type from this wall…").clicked() {
                 self.begin_wall_type(None, Some(wall));
             }
-            if let Ok(quantities) =
-                os_geometry::walls::NativeWall::from_model(self.editor.document.model(), wall)
-                    .and_then(|w| w.layer_quantities())
-            {
+            let quantities = self.selected_wall_quantities(wall);
+            if let Some(layers) = &quantities.layers {
                 ui.collapsing("Layer quantities", |ui| {
-                    for q in quantities {
+                    if let Some(phase) = &quantities.phase {
+                        ui.label(format!("Phase: {phase}"));
+                    }
+                    for q in layers {
                         ui.label(format!(
                             "{}: {:.4} m³ · {}",
                             q.name,
@@ -521,6 +522,8 @@ impl DesktopApp {
                         ));
                     }
                 });
+            } else if let Some(phase) = &quantities.phase {
+                ui.label(format!("Layer quantities unavailable in {phase}"));
             }
         } else {
             ui.label("Select a placed wall to assign a type.");

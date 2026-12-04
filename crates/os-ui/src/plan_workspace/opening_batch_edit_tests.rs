@@ -978,6 +978,54 @@ fn opening_batch_edit_bound_visibility_and_changed_only_256() {
 }
 
 #[test]
+fn batch_width_edit_keeps_disjoint_historical_aperture_and_rejects_live_conflict() {
+    let (mut h, ids) = fixture(0, OpeningKind::Window, false, 0);
+    let mut model = h.app.editor.document.model().clone();
+    let existing = model.existing_phase().unwrap();
+    let current = model.latest_phase().unwrap();
+    model.element_lifecycles.remove(&h.wall);
+    let old = Opening::new("core.opening", model.openings[&ids[0]].parameters.clone());
+    let old_id = old.id();
+    model.openings.insert(old_id, old);
+    model.element_lifecycles.insert(
+        old_id,
+        os_model::ElementLifecycle {
+            created_in: existing,
+            demolished_in: Some(current),
+        },
+    );
+    model.element_lifecycles.insert(
+        ids[0],
+        os_model::ElementLifecycle {
+            created_in: current,
+            demolished_in: None,
+        },
+    );
+    reload_openings(&mut h, model.clone(), &[ids[0], ids[1], old_id]);
+    begin(&mut h);
+    edit(&mut h, 0, Mode::Set, "3.1");
+    let error = h.app.apply_opening_batch_edit().unwrap_err().to_string();
+    assert!(error.contains("separation"), "{error}");
+    assert_eq!(h.app.editor.document.model(), &model);
+    edit(&mut h, 0, Mode::Set, "1.25");
+    h.app.apply_opening_batch_edit().unwrap();
+    let after = h.app.editor.document.model();
+    assert_eq!(after.openings[&old_id], model.openings[&old_id]);
+    assert_eq!(after.element_lifecycles, model.element_lifecycles);
+    for id in ids {
+        assert_eq!(
+            after
+                .resolve_opening(&after.openings[&id].parameters)
+                .unwrap()
+                .width,
+            1.25
+        );
+    }
+    h.app.editor.undo().unwrap();
+    assert_eq!(h.app.editor.document.model(), &model);
+}
+
+#[test]
 fn opening_batch_edit_one_invalid_member_blocks_all_and_names_id() {
     for profile in 0..2 {
         let (mut h, ids) = fixture(profile, OpeningKind::Window, true, 0);

@@ -12,7 +12,38 @@ const ACTIONS: [(DoorFlip, &str); 4] = [
 #[derive(Clone, Default)]
 pub(super) struct Intent([bool; 4]);
 
+pub(super) fn take_swing_shortcut(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|input| {
+        // A pointer gesture owns its press, drag and release frames.
+        if !input.focused
+            || input.pointer.any_down()
+            || input.pointer.any_pressed()
+            || input.pointer.any_released()
+            || input.raw_scroll_delta != egui::Vec2::ZERO
+        {
+            return false;
+        }
+        let event = input.events.iter().position(|event| matches!(event,
+            egui::Event::Key { key: egui::Key::Space, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.is_none()
+        ));
+        if let Some(index) = event {
+            input.events.remove(index);
+            return true;
+        }
+        false
+    })
+}
+
 impl Intent {
+    pub(super) fn toggle(&mut self, action: DoorFlip) {
+        let index = ACTIONS
+            .iter()
+            .position(|(candidate, _)| *candidate == action)
+            .expect("placement orientation action");
+        self.0[index] = !self.0[index];
+    }
+
     pub fn apply(&self, model: &Model, mut parameters: OpeningParams) -> Result<OpeningParams> {
         for (active, (action, _)) in self.0.iter().zip(ACTIONS) {
             if *active {
@@ -102,9 +133,13 @@ impl OpeningPlacementDraft {
             return;
         };
         self.orientation.retain_available(&resolved);
-        for (active, (action, label)) in self.orientation.0.iter_mut().zip(ACTIONS) {
-            if action.available(&resolved) && ui.selectable_label(*active, label).clicked() {
-                *active = !*active;
+        for (index, (action, label)) in ACTIONS.into_iter().enumerate() {
+            if action.available(&resolved)
+                && ui
+                    .selectable_label(self.orientation.0[index], label)
+                    .clicked()
+            {
+                self.orientation.toggle(action);
             }
         }
         if let Ok(parameters) = self.orientation.apply(model, base)

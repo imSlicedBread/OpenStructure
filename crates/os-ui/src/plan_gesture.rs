@@ -379,10 +379,18 @@ impl WallGesture {
                 .target_phase
                 .or_else(|| model.latest_phase())
                 .ok_or_else(|| os_core::Error::Invalid("Plan phase is missing".into()))?;
+            let (mut physical, diagnostics) =
+                crate::viewport::physical_wall_membership(model, target);
+            if let Some(message) = diagnostics.into_iter().next() {
+                return Err(os_core::Error::Invalid(message));
+            }
+            // A graphically visible demolished arc contributes its bare wall
+            // body. Its historical apertures are absent at the target phase.
+            physical.insert(id);
             settings
                 .phase_filter
                 .includes(model.phase_status(id, target)?)
-                && os_geometry::walls::NativeWall::from_model(model, id)?
+                && os_geometry::walls::NativeWall::from_model_scoped(model, id, &physical)?
                     .layer_plan_footprints(c.range, c.basis, c.crop)?
                     .iter()
                     .any(|(_, footprints)| !footprints.is_empty())
@@ -954,4 +962,68 @@ mod installed_tests {
         assert!(WallGesture::command(&c, Mode::Edit).is_err());
         assert!(WallGesture::command(&c, Mode::Create).is_ok());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn endpoint_preview_accepts_phase_replacements_but_keeps_historical_fit_checks() {
+    let (editor, view, walls, phases, openings) = crate::viewport::split_phase_fixture();
+    let mut model = editor.document.model().clone();
+    let host = walls[0];
+    let offset = model.openings[&openings[0]].parameters.offset;
+    model
+        .openings
+        .get_mut(&openings[1])
+        .unwrap()
+        .parameters
+        .offset = offset;
+    let original = model.clone();
+    let parameters = model.walls[&host].parameters.clone();
+    let context = editor.native_plan_context(view).unwrap();
+    for (phase, filter, expected, hidden) in [
+        (
+            phases[0],
+            os_model::PhaseFilter::ShowAll,
+            openings[0],
+            openings[1],
+        ),
+        (
+            phases[1],
+            os_model::PhaseFilter::ShowAll,
+            openings[1],
+            openings[3],
+        ),
+        (
+            phases[1],
+            os_model::PhaseFilter::ShowDemolished,
+            openings[0],
+            openings[1],
+        ),
+    ] {
+        let settings = model
+            .views
+            .get_mut(&view)
+            .unwrap()
+            .parameters
+            .plan
+            .as_mut()
+            .unwrap();
+        settings.target_phase = Some(phase);
+        settings.phase_filter = filter;
+        let before = model.clone();
+        let lines =
+            crate::opening_tools::endpoint_resize_preview(&model, host, &parameters, context)
+                .unwrap();
+        assert!(lines.iter().any(|line| line.entity == expected));
+        assert!(!lines.iter().any(|line| line.entity == hidden));
+        assert_eq!(model, before, "preview must not alter the source");
+    }
+    let mut shortened = parameters;
+    let start = shortened.start();
+    *shortened.path.straight_end_mut().unwrap() = Point2::new(start.x + 0.6, start.y);
+    assert!(
+        crate::opening_tools::endpoint_resize_preview(&model, host, &shortened, context,).is_err(),
+        "hidden historical openings must still fit the resized host"
+    );
+    assert_eq!(model.openings, original.openings);
 }

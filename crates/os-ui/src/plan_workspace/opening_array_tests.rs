@@ -89,6 +89,10 @@ fn opening_array_properties_tags_preview_history_and_split_geometry() {
                         let mut expected = source.clone();
                         expected.offset = opening.parameters.offset;
                         assert_eq!(opening.parameters, expected);
+                        assert_eq!(
+                            after.element_lifecycles.get(&opening.id()),
+                            before.element_lifecycles.get(&id)
+                        );
                         let delta = opening.parameters.offset - source.offset;
                         let sign = if toward_end { 1.0 } else { -1.0 };
                         assert!([2.0 * sign, 4.0 * sign].contains(&delta));
@@ -139,6 +143,65 @@ fn opening_array_properties_tags_preview_history_and_split_geometry() {
             }
         }
     }
+}
+
+#[test]
+fn array_copies_source_lifetime_across_a_later_occupied_station() {
+    let (mut h, id) = fixture(OpeningKind::Window, false, false, true, 0);
+    let mut model = h.app.editor.document.model().clone();
+    let existing = model.existing_phase().unwrap();
+    let later = model.latest_phase().unwrap();
+    model.element_lifecycles.remove(&h.wall);
+    let prior = os_model::ElementLifecycle {
+        created_in: existing,
+        demolished_in: Some(later),
+    };
+    model.element_lifecycles.insert(id, prior);
+    let mut params = model.openings[&id].parameters.clone();
+    params.offset += 2.0;
+    let obstacle = Opening::new("core.opening", params);
+    let later_id = obstacle.id();
+    model.openings.insert(later_id, obstacle);
+    model.element_lifecycles.insert(
+        later_id,
+        os_model::ElementLifecycle {
+            created_in: later,
+            demolished_in: None,
+        },
+    );
+    model
+        .views
+        .get_mut(&h.view)
+        .unwrap()
+        .parameters
+        .plan
+        .as_mut()
+        .unwrap()
+        .target_phase = Some(existing);
+    h.app.editor.document = Document::from_model(model.clone()).unwrap();
+    h.app.editor.pending_geometry.extend([later_id, h.wall]);
+    h.app.editor.regenerate().unwrap();
+    h.app.plans.poll(&h.app.editor);
+    h.app.focus_plan(Some(h.view));
+    h.app.select(Some(id));
+    h.settle();
+    h.app.begin_opening_array();
+    h.app.plans.opening_array.as_mut().unwrap().spacing = 2.0;
+    h.app.apply_opening_array().unwrap();
+    let after = h.app.editor.document.model();
+    let copy = after
+        .openings
+        .values()
+        .find(|o| !model.openings.contains_key(&o.id()))
+        .unwrap();
+    assert_eq!(
+        copy.parameters.offset,
+        model.openings[&later_id].parameters.offset
+    );
+    assert_eq!(after.element_lifecycles[&copy.id()], prior);
+    assert_eq!(after.openings[&later_id], model.openings[&later_id]);
+    h.app.editor.undo().unwrap();
+    assert_eq!(h.app.editor.document.model(), &model);
 }
 
 #[test]

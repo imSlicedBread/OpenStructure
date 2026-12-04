@@ -237,17 +237,11 @@ impl DesktopApp {
                         }); ui.end_row();
                     ui.label("Phase filter");
                     egui::ComboBox::from_id_salt("plan_phase_filter")
-                        .selected_text(match draft.phase_filter {
-                            os_model::PhaseFilter::ShowAll => "Show all",
-                            os_model::PhaseFilter::ShowExisting => "Existing",
-                            os_model::PhaseFilter::ShowNew => "New",
-                            os_model::PhaseFilter::ShowDemolished => "Demolished",
-                            os_model::PhaseFilter::ShowTemporary => "Temporary",
-                        })
+                        .height(os_model::PhaseFilter::PRESETS.len() as f32 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y))
+                        .selected_text(draft.phase_filter.label())
                         .show_ui(ui, |ui| {
-                            use os_model::PhaseFilter::*;
-                            for (filter, label) in [(ShowAll,"Show all"),(ShowExisting,"Existing"),(ShowNew,"New"),(ShowDemolished,"Demolished"),(ShowTemporary,"Temporary")] {
-                                ui.selectable_value(&mut draft.phase_filter, filter, label);
+                            for &filter in os_model::PhaseFilter::PRESETS.iter() {
+                                ui.selectable_value(&mut draft.phase_filter, filter, filter.label());
                             }
                         }); ui.end_row();
                     for (i,label) in LABELS.iter().enumerate().take(8) {

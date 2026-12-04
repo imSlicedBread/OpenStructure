@@ -4,6 +4,7 @@ use os_geometry::{
     Solid,
     plan::{HorizontalBasis, PlanCrop, PlanFootprint, PlanRange, PlanRole, rectangular_plan},
 };
+use os_model::{RoomBoundarySignature, is_valid_qualified_room_boundary_signature};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 mod angular;
@@ -178,7 +179,7 @@ pub struct PlanRoomItem {
     /// Area of the drawn polygon when the reported measurement uses analytic paths.
     pub polygon_area_m2: Option<f64>,
     /// Persisted topology identity. Geometry is derived from current boundaries.
-    pub boundary_signature: Vec<(Id, bool)>,
+    pub boundary_signature: RoomBoundarySignature,
     /// A missing/ambiguous enclosure remains visible as a diagnostic, not a stale polygon.
     pub diagnostic: Option<String>,
 }
@@ -189,7 +190,7 @@ pub struct PlanRoomFace {
     pub boundary: Vec<Point2>,
     pub area_m2: f64,
     pub polygon_area_m2: Option<f64>,
-    pub boundary_signature: Vec<(Id, bool)>,
+    pub boundary_signature: RoomBoundarySignature,
 }
 
 /// Derived annotation geometry. The displayed measurement is recomputed from
@@ -454,6 +455,7 @@ pub struct PlanDrawing {
     provider_segment_count: usize,
     grid_segment_count: usize,
     native_line_ids: BTreeSet<Id>,
+    secondary_native_lines: BTreeSet<Id>,
     appearances: BTreeMap<Id, PlanElementAppearance>,
 }
 impl PlanDrawing {
@@ -658,6 +660,7 @@ impl PlanDrawing {
             provider_segment_count: 0,
             grid_segment_count: 0,
             native_line_ids: BTreeSet::new(),
+            secondary_native_lines: BTreeSet::new(),
             appearances: BTreeMap::new(),
         })
     }
@@ -708,6 +711,7 @@ impl PlanDrawing {
         segments.extend_from_slice(&self.separator_segments);
         self.snaps = Some(
             crate::snapping::SnapScene::new(self.context, segments)?
+                .with_secondary_entities(self.secondary_native_lines.clone())
                 .with_annotation_entities(self.detail_lines.iter().map(|l| l.entity).collect())
                 .with_grid_entities(self.grids.iter().map(|g| g.entity).collect())?,
         );
@@ -916,6 +920,15 @@ impl PlanDrawing {
     /// This does not opt sections into plan-only graphics templates.
     pub fn with_section_strokes(mut self) -> Self {
         self.section_strokes = true;
+        if !self.secondary_native_lines.is_empty() {
+            // Both section painters iterate cut lines in this order.
+            self.lines.sort_by_key(|line| {
+                (
+                    line.role == PlanRole::Cut,
+                    !self.secondary_native_lines.contains(&line.entity),
+                )
+            });
+        }
         self
     }
     pub fn is_section_drawing(&self) -> bool {
@@ -928,10 +941,13 @@ impl PlanDrawing {
     ) -> Result<Option<PlanStroke>> {
         self.items(current)?;
         if self.section_strokes {
+            let demolished = self.secondary_native_lines.contains(&line.entity);
             Ok(Some(PlanStroke {
                 // Cut outlines must contrast with even white or same-material
                 // fills. Material provenance is retained separately on lines.
-                color: if line.role == PlanRole::Cut {
+                color: if demolished {
+                    [155, 82, 68]
+                } else if line.role == PlanRole::Cut {
                     [24, 24, 24]
                 } else {
                     [88, 88, 88]
@@ -941,7 +957,7 @@ impl PlanDrawing {
                 } else {
                     0.18
                 },
-                dashed: false,
+                dashed: demolished,
             }))
         } else {
             self.appearance(current, line.entity, line.role)
@@ -985,15 +1001,7 @@ impl PlanDrawing {
                 "invalid room plan diagnostic",
             )?;
             ensure(
-                (3..=1024).contains(&room.boundary_signature.len())
-                    && room.boundary_signature.iter().all(|(id, _)| !id.0.is_nil())
-                    && room
-                        .boundary_signature
-                        .iter()
-                        .map(|(id, _)| *id)
-                        .collect::<BTreeSet<_>>()
-                        .len()
-                        == room.boundary_signature.len(),
+                is_valid_qualified_room_boundary_signature(&room.boundary_signature),
                 "invalid room boundary signature",
             )?;
             ensure(
@@ -1038,7 +1046,6 @@ impl PlanDrawing {
         )?;
         let mut signatures = BTreeSet::new();
         for face in &faces {
-            let signature: Vec<_> = face.boundary_signature.clone();
             ensure(
                 face.boundary.len() >= 3
                     && face.boundary.len() <= 4096
@@ -1046,15 +1053,8 @@ impl PlanDrawing {
                     && face.area_m2.is_finite()
                     && face.area_m2 > 0.0
                     && room_area_matches(&face.boundary, face.area_m2, face.polygon_area_m2)
-                    && (3..=1024).contains(&signature.len())
-                    && signature.iter().all(|(id, _)| !id.0.is_nil())
-                    && signature
-                        .iter()
-                        .map(|(id, _)| *id)
-                        .collect::<BTreeSet<_>>()
-                        .len()
-                        == signature.len()
-                    && signatures.insert(signature),
+                    && is_valid_qualified_room_boundary_signature(&face.boundary_signature)
+                    && signatures.insert(&face.boundary_signature),
                 "invalid or duplicate room face",
             )?;
         }

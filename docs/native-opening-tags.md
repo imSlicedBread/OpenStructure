@@ -40,6 +40,23 @@ windows. Schema 41 adds four persisted label presets and schema 85 adds Mark.
   clipped vector path before vector text in PDF. Long labels remain bounded.
   A tag-only plan remains renderable when its opening geometry is gone.
 
+## Phase labels
+
+Select a door or window tag and choose **Created in**, **Demolished in**, or
+**Phase status** in Properties. The creation and demolition presets display the
+project phase name. An opening with no demolition phase shows **No demolition**.
+The status uses the tag's owning plan target. A plan without a phase target
+shows **No target phase**.
+
+Phase renames and lifecycle edits update the live label on the canvas, linked
+sheet, and vector PDF. Applying a preset keeps the tag UUID and placement and
+creates one Undo step. Existing tags keep their saved preset on migration.
+
+The focused checks passed 19 model, history, and storage tests and 37 UI
+tests. Desktop coverage uses 1280×800/100% and 1000×650/150%, including the
+last preset in the compact popup and matching canvas, sheet, and PDF labels.
+The schema 92 all-feature workspace run passed 1,799 tests with 9 skipped.
+
 ## Marks and sequential numbering
 
 Set **Mark** on a selected door or window in Properties and choose **Apply
@@ -163,6 +180,10 @@ introduction used API 12 / schema 31. The Mark preset and saved opening marks
 use native full-model API 65 / schema 85. Generic plugin API 2 and container 2
 retain their formats. See
 [file format](file-format.md) and [plugin API](plugin-api.md).
+
+Schema 92 and native full-model API 72 add the phase label presets. Migration
+preserves previously saved tag choices. The preset is persisted, and its phase
+text is resolved from the current model and owning plan.
 
 ## Evidence and limitations
 

@@ -105,6 +105,191 @@ fn section_fills_host_apertures_and_independent_openings_have_analytic_area() {
 }
 
 #[test]
+fn section_tee_trim_and_interface_follow_physical_membership() {
+    use os_model::{ElementLifecycle, WallAnchor, WallEndpoint, WallJoinParams};
+    let (mut e, level, _, branch, _, _) = fixture();
+    let model = e.document.model();
+    let first = model.existing_phase().unwrap();
+    let current = model.latest_phase().unwrap();
+    let mut parameters = model.walls[&branch].parameters.clone();
+    parameters.path = WallPath::Straight {
+        start: Point2::new(0., -2.),
+        end: Point2::new(0., 2.),
+    };
+    let host = Wall::new(os_walls::WALL_TYPE, parameters);
+    let host_id = host.id();
+    e.commands(
+        "Later tee host",
+        vec![
+            Command::SetElementLifecycle {
+                element: branch,
+                lifecycle: ElementLifecycle {
+                    created_in: first,
+                    demolished_in: None,
+                },
+            },
+            Command::AddWall(host),
+        ],
+    )
+    .unwrap();
+    e.join_walls(WallJoinParams::Tee {
+        host: host_id,
+        station: 2.,
+        branch: WallAnchor {
+            wall: branch,
+            endpoint: WallEndpoint::Start,
+        },
+    })
+    .unwrap();
+    let view = section(&mut e, level, Point2::new(0., 0.), Point2::new(8., 0.));
+    for (target, joined) in [(None, true), (Some(first), false), (Some(current), true)] {
+        let snapshot = e.section_snapshot_at_phase(view, target).unwrap();
+        let wall = snapshot.walls.iter().find(|w| w.entity == branch).unwrap();
+        assert!((wall.stations.0 - if joined { 0.1 } else { 0. }).abs() < 1e-9);
+        assert_eq!(wall.interfaces.len(), usize::from(joined));
+        assert_eq!(snapshot.interfaces.len(), usize::from(joined));
+        if joined {
+            assert_eq!(wall.interfaces[0], snapshot.interfaces[0].trace);
+        }
+        snapshot.derive().unwrap();
+    }
+}
+
+#[test]
+fn phase_scoped_sections_restore_excluded_apertures_and_filter_fillings_and_witnesses() {
+    use os_model::{
+        Column, ColumnParams, Dimension, DimensionLayout, DimensionParams, DimensionReference,
+        ElementLifecycle, ElevationDimensionFeature, SectionDisplayMode,
+    };
+    let (mut e, level, _, host, window, door) = fixture();
+    let first = e.document.model().existing_phase().unwrap();
+    let current = e.document.model().latest_phase().unwrap();
+    let settings = SectionViewSettings::new(Point2::new(0., 0.), Point2::new(8., 0.), -1., 5.);
+    let column = Column::new(
+        "core.column",
+        ColumnParams {
+            name: "Later column behind cut".into(),
+            level,
+            center: settings.world_point(7., 1.),
+            width: 0.4,
+            depth: 0.4,
+            height: 4.4,
+            base_offset: 0.,
+            material: None,
+        },
+    );
+    let column_id = column.id();
+    e.commands(
+        "Phased section sources",
+        vec![
+            Command::SetElementLifecycle {
+                element: host,
+                lifecycle: ElementLifecycle {
+                    created_in: first,
+                    demolished_in: None,
+                },
+            },
+            Command::SetElementLifecycle {
+                element: window,
+                lifecycle: ElementLifecycle {
+                    created_in: first,
+                    demolished_in: Some(current),
+                },
+            },
+            Command::AddColumn(column),
+        ],
+    )
+    .unwrap();
+
+    for mode in [
+        SectionDisplayMode::CutOnly,
+        SectionDisplayMode::CutAndProjection,
+    ] {
+        let view = e
+            .create_section_view(
+                &format!("Phase test {mode:?}"),
+                level,
+                SectionViewSettings { mode, ..settings },
+            )
+            .unwrap();
+        let reference = |feature| DimensionReference::SectionOpening {
+            opening: window,
+            feature,
+        };
+        let dimension = Dimension::new(
+            "core.dimension",
+            DimensionParams {
+                view,
+                layout: DimensionLayout::SectionHorizontal,
+                first: reference(ElevationDimensionFeature::Start),
+                second: reference(ElevationDimensionFeature::End),
+                additional: vec![],
+                baseline_spacing_m: 0.25,
+                offset_m: 0.4,
+                orphan_hint: Point2::new(3., 2.),
+            },
+        );
+        let dimension_id = dimension.id();
+        e.command("Dimension window", Command::AddDimension(dimension))
+            .unwrap();
+        let model = e.document.model().clone();
+        let history = e.document.history_stats();
+        let revision = e.document.revision();
+        let context = e.native_section_context(view).unwrap();
+        assert!(e.section_snapshot_at_phase(view, Some(Id::new())).is_err());
+        let legacy = e.native_drawing(view).unwrap();
+        for (target, has_window, has_door) in [
+            (None, true, true),
+            (Some(first), true, false),
+            (Some(current), false, true),
+        ] {
+            let snapshot = e.section_snapshot_at_phase(view, target).unwrap();
+            assert_eq!(
+                snapshot.columns.iter().any(|(id, _, _)| *id == column_id),
+                has_door
+            );
+            let drawing = snapshot.derive().unwrap();
+            let lines = drawing.provider_lines(context).unwrap();
+            let fills = drawing.section_fills(context).unwrap();
+            if target.is_none() {
+                assert_eq!(lines, legacy.provider_lines(context).unwrap());
+                assert_eq!(fills, legacy.section_fills(context).unwrap());
+            }
+            let host_area: f64 = fills.iter().filter(|f| f.entity == host).map(area).sum();
+            let void_area =
+                (if has_window { 3.0 } else { 0.0 }) + (if has_door { 2.1 } else { 0.0 });
+            assert!((host_area - (28.0 - void_area)).abs() < 1e-9);
+            for (id, present, point) in [
+                (window, has_window, Point2::new(2.731, 1.8)),
+                (door, has_door, Point2::new(5.43, 1.2)),
+            ] {
+                assert_eq!(lines.iter().any(|line| line.entity == id), present);
+                assert_eq!(fills.iter().any(|f| f.entity == id), present);
+                assert_eq!(
+                    fills.iter().any(|f| f.entity == host && covers(f, point)),
+                    !present
+                );
+            }
+            assert_eq!(
+                lines.iter().any(|l| l.entity == column_id),
+                has_door && mode == SectionDisplayMode::CutAndProjection
+            );
+            assert_eq!(
+                drawing
+                    .dimensions(context)
+                    .unwrap()
+                    .iter()
+                    .any(|d| d.entity == dimension_id),
+                has_window
+            );
+        }
+        assert_eq!(e.document.model(), &model);
+        assert_eq!(e.document.revision(), revision);
+        assert_eq!(e.document.history_stats(), history);
+    }
+}
+
+#[test]
 fn section_fills_layers_material_snapshot_crop_and_history_are_consistent() {
     use os_model::{LayerFunction, WallLayer, WallType, WallTypeAssignment, WallTypeParams};
     let (mut e, level, _, host, window, _) = fixture();

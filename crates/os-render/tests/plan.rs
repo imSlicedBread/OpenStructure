@@ -260,8 +260,28 @@ fn angular_arc_segments_crop_and_screen_pick_share_uuid() {
         }
     }
 }
-fn room_signature() -> Vec<(Id, bool)> {
-    vec![(Id::new(), true), (Id::new(), false), (Id::new(), true)]
+fn room_signature() -> os_model::RoomBoundarySignature {
+    let entity = Id::new();
+    let project = Id::new();
+    vec![
+        (os_model::RoomBoundarySource::Host(entity), true),
+        (
+            os_model::RoomBoundarySource::Linked {
+                link: Id::new(),
+                source_project: project,
+                source_entity: entity,
+            },
+            false,
+        ),
+        (
+            os_model::RoomBoundarySource::Linked {
+                link: Id::new(),
+                source_project: project,
+                source_entity: entity,
+            },
+            true,
+        ),
+    ]
 }
 fn prism(height: f64) -> Solid {
     Solid {

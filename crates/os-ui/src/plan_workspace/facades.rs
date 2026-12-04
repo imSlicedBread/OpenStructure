@@ -1,6 +1,6 @@
 //! Disposable world-baseline authoring; no wall-local elevation semantics.
 use super::*;
-use os_model::{ElevationSide, FacadeViewSettings};
+use os_model::{ElevationSide, FacadeViewSettings, SectionPhase};
 
 pub(super) struct Draft {
     context: PlanContext,
@@ -92,12 +92,8 @@ impl DesktopApp {
             .settings
             .ok_or_else(|| Error::Invalid("Choose two baseline points".into()))?;
         settings.validate()?;
-        os_geometry::facade::FacadeSnapshot::capture(
-            self.editor.document.model(),
-            draft.level,
-            settings,
-        )?;
         if let Some(id) = draft.editing {
+            self.editor.capture_facade(draft.level, settings)?;
             let mut parameters = self.editor.document.model().views[&id].parameters.clone();
             parameters.name = draft.name.clone();
             parameters.facade = Some(settings);
@@ -165,6 +161,37 @@ impl DesktopApp {
                     ui.label(label);
                     ui.add(egui::DragValue::new(value).speed(0.1).max_decimals(3));
                 }
+            });
+            ui.horizontal(|ui| {
+                let model = self.editor.document.model();
+                let label = match s.phase {
+                    SectionPhase::LegacyUnphased => "All phases",
+                    SectionPhase::Latest => "Latest phase",
+                    SectionPhase::Pinned { phase } => model
+                        .phases
+                        .get(&phase)
+                        .map_or("Missing phase", |p| p.parameters.name.as_str()),
+                };
+                ui.label("Facade phase");
+                egui::ComboBox::from_id_salt("facade_phase")
+                    .width(152.)
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut s.phase,
+                            SectionPhase::LegacyUnphased,
+                            "All phases",
+                        );
+                        ui.selectable_value(&mut s.phase, SectionPhase::Latest, "Latest phase");
+                        for phase in model.ordered_phases() {
+                            ui.selectable_value(
+                                &mut s.phase,
+                                SectionPhase::Pinned { phase: phase.id() },
+                                format!("Pin to {}", phase.parameters.name),
+                            );
+                        }
+                    });
             });
             if let Err(e) = s.validate() {
                 ui.colored_label(theme::ERROR, e.to_string());
@@ -247,7 +274,12 @@ impl DesktopApp {
                     .parameters
                     .elevation;
                 match FacadeViewSettings::new(first, p, z - 0.5, z + 10.) {
-                    Ok(s) => draft.settings = Some(s),
+                    Ok(mut s) => {
+                        if let Some((_, phase)) = self.pinned_plan_phase() {
+                            s.phase = SectionPhase::Pinned { phase };
+                        }
+                        draft.settings = Some(s);
+                    }
                     Err(e) => self.report(Err(e), ""),
                 }
             } else {

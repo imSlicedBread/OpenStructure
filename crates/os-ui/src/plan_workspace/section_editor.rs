@@ -1,6 +1,31 @@
 //! Disposable exact-input section settings and placement review.
 use super::*;
 
+impl SectionPlacementDraft {
+    pub(super) fn marker_settings(
+        &self,
+        model: &Model,
+        start: Point2,
+        end: Point2,
+    ) -> os_model::SectionViewSettings {
+        let mut settings = os_model::SectionViewSettings::new(
+            start,
+            end,
+            self.bottom_elevation,
+            self.top_elevation,
+        );
+        if let Some(phase) = model
+            .views
+            .get(&self.context.view_id)
+            .and_then(|v| v.parameters.plan)
+            .and_then(|plan| plan.target_phase)
+        {
+            settings.phase = os_model::SectionPhase::Pinned { phase };
+        }
+        settings
+    }
+}
+
 impl DesktopApp {
     pub(super) fn validate_section_editor(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.pointer.primary_down()) {
@@ -98,6 +123,31 @@ impl DesktopApp {
                     "Cut and background",
                 );
             });
+            let model = self.editor.document.model();
+            use os_model::SectionPhase;
+            let phase_label = match s.phase {
+                SectionPhase::LegacyUnphased => "All phases",
+                SectionPhase::Latest => "Latest phase",
+                SectionPhase::Pinned { phase } => model
+                    .phases
+                    .get(&phase)
+                    .map_or("Missing phase", |p| p.parameters.name.as_str()),
+            };
+            egui::ComboBox::from_label("Section phase")
+                .selected_text(phase_label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.phase, SectionPhase::LegacyUnphased, "All phases");
+                    ui.selectable_value(&mut s.phase, SectionPhase::Latest, "Latest phase");
+                    for phase in model.ordered_phases() {
+                        ui.selectable_value(
+                            &mut s.phase,
+                            SectionPhase::Pinned { phase: phase.id() },
+                            format!("Pin to {}", phase.parameters.name),
+                        );
+                    }
+                })
+                .response
+                .on_hover_text("Section phase");
             egui::Grid::new("section_exact_fields")
                 .num_columns(4)
                 .spacing(egui::vec2(8., 4.))
@@ -130,7 +180,9 @@ impl DesktopApp {
                         }
                     }
                 });
-            let valid = s.validate();
+            let valid = s
+                .validate()
+                .and_then(|()| s.phase.resolve(model).map(|_| ()));
             if let Err(e) = &valid {
                 ui.colored_label(theme::ERROR, e.to_string());
             }

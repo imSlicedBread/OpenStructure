@@ -194,7 +194,7 @@ fn dependencies(h: &mut Harness, reversed: bool) -> (Id, Id, Id) {
     model.opening_tags.insert(tag.id(), tag);
     let seed = Point2::new(0.0, 1.0);
     let faces = derive_faces(&model.room_boundary_segments(params.level).unwrap()).unwrap();
-    let signature = faces.assign_seed(seed).unwrap().key.as_signature().to_vec();
+    let signature = faces.assign_seed(seed).unwrap().key.host_signature();
     let room = os_model::Room::new(
         "core.room",
         os_model::RoomParams {
@@ -307,7 +307,7 @@ fn wall_split_dependencies_preview_commit_and_history_at_both_dpis() {
             let face = faces
                 .resolve_seed(
                     rp.seed,
-                    &FaceKey::from_signature(&rp.boundary_signature).unwrap(),
+                    &FaceKey::from_host_signature(&rp.boundary_signature).unwrap(),
                 )
                 .unwrap();
             assert_eq!(face.area_m2, 4.0);
@@ -349,6 +349,43 @@ fn wall_split_dependencies_preview_commit_and_history_at_both_dpis() {
             assert_ne!(h.app.plans.cameras[&h.view], camera);
             assert_eq!(h.app.editor.document.model(), &after);
         }
+    }
+}
+
+#[test]
+fn wall_split_preserves_mixed_room_intent_even_when_linked_entity_matches_host_uuid() {
+    let (size, scale) = PROFILES[0];
+    let mut h = Harness::new(size, scale);
+    let (_, _, room) = dependencies(&mut h, false);
+    let original = h.app.editor.document.model().clone();
+    for retain_host_wall in [false, true] {
+        let mut model = original.clone();
+        let signature = &mut model
+            .rooms
+            .get_mut(&room)
+            .unwrap()
+            .parameters
+            .boundary_signature;
+        let side = signature
+            .iter_mut()
+            .find(|(source, _)| (source.host_id() == Some(h.wall)) != retain_host_wall)
+            .unwrap();
+        side.0 = os_model::RoomBoundarySource::Linked {
+            link: Id::new(),
+            source_project: Id::new(),
+            source_entity: h.wall,
+        };
+        let accepted = model.rooms[&room].clone();
+        load(&mut h, model);
+        let draft = Draft::begin(&h.app, Mode::Split).unwrap();
+        draft.commit(&mut h.app, Point2::new(0., 0.)).unwrap();
+        assert_eq!(h.app.editor.document.model().rooms[&room], accepted);
+        assert_eq!(
+            h.app.editor.document.model().walls.len(),
+            original.walls.len() + 1
+        );
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model().rooms[&room], accepted);
     }
 }
 
@@ -1437,7 +1474,7 @@ fn fillet_room_preserves_identity_area_and_linked_ceiling_or_rejects_atomically(
         assert_eq!(after.rooms[&room], expected_room);
         assert_eq!(after.room_tags, before.room_tags);
         assert_eq!(after.ceilings, before.ceilings);
-        let key = FaceKey::from_signature(signature).unwrap();
+        let key = FaceKey::from_host_signature(signature).unwrap();
         let faces = derive_path_faces(
             &after
                 .room_boundary_paths_at_phase(level, lifecycle.created_in)
@@ -1512,7 +1549,7 @@ fn fillet_room_shared_partition_keeps_two_rooms_on_opposite_arc_sides() {
             &mut h.app.editor,
             level,
             seed,
-            faces.assign_seed(seed).unwrap().key.as_signature().to_vec(),
+            faces.assign_seed(seed).unwrap().key.host_signature(),
             Some(lifecycle.created_in),
         )
         .unwrap()
@@ -1544,10 +1581,14 @@ fn fillet_room_shared_partition_keeps_two_rooms_on_opposite_arc_sides() {
             before.rooms[&room].parameters.boundary_signature.len() + 1
         );
         assert_eq!(
-            faces.assign_seed(p.seed).unwrap().key.as_signature(),
+            &faces.assign_seed(p.seed).unwrap().key.host_signature(),
             signature
         );
-        signature.iter().find(|side| side.0 == arc).unwrap().1
+        signature
+            .iter()
+            .find(|side| side.0.host_id() == Some(arc))
+            .unwrap()
+            .1
     });
     assert_ne!(sides[0], sides[1]);
     h.app.history(false);
@@ -1728,7 +1769,7 @@ fn trim_multiple_room_tail_preserves_ceiling_and_rejects_direct_and_indirect_bre
     let faces = derive_path_faces(&before.room_boundary_paths(level).unwrap()).unwrap();
     let face = faces.assign_seed(seed).unwrap();
     assert_eq!(
-        face.key.as_signature(),
+        face.key.host_signature(),
         before.rooms[&room].parameters.boundary_signature
     );
     assert!(!face.key.as_signature().iter().any(|s| s.0 == spur_id));
@@ -1864,7 +1905,7 @@ fn close_unassigned_enclosure(with_room: bool) {
             &mut h.app.editor,
             level,
             authored_seed,
-            face.key.as_signature().to_vec(),
+            face.key.host_signature(),
             Some(lifecycle.created_in),
         )
         .unwrap();
@@ -1886,7 +1927,7 @@ fn close_unassigned_enclosure(with_room: bool) {
         model
             .rooms
             .values()
-            .all(|r| r.parameters.boundary_signature != new_face.key.as_signature())
+            .all(|r| r.parameters.boundary_signature != new_face.key.host_signature())
     );
     if with_room {
         assert_eq!(

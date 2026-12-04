@@ -351,6 +351,7 @@ fn editor_section_snapshot_captures_same_building_curtains_only() {
     let view = View::new(
         "core.view",
         ViewParams {
+            perspective: None,
             drafting: None,
             name: "Curtain section".into(),
             kind: ViewKind::Section,

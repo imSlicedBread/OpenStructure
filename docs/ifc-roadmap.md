@@ -54,9 +54,12 @@ DemolishedPhase labels and native phase references. Unassigned elements still
 inherit the earliest phase. Import verifies phase identity, order, labels,
 chronology and the hosted opening's relationship to its wall. Legacy IFC files
 without the property set receive the existing default phase catalog.
-IFC geometry represents the full model. Native target-phase views and filters
-remain outside exchange, and applying the lifecycle rules requires support for
-the OpenStructure property sets.
+The default IFC export contains the full supported model. The native writer
+also accepts an explicit phase UUID through `WallIfc::export_report_at_phase`.
+That export includes physically present occurrences, with matching host walls,
+opening voids and fillings. It retains native identities and the full phase
+catalog and reports the selected scope. Desktop and CLI export both default to
+all phases. Native view filters remain outside exchange.
 [IFC4 occurrence property sets](https://standards.buildingsmart.org/IFC/RELEASE/IFC4/FINAL/HTML/schema/ifckernel/lexical/ifcpropertyset.htm)
 
 ## Architectural grids
@@ -364,6 +367,11 @@ omitted metadata. Supported wall exchange remains IFC4, not IFC4.3.
 .\tools\cargo.ps1 run -p os-app '--' --import-ifc exchange.ifc imported.osb
 ```
 
+Add `--phase <phase-uuid>` to `--export-ifc` to export a physical snapshot for
+that project phase. The selected scope is reported as an exchange warning and
+requires `--allow-loss`. A missing or invalid phase UUID leaves the output path
+untouched.
+
 Both CLI outputs must be new paths in existing directories. Publication uses a
 same-directory temporary file and no-clobber persistence. Rejected input creates
 no output, cannot overwrite an existing file and cannot mutate an open document.
@@ -448,11 +456,13 @@ cargo fmt --all -- --check
 
 ## Desktop workflow
 
-Open **File → IFC4 wall exchange** and enter the separate `.ifc` path.
-**Export IFC…** previews the losses and requires acknowledgement. Existing IFC
-files require explicit replacement consent; a race-created destination triggers
-another confirmation. Export includes committed changes only and never changes
-the native save path or clears its dirty state.
+Open **File → IFC4 wall exchange** and enter the separate `.ifc` path. Choose
+**All phases** or a named phase for export. **Export IFC…** shows the selected
+scope and exchange warnings for acknowledgement. A document change while that
+confirmation is open requires a new export preview. Existing IFC files require
+explicit replacement consent, and a race-created destination triggers another
+confirmation. Export includes committed changes and leaves the native save
+path and dirty state unchanged.
 
 **Import IFC…** parses and regenerates a staged document before confirmation.
 If there are unsaved edits, cancel and save them first or choose **Discard and

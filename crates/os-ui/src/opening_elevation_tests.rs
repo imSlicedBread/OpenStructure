@@ -20,6 +20,70 @@ fn fixture() -> (Editor, Id, Id) {
 }
 
 #[test]
+fn pinned_elevation_places_opening_in_its_phase_and_inherits_host_demolition() {
+    let (mut e, host, view) = fixture();
+    let existing = e.document.model().existing_phase().unwrap();
+    let demolition = e.document.model().latest_phase().unwrap();
+    let mut parameters = e.document.model().views[&view].parameters.clone();
+    parameters.elevation.as_mut().unwrap().phase =
+        os_model::SectionPhase::Pinned { phase: existing };
+    e.commands(
+        "Prepare historical elevation",
+        vec![
+            Command::SetElementLifecycle {
+                element: host,
+                lifecycle: os_model::ElementLifecycle {
+                    created_in: existing,
+                    demolished_in: Some(demolition),
+                },
+            },
+            Command::UpdateView {
+                id: view,
+                parameters,
+            },
+        ],
+    )
+    .unwrap();
+    let before = e.document.model().clone();
+    let history = e.document.history_stats();
+    let mut draft =
+        OpeningDraft::begin(&e, Some(view), Some(host), Some(OpeningKind::Window), None).unwrap();
+    draft
+        .elevation_point(e.document.model(), Point2::new(6., 1.))
+        .unwrap();
+    let context = e.native_elevation_context(view).unwrap();
+    let before_drawing = e.native_drawing(view).unwrap();
+    let preview = draft.preview(&e, Some(view), Some(host)).unwrap();
+    assert_ne!(
+        preview.as_slice(),
+        before_drawing.provider_lines(context).unwrap()
+    );
+    assert_eq!(e.document.model(), &before);
+    let id = draft.apply(&mut e, Some(view), Some(host), false).unwrap();
+    let context = e.native_elevation_context(view).unwrap();
+    assert_eq!(
+        e.native_drawing(view)
+            .unwrap()
+            .provider_lines(context)
+            .unwrap(),
+        preview.as_slice()
+    );
+    assert_eq!(
+        e.document.model().element_lifecycles[&id],
+        os_model::ElementLifecycle {
+            created_in: existing,
+            demolished_in: Some(demolition),
+        }
+    );
+    assert_eq!(
+        e.document.history_stats().undo_entries,
+        history.undo_entries + 1
+    );
+    assert!(e.document.undo());
+    assert_eq!(e.document.model(), &before);
+}
+
+#[test]
 fn elevation_exact_place_edit_preview_history_and_reopen() {
     let (mut e, host, view) = fixture();
     for (kind, point) in [

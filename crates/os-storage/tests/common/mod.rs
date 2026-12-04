@@ -4,6 +4,7 @@ use serde_json::Value;
 /// Leave opaque properties and extension payloads intact.
 #[allow(dead_code)]
 pub fn current_native_headers(value: &mut Value) {
+    apply_perspective_defaults(value);
     value["opening_marks"] = serde_json::json!({});
     value["plan_graphics_rules"] = serde_json::json!({});
     value["schema_version"] = os_model::SCHEMA_VERSION.into();
@@ -267,6 +268,7 @@ pub fn reverse_wall_paths(value: &mut Value) {
 }
 #[allow(dead_code)]
 pub fn apply_wall_paths(value: &mut Value) {
+    apply_perspective_defaults(value);
     value["opening_marks"] = serde_json::json!({});
     value["plan_hidden_openings"] = serde_json::json!({});
     value["group_definitions"] = serde_json::json!({});
@@ -678,11 +680,48 @@ pub fn apply_lite_override(value: &mut Value) {
 /// Legacy wire fixtures cannot silently discard authored opening marks.
 #[allow(dead_code)]
 pub fn remove_opening_marks(value: &mut Value) {
+    remove_perspective_settings(value);
     if let Some(marks) = value.as_object_mut().unwrap().remove("opening_marks") {
         assert_eq!(
             marks,
             serde_json::json!({}),
             "legacy fixture cannot discard opening marks"
         );
+    }
+}
+
+/// Downgrade only default 3D settings when constructing a pre-91 test wire.
+#[allow(dead_code)]
+pub fn remove_perspective_settings(value: &mut Value) {
+    if let Some(views) = value["views"].as_object_mut() {
+        for view in views.values_mut() {
+            if let Some(settings) = view["parameters"]
+                .as_object_mut()
+                .unwrap()
+                .remove("perspective")
+            {
+                assert_eq!(
+                    settings,
+                    serde_json::json!({"phase":{"mode":"legacy_unphased"}}),
+                    "legacy fixtures cannot discard a saved 3D phase"
+                );
+            }
+        }
+    }
+}
+
+/// Current-schema expectations add only the frozen legacy All phase intent.
+#[allow(dead_code)]
+pub fn apply_perspective_defaults(value: &mut Value) {
+    if let Some(views) = value["views"].as_object_mut() {
+        for view in views.values_mut() {
+            if view["parameters"]["kind"] == "Perspective" {
+                view["parameters"]
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("perspective")
+                    .or_insert_with(|| serde_json::json!({"phase":{"mode":"legacy_unphased"}}));
+            }
+        }
     }
 }

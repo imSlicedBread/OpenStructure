@@ -1,5 +1,5 @@
 //! Live native opening schedules. Rows are derived; instance edits use document transactions.
-use crate::{DesktopApp, egui};
+use crate::{DesktopApp, Editor, egui};
 use os_core::{Error, Id, Result};
 use os_model::{Model, OpeningDefinition, OpeningKind, ViewKind};
 mod csv_export;
@@ -949,6 +949,12 @@ struct Row {
     width: f64,
     height: f64,
     sill: f64,
+    created_in: Id,
+    created_name: String,
+    created_order: u32,
+    demolished_in: Option<Id>,
+    demolished_name: String,
+    demolished_order: Option<u32>,
 }
 
 fn rows(model: &Model) -> Result<Vec<Row>> {
@@ -965,6 +971,21 @@ fn rows(model: &Model) -> Result<Vec<Row>> {
                 .levels
                 .get(&host.parameters.level)
                 .ok_or_else(|| Error::Invalid("Schedule host level is missing".into()))?;
+            let lifecycle = model
+                .element_lifecycle(opening.id())
+                .ok_or_else(|| Error::Invalid("Schedule opening lifecycle is missing".into()))?;
+            let created = model
+                .phases
+                .get(&lifecycle.created_in)
+                .ok_or_else(|| Error::Invalid("Schedule creation phase is missing".into()))?;
+            let demolished = lifecycle
+                .demolished_in
+                .map(|id| {
+                    model.phases.get(&id).ok_or_else(|| {
+                        Error::Invalid("Schedule demolition phase is missing".into())
+                    })
+                })
+                .transpose()?;
             Ok(Row {
                 id: opening.id(),
                 mark: model
@@ -986,6 +1007,14 @@ fn rows(model: &Model) -> Result<Vec<Row>> {
                 width: resolved.width,
                 height: resolved.height,
                 sill: resolved.sill,
+                created_in: lifecycle.created_in,
+                created_name: created.parameters.name.clone(),
+                created_order: created.parameters.order,
+                demolished_in: lifecycle.demolished_in,
+                demolished_name: demolished
+                    .map(|p| p.parameters.name.clone())
+                    .unwrap_or_default(),
+                demolished_order: demolished.map(|p| p.parameters.order),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1082,6 +1111,7 @@ fn select_quantity_row(
 fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Vec<Row>> {
     if let Some(definition) = definition {
         definition.validate()?;
+        definition.validate_phase_filters(model)?;
         os_core::ensure(
             definition.category != ScheduleCategory::RoomFinish,
             "room schedule requires room rows",
@@ -1093,9 +1123,11 @@ fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Ve
             let mut eligible = Vec::with_capacity(result.len());
             for row in result {
                 let opening = &model.openings[&row.id];
-                if filter.includes(model.phase_status(row.id, target)?)
-                    && filter.includes(model.phase_status(opening.parameters.host, target)?)
-                {
+                let host = model.phase_status(opening.parameters.host, target)?;
+                let host_eligible = filter.includes(host)
+                    || (filter == os_model::PhaseFilter::ShowNewAndDemolished
+                        && host == os_model::PhaseStatus::Existing);
+                if filter.includes(model.phase_status(row.id, target)?) && host_eligible {
                     eligible.push(row);
                 }
             }
@@ -1124,6 +1156,9 @@ fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Ve
                 ScheduleSort::Width => a.width.total_cmp(&b.width),
                 ScheduleSort::Height => a.height.total_cmp(&b.height),
                 ScheduleSort::Sill => a.sill.total_cmp(&b.sill),
+                ScheduleSort::CreatedIn => a.created_order.cmp(&b.created_order),
+                ScheduleSort::DemolishedIn => (a.demolished_order.is_none(), a.demolished_order)
+                    .cmp(&(b.demolished_order.is_none(), b.demolished_order)),
                 _ => unreachable!("validated opening sort"),
             }
             .then(a.id.cmp(&b.id))
@@ -1135,6 +1170,8 @@ fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Ve
 impl Row {
     fn matches(&self, filter: &ScheduleFilter) -> bool {
         match filter {
+            ScheduleFilter::CreatedIn { phase } => self.created_in == *phase,
+            ScheduleFilter::DemolishedIn { phase } => self.demolished_in == *phase,
             ScheduleFilter::Text {
                 field,
                 operator,
@@ -1175,12 +1212,30 @@ impl Row {
             ScheduleColumn::Height => format!("{:.3}", self.height),
             ScheduleColumn::Sill => format!("{:.3}", self.sill),
             ScheduleColumn::Id => self.id.to_string(),
+            ScheduleColumn::CreatedIn => self.created_name.clone(),
+            ScheduleColumn::DemolishedIn => self.demolished_name.clone(),
             _ => unreachable!("validated opening column"),
         }
     }
 }
 
+#[cfg(test)]
 pub(super) fn paper_table(model: &Model, id: Id) -> Result<os_render::sheet::PaperTable> {
+    paper_table_with_sources(model, id, None)
+}
+
+pub(super) fn paper_table_for_editor(
+    editor: &Editor,
+    id: Id,
+) -> Result<os_render::sheet::PaperTable> {
+    paper_table_with_sources(editor.document.model(), id, Some(editor))
+}
+
+fn paper_table_with_sources(
+    model: &Model,
+    id: Id,
+    editor: Option<&Editor>,
+) -> Result<os_render::sheet::PaperTable> {
     let definition = &model
         .schedules
         .get(&id)
@@ -1192,7 +1247,7 @@ pub(super) fn paper_table(model: &Model, id: Id) -> Result<os_render::sheet::Pap
         table.heading = schedule_heading(model, definition)?;
         return Ok(table);
     }
-    instance_table(model, id)
+    instance_table_with_sources(model, id, editor)
 }
 
 fn phase_context(model: &Model, definition: &ScheduleParams) -> Result<String> {
@@ -1228,7 +1283,16 @@ fn schedule_heading(model: &Model, definition: &ScheduleParams) -> Result<String
     ))
 }
 
+#[cfg(test)]
 fn instance_table(model: &Model, id: Id) -> Result<os_render::sheet::PaperTable> {
+    instance_table_with_sources(model, id, None)
+}
+
+fn instance_table_with_sources(
+    model: &Model,
+    id: Id,
+    editor: Option<&Editor>,
+) -> Result<os_render::sheet::PaperTable> {
     let definition = &model
         .schedules
         .get(&id)
@@ -1236,7 +1300,7 @@ fn instance_table(model: &Model, id: Id) -> Result<os_render::sheet::PaperTable>
         .parameters;
     definition.validate()?;
     let (rows, footer) = if definition.category == ScheduleCategory::RoomFinish {
-        let rooms = rooms::rows(model, definition)?;
+        let rooms = rooms::rows_with_sources(model, definition, editor)?;
         let footer = rooms::area_summary(&rooms, &definition.columns);
         let rows = rooms
             .iter()

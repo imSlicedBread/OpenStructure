@@ -1,6 +1,9 @@
 //! Keyboard and pointer input through real egui frames at both display profiles.
 use super::*;
 
+#[path = "replacement_placement_tests.rs"]
+mod replacement_placement_tests;
+
 fn key(key: egui::Key) -> egui::Event {
     egui::Event::Key {
         key,
@@ -68,6 +71,242 @@ fn preview(h: &Harness, at: egui::Pos2) -> Result<Option<OpeningPlacementPreview
         Point2::new(f64::from(at.x - rect.left()), f64::from(at.y - rect.top())),
         h.app.plans.opening_placement.as_ref().unwrap(),
     )
+}
+
+fn pinned_renovation_plan(
+    h: &mut Harness,
+    filter: os_model::PhaseFilter,
+    demolish_now: bool,
+    source: Option<Id>,
+) -> os_model::ElementLifecycle {
+    use os_model::ElementLifecycle;
+    let model = h.app.editor.document.model();
+    let target = model.latest_phase().unwrap();
+    let existing = model.existing_phase().unwrap();
+    let later = os_model::new_phase("Later work", model.phases.len() as u32);
+    let end = Some(if demolish_now { target } else { later.id() });
+    let mut view = model.views[&h.view].parameters.clone();
+    let plan = view.plan.as_mut().unwrap();
+    plan.target_phase = Some(target);
+    plan.phase_filter = filter;
+    let host = ElementLifecycle {
+        created_in: existing,
+        demolished_in: end,
+    };
+    let mut commands = vec![
+        Command::AddPhase(later),
+        Command::SetElementLifecycle {
+            element: h.wall,
+            lifecycle: host,
+        },
+        Command::UpdateView {
+            id: h.view,
+            parameters: view,
+        },
+    ];
+    if let Some(element) = source {
+        commands.push(Command::SetElementLifecycle {
+            element,
+            lifecycle: host,
+        });
+    }
+    h.app
+        .editor
+        .commands("Pin renovation plan", commands)
+        .unwrap();
+    h.settle();
+    ElementLifecycle {
+        created_in: target,
+        demolished_in: end,
+    }
+}
+
+#[test]
+fn earlier_phase_click_draw_and_exact_copy_share_preview_lifecycle_and_one_undo() {
+    for (size, scale) in PROFILES {
+        for (kind, draw, copy) in [
+            (OpeningKind::Door, false, false),
+            (OpeningKind::Window, true, false),
+            (OpeningKind::Door, false, true),
+        ] {
+            let (mut h, source) = if copy {
+                let (h, id) = Harness::movable(kind, false, false, size, scale);
+                (h, Some(id))
+            } else {
+                (Harness::new(size, scale), None)
+            };
+            let lifecycle =
+                pinned_renovation_plan(&mut h, os_model::PhaseFilter::ShowAll, false, source);
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            if let Some(id) = source {
+                h.app.begin_opening_copy(id);
+                h.frame(vec![]);
+                enter_width(&mut h, "1.25");
+                h.text_click("Exact position");
+                h.text_click("From end");
+                enter_clearance(&mut h, "0.625");
+                h.text_click("Lock clearance");
+            } else if draw {
+                h.begin_width(kind);
+            } else {
+                h.begin(kind);
+                h.text_click("Number on placement");
+                h.text_click("Tag on placement");
+            }
+            let at = h.width_point(5.5);
+            if draw {
+                let start = h.width_point(4.1);
+                h.hover(start);
+                h.frame(vec![button(start, true)]);
+            }
+            h.hover(at);
+            let candidate = preview(&h, at).unwrap().unwrap();
+            assert!(candidate.message.is_none(), "{:?}", candidate.message);
+            assert_eq!(candidate.lifecycle, Some(lifecycle));
+            assert!(h.preview_lines() > 0);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            if draw {
+                h.frame(vec![button(at, false)]);
+            } else {
+                h.click(at);
+            }
+            h.settle();
+            let id = h.app.selected.unwrap();
+            let after = h.app.editor.document.model().clone();
+            assert_eq!(after.element_lifecycles[&id], lifecycle);
+            let context = h.app.editor.native_plan_context(h.view).unwrap();
+            let drawing = h.app.editor.native_drawing(h.view).unwrap();
+            assert!(
+                drawing
+                    .provider_lines(context)
+                    .unwrap()
+                    .iter()
+                    .any(|line| line.entity == id)
+            );
+            if let Some(source) = source {
+                assert_ne!(id, source);
+                assert_eq!(
+                    after.element_lifecycles[&source],
+                    before.element_lifecycles[&source]
+                );
+                assert_ne!(after.element_lifecycles[&source], lifecycle);
+                assert_eq!(
+                    after.opening_clearances.get(&id).copied(),
+                    candidate.clearance
+                );
+                assert!(candidate.clearance.is_some());
+            } else if !draw {
+                assert!(after.opening_mark(id).is_some());
+                assert!(
+                    drawing
+                        .opening_tags(context)
+                        .unwrap()
+                        .iter()
+                        .any(|tag| tag.opening == id && tag.diagnostic.is_none())
+                );
+            }
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+            h.app.history(true);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &after);
+        }
+    }
+}
+
+#[test]
+fn earlier_phase_hidden_opening_and_demolished_host_reject_before_commit() {
+    use os_model::PhaseFilter;
+    for (size, scale) in PROFILES {
+        for (filter, demolish_now, message) in [
+            (PhaseFilter::ShowExisting, false, "change the filter"),
+            (PhaseFilter::ShowDemolished, true, "Choose a wall"),
+        ] {
+            let mut h = Harness::new(size, scale);
+            pinned_renovation_plan(&mut h, filter, demolish_now, None);
+            h.begin(OpeningKind::Door);
+            let at = h.width_point(5.5);
+            h.hover(at);
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            let diagnostic = preview(&h, at).unwrap().unwrap().message.unwrap();
+            assert!(diagnostic.contains(message));
+            assert!(h.has_text(&format!("Cannot place: {diagnostic}")));
+            h.click(at);
+            assert!(h.app.status.contains(message), "{}", h.app.status);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+        }
+    }
+}
+
+#[test]
+fn first_phase_placement_is_existing_and_latest_or_unpinned_uses_document_default() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let model = h.app.editor.document.model();
+        let first = model.existing_phase().unwrap();
+        let latest = model.latest_phase().unwrap();
+        let host = os_model::ElementLifecycle {
+            created_in: first,
+            demolished_in: None,
+        };
+        h.app
+            .editor
+            .command(
+                "Existing wall",
+                Command::SetElementLifecycle {
+                    element: h.wall,
+                    lifecycle: host,
+                },
+            )
+            .unwrap();
+        for target in [Some(first), Some(latest), None] {
+            let mut parameters = h.app.editor.document.model().views[&h.view]
+                .parameters
+                .clone();
+            let plan = parameters.plan.as_mut().unwrap();
+            plan.target_phase = target;
+            plan.phase_filter = if target == Some(first) {
+                os_model::PhaseFilter::ShowExisting
+            } else {
+                os_model::PhaseFilter::ShowAll
+            };
+            h.app
+                .editor
+                .command(
+                    "Plan phase",
+                    Command::UpdateView {
+                        id: h.view,
+                        parameters,
+                    },
+                )
+                .unwrap();
+            h.settle();
+            h.begin(OpeningKind::Door);
+            let at = h.width_point(5.5);
+            h.hover(at);
+            let candidate = preview(&h, at).unwrap().unwrap();
+            assert!(candidate.message.is_none(), "{:?}", candidate.message);
+            assert_eq!(candidate.lifecycle, (target == Some(first)).then_some(host));
+            h.click(at);
+            h.settle();
+            let id = h.app.selected.unwrap();
+            let placed = h.app.editor.document.model().element_lifecycles[&id];
+            assert_eq!(placed.created_in, target.unwrap_or(latest));
+            assert_eq!(placed.demolished_in, None);
+            h.frame(vec![escape()]);
+            h.app.history(false);
+            h.settle();
+        }
+    }
 }
 
 fn commit_and_history(h: &mut Harness, width: f64, pin: Option<f64>) -> Id {

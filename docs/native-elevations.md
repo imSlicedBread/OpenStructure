@@ -5,13 +5,34 @@ Model schema 64 adds `ViewKind::Elevation` and strict, versioned
 `Left`/`Right` side, and finite, ordered station/project-elevation crop bounds.
 Schema 63→64 advances native headers without changing opaque metadata. Legacy
 documents containing an elevation field (even null) or kind are rejected as
-ambiguous. Native full-model providers now require API 56/schema 75; generic API 2
+ambiguous. Current full-model providers require API 75/schema 95; generic API 2
 and container 2 are unchanged.
 
 Select a native straight wall in plan, then choose **Wall elevation → View left
 side / View right side**. The saved elevation is available in the named-view
 picker. Use **Fit elevation**, drag to pan, and scroll to zoom. **Elevation crop**
 edits the persisted horizontal/vertical bounds and viewed side with one Apply.
+
+## Phase-specific elevations
+
+The elevation settings offer **All phases**, **Latest phase**, or a named
+project phase. Creating a linked elevation from a pinned plan carries over its
+phase. Existing elevations migrate to All phases. The phase is saved with the
+view and edits to it are undoable.
+
+A scoped elevation shows the host, its physical apertures, and their panels for
+the chosen phase. A view and its linked sheet/PDF use the same geometry and
+exclude dimensions whose opening witnesses are absent. If the host is outside
+the selected phase, the view is empty. To inspect openings that share a wall
+station across phases, choose the phase whose assembly you want to see.
+
+Placing a new door or window in a scoped elevation uses its chosen phase and
+inherits the host's demolition phase when assigned.
+
+The schema 89 elevation and phase regression run passed 47 tests, including
+phase selection at 1280×800 / 100% and 1000×650 / 150%, a pinned elevation
+placement and undo, and preservation of the replacement aperture and its
+dimension witnesses in the matching phase.
 
 ## Coordinate and host contract
 
@@ -232,9 +253,9 @@ save/reopen, stale inputs, crop/picking and exact sheet/PDF vector parity.
 
 `ViewKind::Facade` is distinct from the wall-local `Elevation` above. Choose
 **Place facade** in the named-view picker while a plan is active, pick two baseline
-points, review viewer side, station
-and absolute-elevation crop, and near/far depth, then **Apply facade**. One AddView
-transaction saves version-1 settings and creates the linked plan marker, whose
+points, review viewer side, phase, station and absolute-elevation crop, and
+near/far depth, then **Apply facade**. One AddView transaction saves version-2
+settings and creates the linked plan marker, whose
 identity is the view UUID. **Facade settings** applies edits with one UpdateView.
 The persisted origin and horizontal unit axis are world-oriented: reversing or
 moving a wall never changes them. Left observes from the axis's positive left
@@ -250,6 +271,17 @@ selection. Crop and depth constrain both original candidate edges and occluders;
 clipping does not invent cut edges. The existing single-host Elevation coordinate,
 opening-edit and associative-dimension contracts are unchanged; those authoring
 tools are not added to Facade views.
+
+**Facade settings** saves **All phases**, **Latest phase**, or a named phase.
+A facade created from a pinned plan inherits that phase. Existing facades
+migrate to All phases. A physical phase controls apertures, framed panels,
+wall joins, slabs, roofs and occlusion on the canvas and linked sheets/PDF.
+All six facade geometry tests passed, including same-station window
+replacement, temporary foreground occlusion, and phase-dependent rejection of
+unsupported native elements.
+The four schema 90 desktop facade regressions passed, including phase
+inheritance and editing at both DPI profiles, linked sheet/PDF refresh after
+a phase change, and stale worker rejection.
 
 Baseline and settings drafts do not mutate model, history or 3D. Baseline preview
 shows the direction and volume in plan; settings preview shows the crop frame

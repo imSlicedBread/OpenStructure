@@ -337,7 +337,7 @@ pub(super) fn fixture(h: &mut Harness) -> (Model, Bay) {
             ceiling_material: None,
             level: model.walls[&bottom].parameters.level,
             seed: Point2::new(0.0, 1.0),
-            boundary_signature: face.key.as_signature().to_vec(),
+            boundary_signature: face.key.host_signature(),
         },
     );
     let room_id = room.id();

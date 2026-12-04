@@ -7,7 +7,8 @@ use crate::{
     },
 };
 use os_core::{Id, Point2, Result, ensure};
-use os_model::{ElevationSide, FacadeViewSettings, FloorParams, Model, RoofParams};
+use os_model::{ElevationSide, FacadeViewSettings, FloorParams, Model, PhaseStatus, RoofParams};
+use std::collections::BTreeSet;
 
 pub struct FacadeSnapshot {
     volume: FacadeVolume,
@@ -17,6 +18,50 @@ pub struct FacadeSnapshot {
 }
 impl FacadeSnapshot {
     pub fn capture(model: &Model, marker_level: Id, settings: FacadeViewSettings) -> Result<Self> {
+        Self::capture_with_scope(model, marker_level, settings, None)
+    }
+
+    /// Capture a facade with the physical geometry and occlusion of one project phase.
+    pub fn capture_at_phase(
+        model: &Model,
+        marker_level: Id,
+        settings: FacadeViewSettings,
+        phase: Id,
+    ) -> Result<Self> {
+        ensure(
+            model.phases.contains_key(&phase),
+            "facade target phase is missing",
+        )?;
+        let mut members = BTreeSet::new();
+        for &id in model
+            .walls
+            .keys()
+            .chain(model.openings.keys())
+            .chain(model.floors.keys())
+            .chain(model.roofs.keys())
+            .chain(model.curtain_systems.keys())
+            .chain(model.columns.keys())
+            .chain(model.casework.keys())
+            .chain(model.ceilings.keys())
+            .chain(model.stairs.keys())
+            .chain(model.ramps.keys())
+        {
+            if matches!(
+                model.phase_status(id, phase)?,
+                PhaseStatus::Existing | PhaseStatus::New | PhaseStatus::Temporary
+            ) {
+                members.insert(id);
+            }
+        }
+        Self::capture_with_scope(model, marker_level, settings, Some(&members))
+    }
+
+    fn capture_with_scope(
+        model: &Model,
+        marker_level: Id,
+        settings: FacadeViewSettings,
+        members: Option<&BTreeSet<Id>>,
+    ) -> Result<Self> {
         settings.validate()?;
         let level = model
             .levels
@@ -36,6 +81,7 @@ impl FacadeSnapshot {
             near: settings.near_depth,
             far: settings.far_depth,
         };
+        let included = |id| members.is_none_or(|ids| ids.contains(&id));
         volume.validate()?;
         let in_building = |id: Id| {
             model
@@ -51,42 +97,42 @@ impl FacadeSnapshot {
                 model
                     .curtain_systems
                     .values()
-                    .any(|e| in_building(e.parameters.level)),
+                    .any(|e| included(e.id()) && in_building(e.parameters.level)),
                 "curtain systems",
             ),
             (
                 model
                     .columns
                     .values()
-                    .any(|e| in_building(e.parameters.level)),
+                    .any(|e| included(e.id()) && in_building(e.parameters.level)),
                 "columns",
             ),
             (
                 model
                     .casework
                     .values()
-                    .any(|e| in_building(e.parameters.level)),
+                    .any(|e| included(e.id()) && in_building(e.parameters.level)),
                 "casework",
             ),
             (
                 model
                     .ceilings
                     .values()
-                    .any(|e| in_building(e.parameters.level)),
+                    .any(|e| included(e.id()) && in_building(e.parameters.level)),
                 "ceilings",
             ),
             (
                 model
                     .stairs
                     .values()
-                    .any(|e| in_building(e.parameters.lower_level)),
+                    .any(|e| included(e.id()) && in_building(e.parameters.lower_level)),
                 "stairs/railings",
             ),
             (
                 model
                     .ramps
                     .values()
-                    .any(|e| in_building(e.parameters.lower_level)),
+                    .any(|e| included(e.id()) && in_building(e.parameters.lower_level)),
                 "ramps",
             ),
         ] {
@@ -107,7 +153,7 @@ impl FacadeSnapshot {
         for wall in model
             .walls
             .values()
-            .filter(|w| in_building(w.parameters.level))
+            .filter(|w| included(w.id()) && in_building(w.parameters.level))
         {
             let p = model.resolve_wall(wall.id())?.parameters;
             ensure(
@@ -121,7 +167,7 @@ impl FacadeSnapshot {
             let pad = model
                 .openings
                 .values()
-                .filter(|o| o.parameters.host == wall.id())
+                .filter(|o| o.parameters.host == wall.id() && included(o.id()))
                 .map(|o| {
                     model.resolve_opening(&o.parameters).map(|o| {
                         o.width
@@ -156,7 +202,12 @@ impl FacadeSnapshot {
             if !intersects(volume, &ring, z, z + p.height) {
                 continue;
             }
-            let assembly = ElevationSnapshot::capture(model, wall.id(), volume.left_side)?;
+            let assembly = match members {
+                Some(members) => {
+                    ElevationSnapshot::capture_scoped(model, wall.id(), volume.left_side, members)?
+                }
+                None => ElevationSnapshot::capture(model, wall.id(), volume.left_side)?,
+            };
             budget = budget.saturating_add(assembly.triangle_bound());
             check_budget(budget)?;
             snapshot.walls.push(assembly);
@@ -164,7 +215,7 @@ impl FacadeSnapshot {
         for floor in model
             .floors
             .values()
-            .filter(|f| in_building(f.parameters.level))
+            .filter(|f| included(f.id()) && in_building(f.parameters.level))
         {
             let p = &floor.parameters;
             let z = model.levels[&p.level].parameters.elevation + p.top_offset;
@@ -178,7 +229,7 @@ impl FacadeSnapshot {
         for roof in model
             .roofs
             .values()
-            .filter(|r| in_building(r.parameters.level))
+            .filter(|r| included(r.id()) && in_building(r.parameters.level))
         {
             let p = &roof.parameters;
             let z = model.levels[&p.level].parameters.elevation;

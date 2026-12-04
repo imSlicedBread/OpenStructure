@@ -1,6 +1,6 @@
 use os_core::{Id, Point2};
 use os_document::{Command, Document};
-use os_geometry::plan::PlanRole;
+use os_geometry::{elevation::MAX_ELEVATION_TRIANGLES, plan::PlanRole};
 use os_model::*;
 use os_ui::Editor;
 
@@ -164,7 +164,9 @@ fn section_projection_columns_casework_cuts_and_off_volume_budget() {
         ids.push(c.id());
         commands.push(Command::AddCasework(c));
     }
-    for i in 0..342 {
+    // Only the four non-edge-on triangles of an axis-aligned column count.
+    let columns_to_exceed_budget = MAX_ELEVATION_TRIANGLES / 4 + 1;
+    for i in 0..columns_to_exceed_budget {
         commands.push(Command::AddColumn(column(level, 100. + i as f64, 100.)));
     }
     e.commands("Components", commands).unwrap();
@@ -189,7 +191,7 @@ fn section_projection_columns_casework_cuts_and_off_volume_budget() {
             .iter()
             .all(|f| [ids[0], ids[2]].contains(&f.entity))
     );
-    let commands = (0..342)
+    let commands = (0..columns_to_exceed_budget)
         .map(|_| Command::AddColumn(column(level, 4., -1.)))
         .collect();
     e.commands("Exceed projection budget", commands).unwrap();

@@ -152,6 +152,34 @@ impl FramedGlass {
     }
 }
 
+pub(super) struct Fittings<'a> {
+    pub(super) a: &'a mut Assembly,
+    pub(super) level: Id,
+    pub(super) bay: &'static str,
+}
+
+impl Fittings<'_> {
+    // Members in a repeated family share one editable casework type.
+    pub(super) fn members(
+        &mut self,
+        label: &str,
+        material: Id,
+        size: [f64; 3],
+        positions: &[[f64; 3]],
+    ) {
+        let name = format!("{} / {label}", self.bay);
+        let ty = joinery_type(self.a, &name, size, material);
+        for (i, &[x, y, z]) in positions.iter().enumerate() {
+            let instance = if positions.len() == 1 {
+                name.clone()
+            } else {
+                format!("{name} {}", i + 1)
+            };
+            joinery(self.a, &instance, self.level, ty, p(x, y), z, 0.0);
+        }
+    }
+}
+
 pub(super) fn joinery_type(a: &mut Assembly, name: &str, size: [f64; 3], material: Id) -> Id {
     let [width, depth, height] = size;
     let ty = CaseworkType::new(

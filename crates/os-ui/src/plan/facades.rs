@@ -31,16 +31,30 @@ impl Snapshot {
     }
 }
 impl Editor {
+    pub(crate) fn capture_facade(
+        &self,
+        level: Id,
+        settings: FacadeViewSettings,
+    ) -> Result<os_geometry::facade::FacadeSnapshot> {
+        use os_geometry::facade::FacadeSnapshot;
+        let model = self.document.model();
+        match settings.resolve_phase(model)? {
+            Some(phase) => FacadeSnapshot::capture_at_phase(model, level, settings, phase),
+            None => FacadeSnapshot::capture(model, level, settings),
+        }
+    }
+
     pub fn create_facade_view(
         &mut self,
         name: &str,
         level: Id,
         settings: FacadeViewSettings,
     ) -> Result<Id> {
-        os_geometry::facade::FacadeSnapshot::capture(self.document.model(), level, settings)?;
+        self.capture_facade(level, settings)?;
         let view = View::new(
             "core.view",
             ViewParams {
+                perspective: None,
                 drafting: None,
                 name: name.into(),
                 kind: ViewKind::Facade,
@@ -102,11 +116,7 @@ impl Editor {
         let p = &self.document.model().views[&id].parameters;
         Ok(Snapshot {
             context,
-            geometry: os_geometry::facade::FacadeSnapshot::capture(
-                self.document.model(),
-                p.level.unwrap(),
-                p.facade.unwrap(),
-            )?,
+            geometry: self.capture_facade(p.level.unwrap(), p.facade.unwrap())?,
         })
     }
 }

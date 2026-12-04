@@ -717,6 +717,33 @@ fn section_sheets_export_linked_cut_lines_and_reopen_in_source_view_space() {
     assert!(pdf.starts_with(b"%PDF-1.4"));
 
     let directory = tempfile::tempdir().unwrap();
+    let model = app.editor.document.model();
+    let earlier = model.ordered_phases()[0].id();
+    let pinned = os_model::SectionPhase::Pinned { phase: earlier };
+    let mut params = model.views[&section].parameters.clone();
+    params.section.as_mut().unwrap().phase = pinned;
+    app.editor
+        .command(
+            "Pin linked section",
+            Command::UpdateView {
+                id: section,
+                parameters: params,
+            },
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.plans.poll(&app.editor);
+        if app.plans.ready() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let pinned_page = app.sheet_page().unwrap();
+    assert!(clipped_paths(&pinned_page) < clipped_paths(&page));
+    let pinned_pdf = pinned_page.to_pdf().unwrap();
+    assert_ne!(pdf, pinned_pdf);
     let project = directory.path().join("section-sheet.osb");
     app.editor.save(&project).unwrap();
     app.editor.open(&project).unwrap();
@@ -730,7 +757,16 @@ fn section_sheets_export_linked_cut_lines_and_reopen_in_source_view_space() {
         std::thread::yield_now();
     }
     let reopened_page = app.sheet_page().unwrap();
-    assert_eq!(clipped_paths(&reopened_page), clipped_paths(&page));
+    assert_eq!(
+        app.editor.document.model().views[&section]
+            .parameters
+            .section
+            .unwrap()
+            .phase,
+        pinned
+    );
+    assert_eq!(clipped_paths(&reopened_page), clipped_paths(&pinned_page));
+    assert_eq!(reopened_page.to_pdf().unwrap(), pinned_pdf);
     assert!(reopened_page.to_pdf().unwrap().starts_with(b"%PDF-1.4"));
 
     let mut multiple = app.editor.document.model().sheets[&sheet_id]

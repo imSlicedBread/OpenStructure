@@ -74,6 +74,7 @@ fn schema_36_migration_adds_the_stair_map_and_advances_native_headers() {
 
 fn schema_59_without_railings() -> Value {
     let mut value = serde_json::to_value(Model::new("Schema 59")).unwrap();
+    migration_test_common::remove_perspective_settings(&mut value);
     let object = value.as_object_mut().unwrap();
     object.remove("railings");
     object.remove("railing_types");

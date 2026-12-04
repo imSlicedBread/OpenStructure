@@ -3,7 +3,11 @@ use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: u32 = 86;
+pub const SCHEMA_VERSION: u32 = 95;
+mod project_links;
+pub use project_links::*;
+mod project_link_mapping;
+pub use project_link_mapping::*;
 mod groups;
 pub use groups::*;
 mod drafting;
@@ -27,6 +31,7 @@ pub use opening_lengths::*;
 mod opening_marks;
 pub use opening_marks::validate_opening_mark;
 mod opening_clearances;
+mod opening_conflicts;
 pub use opening_clearances::*;
 mod wall_path;
 pub use wall_path::*;
@@ -59,6 +64,8 @@ mod sheets;
 pub use sheets::*;
 mod sections;
 pub use sections::*;
+mod perspectives;
+pub use perspectives::*;
 mod elevations;
 mod facades;
 pub use elevations::*;
@@ -171,6 +178,9 @@ pub fn legacy_surface_color(id: Id) -> [u8; 3] {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewParams {
+    /// Standalone 3D phase intent; required only for Perspective views.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perspective: Option<PerspectiveViewSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drafting: Option<DraftingViewSettings>,
     pub name: String,
@@ -189,8 +199,24 @@ pub struct ViewParams {
     pub facade: Option<FacadeViewSettings>,
 }
 impl ViewParams {
+    pub fn perspective(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: ViewKind::Perspective,
+            perspective: Some(PerspectiveViewSettings::default()),
+            level: None,
+            settings_revision: 0,
+            drafting: None,
+            plan: None,
+            section: None,
+            elevation: None,
+            facade: None,
+        }
+    }
+
     pub fn drafting(name: impl Into<String>) -> Self {
         Self {
+            perspective: None,
             name: name.into(),
             kind: ViewKind::Drafting,
             level: None,
@@ -211,6 +237,7 @@ impl ViewParams {
 
     pub fn floor_plan(name: impl Into<String>, level: Id) -> Self {
         Self {
+            perspective: None,
             drafting: None,
             name: name.into(),
             kind: ViewKind::Plan,
@@ -223,6 +250,22 @@ impl ViewParams {
         }
     }
     pub fn validate(&self) -> Result<()> {
+        if self.kind == ViewKind::Perspective {
+            ensure(self.perspective.is_some(), "perspective settings missing")?;
+            return ensure(
+                self.level.is_none()
+                    && self.plan.is_none()
+                    && self.section.is_none()
+                    && self.drafting.is_none()
+                    && self.elevation.is_none()
+                    && self.facade.is_none(),
+                "Perspective view cannot have a level or other typed view settings",
+            );
+        }
+        ensure(
+            self.perspective.is_none(),
+            "perspective settings require a Perspective view",
+        )?;
         if self.kind == ViewKind::Drafting {
             ensure(
                 self.level.is_none()
@@ -295,11 +338,11 @@ impl ViewParams {
             (ViewKind::Section, Some(_), _) => Err(os_core::Error::Invalid(
                 "plan settings cannot be attached to a Section view".into(),
             )),
-            (ViewKind::Perspective, None, None) => Ok(()),
-            (ViewKind::Elevation | ViewKind::Facade | ViewKind::Drafting, _, _) => unreachable!(),
-            (ViewKind::Perspective, _, _) => Err(os_core::Error::Invalid(
-                "model-view settings cannot be attached to a Perspective view".into(),
-            )),
+            (
+                ViewKind::Perspective | ViewKind::Elevation | ViewKind::Facade | ViewKind::Drafting,
+                _,
+                _,
+            ) => unreachable!(),
         }
     }
     /// New/edited views must be usable. Loaded legacy unassigned/unnamed views
@@ -404,6 +447,8 @@ pub type View = Entity<ViewParams>;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_links: BTreeMap<Id, ProjectLink>,
     pub group_definitions: BTreeMap<Id, GroupDefinition>,
     pub group_instances: BTreeMap<Id, GroupInstance>,
     pub text_notes: BTreeMap<Id, TextNote>,
@@ -495,24 +540,12 @@ impl Model {
                 building: building.id(),
             },
         );
-        let view = View::new(
-            "core.view",
-            ViewParams {
-                drafting: None,
-                facade: None,
-                elevation: None,
-                name: "3D".into(),
-                kind: ViewKind::Perspective,
-                level: None,
-                settings_revision: 0,
-                plan: None,
-                section: None,
-            },
-        );
+        let view = View::new("core.view", ViewParams::perspective("3D"));
         let existing_phase = new_phase("Existing", 0);
         let new_construction_phase = new_phase("New Construction", 1);
         Self {
             schema_version: SCHEMA_VERSION,
+            project_links: BTreeMap::new(),
             group_definitions: BTreeMap::new(),
             group_instances: BTreeMap::new(),
             text_notes: BTreeMap::new(),
@@ -603,6 +636,8 @@ impl Model {
                 }
             };
         }
+        check_map!(project_links, "core.project_link");
+        project_links::validate(self)?;
         check_map!(sites, "core.site");
         check_map!(group_definitions, "core.group_definition");
         check_map!(group_instances, "core.group_instance");
@@ -850,6 +885,18 @@ impl Model {
         }
         for e in self.views.values() {
             e.parameters.validate()?;
+            if let Some(section) = e.parameters.section {
+                section.phase.resolve(self)?;
+            }
+            if let Some(elevation) = e.parameters.elevation {
+                elevation.resolve_phase(self)?;
+            }
+            if let Some(facade) = e.parameters.facade {
+                facade.resolve_phase(self)?;
+            }
+            if let Some(perspective) = e.parameters.perspective {
+                perspective.resolve_phase(self)?;
+            }
             if let Some(phase) = e.parameters.plan.and_then(|plan| plan.target_phase) {
                 ensure(
                     self.phases.contains_key(&phase),

@@ -224,6 +224,140 @@ fn wall_set_move_preview_commit_undo_preserves_openings_tags_and_dimensions() {
 }
 
 #[test]
+fn wall_set_move_previews_and_commits_same_station_replacements_in_each_phase() {
+    for (size, scale) in PROFILES {
+        for show_replacement in [false, true] {
+            let mut h = Harness::new(size, scale);
+            let mut model = h.app.editor.document.model().clone();
+            let host = h.wall;
+            let companion = add_wall(&mut model, host, Point2::new(-1., 2.), Point2::new(1., 2.));
+            let existing = model.existing_phase().unwrap();
+            let demolition = model.latest_phase().unwrap();
+            let replacement = os_model::new_phase("Replacement", 2);
+            let later = replacement.id();
+            model.phases.insert(later, replacement);
+            model.element_lifecycles.remove(&host);
+            let door = legacy_door(host);
+            let mut parameters = door.parameters.clone();
+            parameters.definition = OpeningDefinition::Legacy {
+                kind: OpeningKind::Window,
+                width: 0.6,
+                height: 1.4,
+                sill: 0.65,
+            };
+            let window = Opening::new("core.opening", parameters);
+            let ids = [door.id(), window.id()];
+            for (opening, created_in, demolished_in) in
+                [(door, existing, Some(demolition)), (window, later, None)]
+            {
+                model.element_lifecycles.insert(
+                    opening.id(),
+                    os_model::ElementLifecycle {
+                        created_in,
+                        demolished_in,
+                    },
+                );
+                model.openings.insert(opening.id(), opening);
+            }
+            let phase = if show_replacement { later } else { existing };
+            let plan = model
+                .views
+                .get_mut(&h.view)
+                .unwrap()
+                .parameters
+                .plan
+                .as_mut()
+                .unwrap();
+            plan.target_phase = Some(phase);
+            plan.phase_filter = os_model::PhaseFilter::ShowAll;
+            load(&mut h, model.clone(), &[host, companion]);
+            let history = h.app.editor.document.history_stats();
+            h.app.plans.snaps.enabled = false;
+            h.app.begin_wall_set_move();
+            h.frame(vec![]);
+            h.click(h.point(Point2::new(0., 0.)));
+            let delta = Point2::new(0.75, 1.);
+            let destination = h.point(delta);
+            h.frame(vec![egui::Event::PointerMoved(destination)]);
+            let context = h.app.editor.native_plan_context(h.view).unwrap();
+            let painted = |a: Point2, b: Point2| {
+                let [a, b] = [a, b].map(|p| h.point(context.basis.plane_to_world(p).unwrap()));
+                h.output.shapes.iter().any(|shape| match &shape.shape {
+                    egui::Shape::LineSegment {
+                        points: [p, q],
+                        stroke,
+                    } if stroke.color == theme::ACCENT && stroke.width == 2. => {
+                        (p.distance(a) < 0.5 && q.distance(b) < 0.5)
+                            || (q.distance(a) < 0.5 && p.distance(b) < 0.5)
+                    }
+                    _ => false,
+                })
+            };
+            let candidate = h
+                .app
+                .plans
+                .wall_set_move
+                .as_ref()
+                .unwrap()
+                .candidate(delta)
+                .unwrap();
+            let moved = &candidate.model.walls[&host].parameters;
+            assert_point_near(moved.start(), Point2::new(-0.25, 1.));
+            for (id, active) in [(ids[0], !show_replacement), (ids[1], show_replacement)] {
+                let p = model
+                    .resolve_opening(&model.openings[&id].parameters)
+                    .unwrap();
+                let elevation = model.levels[&moved.level].parameters.elevation;
+                let lines =
+                    crate::opening_tools::plan_symbol(id, &p, moved, elevation, context).unwrap();
+                assert!(!lines.is_empty());
+                assert_eq!(
+                    lines.iter().all(|line| painted(line.start, line.end)),
+                    active,
+                    "preview symbol for {id} at phase {phase}"
+                );
+                // Different widths give the two right jambs distinct top-face outline segments.
+                let face_y = moved.start().y + moved.thickness / 2.;
+                let jamb = Point2::new(moved.start().x + p.offset + p.width, face_y);
+                let end = Point2::new(moved.end().x, face_y);
+                assert_eq!(
+                    painted(
+                        context.basis.world_to_plane(jamb).unwrap(),
+                        context.basis.world_to_plane(end).unwrap()
+                    ),
+                    active,
+                    "preview cut for {id} at phase {phase}"
+                );
+            }
+            assert_eq!(h.app.editor.document.model(), &model);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            h.click(destination);
+            h.settle();
+            let after = h.app.editor.document.model().clone();
+            for id in [host, companion] {
+                let start = model.walls[&id].parameters.start();
+                assert_point_near(
+                    after.walls[&id].parameters.start(),
+                    Point2::new(start.x + delta.x, start.y + delta.y),
+                );
+            }
+            assert_eq!(after.openings, model.openings);
+            assert_eq!(after.element_lifecycles, model.element_lifecycles);
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &model);
+            h.app.history(true);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &after);
+        }
+    }
+}
+
+#[test]
 fn wall_set_move_exact_metric_vector_and_join_atomicity() {
     let mut h = Harness::new(PROFILES[0].0, PROFILES[0].1);
     let mut model = h.app.editor.document.model().clone();
@@ -328,7 +462,7 @@ fn wall_set_move_translates_complete_room_and_rejects_partial_room_boundary() {
             ceiling_material: None,
             level: model.walls[&h.wall].parameters.level,
             seed,
-            boundary_signature: face.key.as_signature().to_vec(),
+            boundary_signature: face.key.host_signature(),
         },
     );
     let room_id = room.id();
@@ -365,7 +499,7 @@ fn wall_set_move_translates_complete_room_and_rejects_partial_room_boundary() {
     let moved_faces = derive_faces(&moved_segments).unwrap();
     let moved_face = moved_faces.assign_seed(Point2::new(0.6, 1.8)).unwrap();
     assert_eq!(
-        moved_face.key.as_signature(),
+        moved_face.key.host_signature(),
         candidate.model.rooms[&room_id]
             .parameters
             .boundary_signature

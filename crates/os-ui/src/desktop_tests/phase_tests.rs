@@ -124,6 +124,33 @@ fn phase_management_add_rename_adjacent_move_middle_delete_persistence_and_histo
 }
 
 #[test]
+fn phase_management_rejects_a_saved_section_pin() {
+    let mut h = Harness::new();
+    let phase = os_model::new_phase("Section only", 2);
+    let id = phase.id();
+    h.app
+        .editor
+        .command("Add phase", Command::AddPhase(phase))
+        .unwrap();
+    let mut settings =
+        os_model::SectionViewSettings::new(Point2::new(0., 0.), Point2::new(4., 0.), -1., 4.);
+    settings.phase = os_model::SectionPhase::Pinned { phase: id };
+    h.app
+        .editor
+        .create_section_view("Pinned section", h.app.active_level, settings)
+        .unwrap();
+    let before = snapshot(&h);
+    manage(&mut h);
+    h.click("3. Section only");
+    h.click("Delete phase");
+    assert!(
+        h.visible_text_rect("Invalid data: Phase is in use and cannot be deleted")
+            .is_some()
+    );
+    assert_eq!(snapshot(&h), before);
+}
+
+#[test]
 fn phase_management_rejects_first_referenced_names_capacity_and_invalid_reorder_atomically() {
     let mut h = Harness::new();
     h.click("Create wall");
@@ -138,10 +165,8 @@ fn phase_management_rejects_first_referenced_names_capacity_and_invalid_reorder_
     h.click("Move up"); // cannot move across the pinned phase
     h.click("Delete phase");
     assert!(
-        h.visible_text_rect(
-            "Invalid data: Phase is referenced by an element lifecycle or plan and cannot be deleted"
-        )
-        .is_some()
+        h.visible_text_rect("Invalid data: Phase is in use and cannot be deleted")
+            .is_some()
     );
     assert_eq!(snapshot(&h), before);
     for bad in ["", " Existing", "existing", &"x".repeat(129)] {
@@ -217,6 +242,178 @@ fn phase_management_rejects_first_referenced_names_capacity_and_invalid_reorder_
     h.click("Cancel phases");
 }
 
+fn renovation_selection(h: &mut Harness) -> (Id, Id, Id) {
+    let [wall, door, _] = elements(h);
+    let model = h.app.editor.document.model();
+    let mut host = model.walls[&wall].parameters.clone();
+    host.path.straight_start_mut().unwrap().y += 5.;
+    host.path.straight_end_mut().unwrap().y += 5.;
+    let host = os_model::Wall::new(os_walls::WALL_TYPE, host);
+    let mut window = model.openings[&door].parameters.clone();
+    window.name = "Renovation window".into();
+    window.host = host.id();
+    window.definition = os_model::OpeningDefinition::Legacy {
+        kind: os_model::OpeningKind::Window,
+        width: 0.9,
+        height: 1.,
+        sill: 0.9,
+    };
+    let window = os_model::Opening::new("core.opening", window);
+    let window_id = window.id();
+    let existing = model.existing_phase().unwrap();
+    h.app
+        .editor
+        .document
+        .execute(
+            "Renovation fixture",
+            vec![
+                Command::AddWall(host),
+                Command::AddOpening(window),
+                Command::SetElementLifecycle {
+                    element: wall,
+                    lifecycle: ElementLifecycle {
+                        created_in: existing,
+                        demolished_in: None,
+                    },
+                },
+            ],
+        )
+        .unwrap();
+    let mut model = h.app.editor.document.model().clone();
+    model.element_lifecycles.remove(&door);
+    h.app.editor.document = Document::from_model(model).unwrap();
+    h.app.select(Some(door));
+    h.app.selected_ids.insert(window_id);
+    h.app.properties_fraction = 0.8;
+    h.frame(vec![]);
+    h.click("Opening phasing");
+    h.frame(vec![]);
+    (wall, door, window_id)
+}
+
+#[test]
+fn batch_opening_lifecycle_keeps_defaults_clears_demolition_and_undoes_exactly() {
+    let mut h = Harness::new();
+    let (_, door, window) = renovation_selection(&mut h);
+    assert!(h.visible_text_rect("Current creation: Mixed").is_some());
+    assert!(
+        h.visible_text_rect("Current demolition: No demolition")
+            .is_some()
+    );
+    let before = snapshot(&h);
+    choose(&mut h, "Demolished in", "No demolition");
+    assert!(h.visible_text_rect("0 of 2 openings will change").is_some());
+    h.click("Apply opening lifecycles");
+    assert_eq!(snapshot(&h), before);
+    choose(&mut h, "Demolished in", "New Construction");
+    assert!(h.visible_text_rect("2 of 2 openings will change").is_some());
+    let after = apply_and_undo(&mut h, &before.0, "Apply opening lifecycles");
+    for id in [door, window] {
+        assert_eq!(
+            after.element_lifecycle(id).unwrap().demolished_in,
+            after.latest_phase()
+        );
+    }
+    choose(&mut h, "Demolished in", "No demolition");
+    let cleared = apply_and_undo(&mut h, &after, "Apply opening lifecycles");
+    for id in [door, window] {
+        assert_eq!(cleared.element_lifecycle(id).unwrap().demolished_in, None);
+    }
+}
+
+#[test]
+fn batch_opening_lifecycle_rejects_invalid_hosts_and_discards_stale_intent() {
+    let mut h = Harness::new();
+    let (wall, door, window) = renovation_selection(&mut h);
+    let before = snapshot(&h);
+    choose(&mut h, "Created in", "New Construction");
+    assert!(h.visible_text_rect("1 of 2 openings will change").is_some());
+    h.click("Cancel lifecycle");
+    assert_eq!(snapshot(&h), before);
+    choose(&mut h, "Created in", "New Construction");
+    let changed = apply_and_undo(&mut h, &before.0, "Apply opening lifecycles");
+    assert_eq!(
+        changed.element_lifecycle(door).unwrap().created_in,
+        changed.latest_phase().unwrap()
+    );
+
+    assert!(
+        h.visible_text_rect("Current creation: New Construction")
+            .is_some()
+    );
+    // Both would change; the newer host rejects the entire candidate.
+    choose(&mut h, "Created in", "Existing");
+    assert!(h.visible_text_rect("2 of 2 openings will change").is_some());
+    assert!(
+        h.visible_text_rect("Invalid data: hosted opening cannot be created before its wall")
+            .is_some()
+    );
+    let rejected = snapshot(&h);
+    h.click("Apply opening lifecycles");
+    assert_eq!(snapshot(&h), rejected);
+    h.frame(vec![
+        key(egui::Key::Escape, egui::Modifiers::NONE),
+        key(egui::Key::Z, egui::Modifiers::COMMAND),
+    ]);
+    assert_eq!(snapshot(&h), rejected);
+    assert!(h.visible_text_rect("0 of 2 openings will change").is_some());
+    choose(&mut h, "Demolished in", "New Construction");
+    h.app
+        .editor
+        .document
+        .execute(
+            "External edit",
+            vec![Command::RenameProject("Revision".into())],
+        )
+        .unwrap();
+    h.frame(vec![]);
+    assert!(h.visible_text_rect("0 of 2 openings will change").is_some());
+    h.app.editor.document = Document::from_model(h.app.editor.document.model().clone()).unwrap();
+    h.frame(vec![]);
+    choose(&mut h, "Demolished in", "New Construction");
+    let revision = h.app.editor.document.revision();
+    h.app.editor.document = Document::from_model(h.app.editor.document.model().clone()).unwrap();
+    assert_eq!(h.app.editor.document.revision(), revision);
+    h.frame(vec![]);
+    assert!(h.visible_text_rect("0 of 2 openings will change").is_some());
+    choose(&mut h, "Demolished in", "New Construction");
+    h.app.selected_ids.remove(&window);
+    h.app.selected_ids.insert(wall);
+    h.frame(vec![]);
+    assert!(h.visible_text_rect("Opening phasing").is_none());
+    assert!(h.app.batch_lifecycle.is_none());
+}
+
+#[test]
+fn batch_clear_preserves_an_unchanged_implicit_opening() {
+    let mut h = Harness::new();
+    let (_, door, window) = renovation_selection(&mut h);
+    let phase = h.app.editor.document.model().latest_phase().unwrap();
+    h.app
+        .editor
+        .document
+        .execute(
+            "Demolish window",
+            vec![Command::SetElementLifecycle {
+                element: window,
+                lifecycle: ElementLifecycle {
+                    created_in: phase,
+                    demolished_in: Some(phase),
+                },
+            }],
+        )
+        .unwrap();
+    h.frame(vec![]);
+    let before = h.app.editor.document.model().clone();
+    assert!(!before.element_lifecycles.contains_key(&door));
+    assert!(h.visible_text_rect("Current demolition: Mixed").is_some());
+    choose(&mut h, "Demolished in", "No demolition");
+    assert!(h.visible_text_rect("1 of 2 openings will change").is_some());
+    let after = apply_and_undo(&mut h, &before, "Apply opening lifecycles");
+    assert!(!after.element_lifecycles.contains_key(&door));
+    assert_eq!(after.element_lifecycle(window).unwrap().demolished_in, None);
+}
+
 fn elements(h: &mut Harness) -> [Id; 3] {
     h.click("Create wall");
     let wall = h.app.selected.unwrap();
@@ -249,7 +446,11 @@ fn elements(h: &mut Harness) -> [Id; 3] {
             name: "Phase room".into(),
             level: h.app.active_level,
             seed: Point2::new(1., 1.),
-            boundary_signature: vec![(wall, true), (Id::new(), true), (Id::new(), true)],
+            boundary_signature: vec![
+                (wall.into(), true),
+                (Id::new().into(), true),
+                (Id::new().into(), true),
+            ],
             floor_finish: None,
             wall_finish: None,
             ceiling_finish: None,

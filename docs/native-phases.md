@@ -17,7 +17,7 @@ legacy behavior. The generated phase IDs are deterministic per project so
 reopening an unsaved legacy file does not change identity. Strict validation
 checks phase name/identity/order bounds, lifecycle references/order, and
 explicit hosted-opening lifetimes against their wall. Generic plugin API 2 and `.osb`
-container 2 are unchanged. Current full-model native plugins require API 56/schema 75.
+container 2 are unchanged. Current full-model native plugins require API 75/schema 95.
 
 Focused evidence:
 
@@ -55,6 +55,23 @@ Invalid names, capacity, order, and element/host lifetimes leave the committed
 model, revision, and history unchanged. Validation errors remain in the current
 draft for correction.
 
+For two or more selected doors or windows, expand **Properties → Opening phasing**.
+Each field starts at **Keep** and shows its current phase, **No demolition**, or
+**Mixed**. Choose a creation or demolition phase, or choose
+**No demolition** to clear demolition. The count shows how many openings would
+change. Apply becomes available when the whole change passes phase and host
+validation. One Undo restores the batch, including implicit lifecycles.
+Cancel, Escape, or a selection, revision, or session change discards pending edits.
+The seven desktop phase tests passed, including explicit clearing, preservation
+of implicit lifecycles, atomic rejection of an opening created before its host,
+and undo/redo. The combined phase, opening schedule, and placement orientation
+run passed all 75 selected tests.
+
+Door and window placement and copy in a plan pinned to an earlier phase use
+that plan's creation phase. The preview checks the host lifetime and the
+prospective opening's visibility under the plan filter. See
+[placement in native plans](native-hosted-openings.md#placement-in-earlier-phases).
+
 Cancel phases or Escape discards the manager draft. A session/revision change
 automatically closes it and reports that its edits were discarded. The modal
 consumes keyboard input before document/plan shortcuts, including on the frame
@@ -76,6 +93,33 @@ Authoring evidence run for this increment:
 - `cargo clippy --workspace --all-features --all-targets -- -D warnings` and
   `cargo fmt --all -- --check`: passed.
 
+### Demolish from a floor plan
+
+Choose **Demolish** in a native floor plan or its split 2D/3D workspace.
+The toolbar shows the phase captured from the plan. Click a visible native
+wall, door, or window to set its demolition phase. Hover previews the
+affected count or the validation error. Escape cancels the tool, and a drag
+does not demolish or pan.
+
+Demolishing a wall includes its hosted doors and windows in one Undo step.
+Earlier demolition dates are preserved. If any hosted opening starts after
+the chosen phase, the edit is rejected as a whole so the later work can be
+resolved explicitly. Demolishing a single door or window changes its own
+lifecycle. Grouped targets require an explicit group workflow.
+
+The focused all-feature UI run passed 24 tests, including lifecycle planning,
+same-station historical replacements, filters and view changes, and click, drag, Escape, stale release
+and undo/redo through egui at 1280×800/100% and 1000×650/150%.
+
+
+Select 2–64 visible native walls, doors, or windows and choose
+**Demolish selected** to apply the same phase in one Undo step. A selected
+wall includes every hosted opening, including any already selected.
+A filtered, cropped, or stale selection leaves the whole batch unchanged.
+The 21-test demolition run passed, including mixed selections, early
+demolition dates, duplicate hosts, future-opening rejection and both
+desktop scaling profiles.
+
 ## Per-plan phase display (schema 45)
 
 Plan settings now includes Target phase and Phase filter in the existing local
@@ -93,16 +137,31 @@ uses a deliberately downgraded migrated document, not a frozen schema-44 artifac
 Before native geometry is derived, visibility includes the chosen filter's
 Existing/New/Demolished/Temporary statuses and excludes Future and
 PreviouslyDemolished. This covers walls, doors/windows, floors, stairs, roofs,
-ceilings, columns, rooms and room separators. Hidden openings are removed from
-wall cutout inputs; openings cannot outlive a hidden host in the drawing. Joins
-to hidden walls are excluded from the view geometry. Room/opening tags and
+ceilings, columns, rooms and room separators. In a displayed wall, apertures
+follow the physical phase even when a phase filter hides their symbols.
+At the demolition phase, a door or window leaves a dashed
+symbol and the plan restores the host wall across the old aperture. Show
+Demolished can draw that symbol on an existing host without drawing the wall.
+The same rule feeds plan canvas and sheet drawing. The regression
+`demolished_opening_keeps_dashed_symbol_without_cutting_existing_host` covers
+doors and windows before, during, and after demolition and checks both Show All
+and Show Demolished. The 11 focused plan and split-view regressions passed.
+Joins to hidden walls are excluded from the view geometry. Room/opening tags and
 dimensions with phase-hidden references are omitted. Grids, detail lines,
 section markers and generic plugin graphics retain their existing view behavior.
 Door and Window category switches are separate from this lifecycle filter:
 category-hidden openings keep their host-wall cutouts but omit opening symbols
-and dependent plan annotations. A phase-hidden opening still removes its host
-cutout in the view-only model. Plan category visibility does not affect saved
-schedule rows.
+and dependent plan annotations. Future and previously demolished openings leave
+the wall intact. Plan category visibility does not affect saved schedule rows.
+
+Plans and native schedules can also show **Complete** (Existing and New),
+**Existing + demolished**, or **New + demolished**. The New + demolished
+plan filter shows new and demolished doors and windows on an existing host
+while hiding the host's wall body. Opening schedules using that choice also
+include those hosted rows. The target phase still supplies physical apertures
+for visible walls.
+Six focused tests passed, including desktop selection, apply, and undo at
+1280×800/100% and 1000×650/150%, plus shared plan, schedule, and output checks.
 
 The shared `PlanDrawing` resolves subdued gray Existing, dark blue New, dashed
 muted red Demolished and dashed purple Temporary linework. Category weights are
@@ -132,13 +191,92 @@ Focused evidence for this slice:
   on rejected open, and native save/reopen.
 
 Physical room enclosure uses the plan's target phase, independent of its graphic
-Phase filter. Only Existing, New and Temporary straight walls and separators
+Phase filter. Only Existing, New and Temporary native wall paths and separators
 participate; a visibility filter cannot change room boundaries or areas. Room
 placement assigns the view's target phase in the same transaction as AddRoom.
 Reflected-ceiling-plan room associations and ceiling authoring resolve against
-that target, with a cache isolated by `(level, phase)`. Section and global 3D
-consumers remain unphased and continue to use full-model topology. Split 3D
-remains the full committed model.
+that target, with a cache isolated by `(level, phase)`. In a split view with a
+pinned plan phase, the 3D pane shows native construction physically present in
+that phase. It scopes wall cutouts and resolves room-linked ceilings at that
+phase. Walls with phase-specific apertures or joins are rebuilt from the
+document even when their unphased 3D mesh is unavailable. The plan's graphic
+phase filter does not change the 3D geometry. Saved
+sections can also show a pinned phase or the latest phase. See
+[native sections](native-sections.md).
+
+In standalone 3D, open a named view and use **View phase** to show **All phases**,
+follow **Latest phase**, or pin a named phase. Each saved Perspective view
+retains its own phase choice. Changing it is one Undo step. The active view and
+camera remain session settings. A split view follows the plan's pinned phase
+and preserves the saved standalone choice for when you return.
+Walls created through the installed Wall worker use the same native phase
+geometry as walls created with the bundled tool. The 3D pane flags unavailable
+native geometry and unresolved room-linked ceilings. Generic plugin meshes
+retain their existing visibility.
+The schema 89 geometry unit suite passed all 99 tests, including scoped join
+stations, removal of contacts with absent phase members, and elevation
+apertures and panels for historical replacements.
+The schema 89 desktop snapshot passed the installed Wall guest parity test
+for scoped wall apertures and opening panels.
+The schema 90 staging executable passed the same installed-guest test.
+
+In a pinned plan, wall Properties reports net volume and layer quantities for
+that phase. Only physically present openings deduct material and only present
+walls contribute to joins. The phase filter changes plan graphics without
+changing these quantities. Standalone and unpinned views retain the model-wide
+readouts.
+
+In **Show New**, a new wall joined to a hidden existing wall keeps its joined
+extent. The hidden member has no plan graphics, picking, or snaps, and the
+visible wall retains its exposed end outline.
+
+## Linked native projects (schema 93)
+
+Save the host project, then open **Manage → Project links**. Enter the source
+`.osb` path relative to the host file, such as `../structure.osb`, and choose
+**Review attachment**. Check the source identity, suggested phase pairs, and
+placement in host coordinates, then choose **Apply link**. Attaching, editing
+the mapping or placement, and detaching each take one Undo step.
+
+Standalone and split 3D resolve the linked project's physical geometry using
+the mapped source phase. Several host phases can share a source phase when
+the pairs follow chronological order. All phases uses the source aggregate
+view. A missing phase mapping makes the link unavailable in that view.
+Linked picks identify the source instance and element and leave the host
+selection clear.
+
+Opening or undoing a detach restores the checked source from its saved
+locator and accepted SHA-256. Missing or changed sources stay visible in
+the link list with a diagnostic. Select a saved link and use **Review reload**
+and **Apply link** to accept a changed archive from the same source project.
+After saving the host in a different folder, review the relative locator.
+
+The desktop attachment test exercises path entry, review, Apply, one-step
+undo, and source-byte preservation at 1280×800/100% and 1000×650/150%.
+Separate tests verify digest-checked restoration, distinct pick IDs for each
+instance, and mapped apertures in split 3D.
+
+Floor plans display linked native wall outlines and hosted door and window
+symbols as subdued read-only strokes. Each plan resolves its own mapped source
+phase. Wall apertures use physical presence in that source phase. The saved
+link translation and rotation align the geometry to the host plan, which applies
+its view range, crop, and wall and opening category visibility.
+
+A sheet viewport uses its owning plan’s reference graphics. The sheet canvas and
+vector PDF share those strokes and viewport clipping. If a visible link’s source
+or mapping is unavailable, the floor plan shows a diagnostic and the sheet
+requires the source to be resolved before preview or export.
+
+Acceptance covers rotated and translated links, elevation offsets, clipped
+apertures, distinct phase mappings on two viewports of one sheet, and canvas
+painting at 1280×800/100% and 1000×650/150%. The tests also check source-byte
+preservation and exclusion from host picks and snaps.
+
+Linked plan strokes stay outside host editing, picking, and snapping. Enable
+**Room Bounding** to use linked wall centerlines for host room enclosures at the
+mapped phase. Linked source schedules, controls for linked phase graphic filters,
+other linked plan categories, nested links, and linked plugin geometry remain
+open. See [linked room boundaries](native-rooms.md#room-bounding-from-linked-walls).
 
 ## Phase-aware opening and Room Finish schedules (schema 48)
 
@@ -164,6 +302,27 @@ by phase ordering each time rows are derived, while pinned identity survives
 reorder. UI, placed sheet tables and vector PDF share Room Finish rows; opening
 schedules also share eligible rows with both CSV reports.
 
+Saved Door, Window, and All opening schedules can include **Created in** and
+**Demolished in** as read-only columns. These report each opening's effective
+lifecycle. An opening with an implicit lifecycle reports the first project
+phase as its creation phase. Openings with no demolition phase have a blank
+demolition cell. The same values feed the schedule, its linked sheet table,
+vector PDF, and instance CSV.
+
+Sort by either lifecycle field to read openings in project phase order. Rows
+with no demolition phase sort last when sorting by demolition. Add a lifecycle
+filter to match a specific creation or demolition phase by its ID, or choose
+**No demolition**. These filters apply after the schedule's existing opening
+and host phase eligibility rules. A referenced phase must be removed from all
+filters before it can be deleted. Existing schedule definitions keep their
+columns, sort, and phase eligibility when opened.
+Schema 87 stores these choices. Schema 86 projects migrate by updating native
+headers. Full-model native plugins require API 67. Generic API 2 and the `.osb`
+container format are unchanged.
+Ten model and storage tests passed, covering opening-only choices, legacy
+defaults, header migration, save/reopen, and atomic rejection of deleting a
+phase referenced by a filter.
+
 Evidence: `os-model/tests/schedule_phases.rs` covers all six derived statuses,
 all five filters, pinned-vs-Latest identity and UUID resolution;
 `os-storage/tests/schedule_phases.rs` covers frozen schema-47 migration,
@@ -175,9 +334,9 @@ save/cancel/stale/undo have focused egui tests. `os-model/tests/room_boundary_ph
 and `os-geometry/tests/room_phase_enclosures.rs` cover physical topology and
 phase-keyed ceiling resolution. `os-ui/src/plan/phase_tests.rs` checks target-
 phase plan/RCP topology; `os-ui/src/opening_schedule/rooms/tests.rs` covers
-phase-filtered rows and preceding-phase demolition area. Design options and
-linked-model phase mapping remain deferred. Section/global-3D room topology is
-still unphased. P01 remains partial, not production-complete.
+phase-filtered rows and preceding-phase demolition area. Phase-scoped sections
+and 3D resolve room-linked ceilings at the selected phase. Design options and
+linked-model phase mapping remain open.
 Migrations also remain bounded by the native 64 MiB serialized-model limit;
 legacy files whose added lifecycle records exceed that limit are rejected
 atomically rather than opened in a state that cannot be saved.

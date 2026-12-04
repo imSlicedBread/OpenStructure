@@ -105,6 +105,12 @@ fn sheets_schema_thirteen_migration_preserves_native_data_through_schema_ninetee
     expected["phases"] = value["phases"].clone();
     expected["element_lifecycles"] = value["element_lifecycles"].clone();
     apply_schema_38_plan_settings(&mut expected);
+    // Schema 90 -> 91 persists the old aggregate behavior on Perspective views.
+    for view in expected["views"].as_object_mut().unwrap().values_mut() {
+        if view["parameters"]["kind"] == "Perspective" {
+            view["parameters"]["perspective"] = json!({"phase":{"mode":"legacy_unphased"}});
+        }
+    }
     expected["project"]["header"]["schema_version"] = json!(SCHEMA_VERSION);
     for map in NATIVE_MAPS {
         for entity in expected[*map].as_object_mut().unwrap().values_mut() {

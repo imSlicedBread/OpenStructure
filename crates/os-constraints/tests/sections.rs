@@ -26,6 +26,7 @@ fn model_geometry_changes_invalidate_configured_section_views() {
     let section = View::new(
         "core.view",
         ViewParams {
+            perspective: None,
             drafting: None,
             name: "Section A".into(),
             kind: ViewKind::Section,

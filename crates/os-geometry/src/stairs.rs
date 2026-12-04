@@ -11,8 +11,6 @@ use os_model::StairParams;
 /// Each side cap is triangulated in strips with shared indices. Only the outer
 /// profile is extruded: there are no internal faces or touching step solids.
 /// Work and storage are O(N): 6N+4 vertices, 12N+4 triangles, at most 1540/3076.
-/// The current section kernel rejects transverse cuts exactly coplanar with an
-/// interior riser (a coplanar patch meets a transverse region along an edge).
 pub fn stair_mesh(params: &StairParams, lower_z: f64, upper_z: f64) -> Result<Mesh> {
     let dimensions = params.dimensions(lower_z, upper_z)?;
     let n = params.riser_count as usize;
@@ -261,22 +259,28 @@ mod tests {
     }
 
     #[test]
-    fn stair_exact_riser_cut_reports_existing_coplanar_section_limitation() {
+    fn stair_exact_riser_cut_includes_the_riser_without_a_seam() {
         let mesh = stair_mesh(&params(), 0.0, 3.0).unwrap();
         assert_closed(&mesh);
-        let error = vertical_section(
+        let cut = vertical_section(
             &mesh,
             VerticalSectionPlane {
                 origin: Point2::new(1.5, 0.0),
                 direction: Point2::new(0.0, 1.0),
             },
         )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("open or non-manifold section contour")
-        );
+        .unwrap();
+        assert_eq!(cut.len(), 1);
+        assert_eq!(cut[0].kind, CutContourKind::Outer);
+        assert_eq!(cut[0].points.len(), 4);
+        for (point, (x, z)) in
+            cut[0]
+                .points
+                .iter()
+                .zip([(-0.6, 0.8), (0.6, 0.8), (0.6, 1.2), (-0.6, 1.2)])
+        {
+            assert!(point.distance(Point2::new(x, z)) < 1e-8, "{point:?}");
+        }
     }
 
     #[test]

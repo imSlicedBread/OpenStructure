@@ -135,7 +135,7 @@ fn accepted_ceiling(
             ceiling_material: None,
             level,
             seed,
-            boundary_signature: face.key.as_signature().to_vec(),
+            boundary_signature: face.key.host_signature(),
         },
     );
     let room_id = room.id();

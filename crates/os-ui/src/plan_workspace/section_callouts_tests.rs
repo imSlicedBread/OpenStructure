@@ -25,6 +25,13 @@ impl Harness {
             -10.,
             10.,
         );
+        settings.phase = if scale > 1. {
+            os_model::SectionPhase::Latest
+        } else {
+            os_model::SectionPhase::Pinned {
+                phase: app.editor.document.model().latest_phase().unwrap(),
+            }
+        };
         settings.min_station = -10.;
         settings.max_station = 10.;
         if scale > 1. {

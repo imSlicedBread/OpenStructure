@@ -47,6 +47,109 @@ fn add_window_options(h: &mut Harness, id: Id) -> (Id, Id) {
     (type_id, plain_id)
 }
 
+fn space(pressed: bool, repeat: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed,
+        repeat,
+        modifiers,
+    }
+}
+
+#[test]
+fn space_flips_only_a_valid_door_placement_or_copy_preview() {
+    for (size, scale) in PROFILES {
+        for copy in [false, true] {
+            let (mut h, target) = if copy {
+                let (mut h, source, _) =
+                    Harness::rehostable(OpeningKind::Door, false, false, false, size, scale);
+                h.app.begin_opening_copy(source);
+                h.app.plans.cameras.get_mut(&h.view).unwrap().center = Point2::new(0., 0.65);
+                h.frame(vec![]);
+                (h, Point2::new(-2., 2.))
+            } else {
+                let mut h = Harness::new(size, scale);
+                h.begin(OpeningKind::Door);
+                (h, Point2::new(-2., 0.))
+            };
+            let p = h.point(target);
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            let neutral = preview_at(&h, p);
+            assert!(neutral.message.is_none());
+            let none = egui::Modifiers::NONE;
+
+            h.hover(egui::pos2(1., 1.));
+            h.frame(vec![space(true, false, none)]);
+            h.frame(vec![space(false, false, none)]);
+            h.hover(p);
+            assert_eq!(preview_at(&h, p).parameters, neutral.parameters);
+            h.frame(vec![space(true, false, egui::Modifiers::SHIFT)]);
+            h.frame(vec![space(false, false, egui::Modifiers::SHIFT)]);
+            assert_eq!(preview_at(&h, p).parameters, neutral.parameters);
+
+            h.frame(vec![space(true, false, none)]);
+            let flipped = preview_at(&h, p);
+            assert_ne!(flipped.resolved.swing, neutral.resolved.swing);
+            assert_eq!(flipped.resolved.hinge, neutral.resolved.hinge);
+            assert_eq!(flipped.parameters.offset, neutral.parameters.offset);
+            h.frame(vec![space(true, true, none)]);
+            h.frame(vec![space(false, false, none)]);
+            assert_eq!(preview_at(&h, p).parameters, flipped.parameters);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+
+            h.frame(vec![button(p, true)]);
+            h.frame(vec![space(true, false, none), button(p, false)]);
+            h.settle();
+            let id = h.app.selected.unwrap();
+            let placed = &h.app.editor.document.model().openings[&id].parameters;
+            assert_eq!(placed.host, flipped.host);
+            assert_eq!(placed.offset, flipped.parameters.offset);
+            assert_eq!(placed.swing, flipped.resolved.swing);
+            assert_eq!(placed.hinge, flipped.resolved.hinge);
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.frame(vec![space(false, false, none)]);
+            h.frame(vec![space(true, false, none), escape()]);
+            assert!(h.app.plans.opening_placement.is_none());
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+        }
+    }
+}
+
+#[test]
+fn space_respects_exact_width_focus_and_window_placement() {
+    for (size, scale) in PROFILES {
+        for kind in KINDS {
+            let mut h = Harness::new(size, scale);
+            h.begin(kind);
+            h.text_click("Exact width");
+            let field = egui::Id::new("opening_placement_width");
+            let field_center = h.ctx.read_response(field).unwrap().rect.center();
+            h.click(field_center);
+            let p = h.point(Point2::new(-2., 0.));
+            h.hover(p);
+            assert!(h.ctx.memory(|m| m.has_focus(field)));
+            let before = preview_at(&h, p).parameters;
+            h.frame(vec![space(true, false, egui::Modifiers::NONE)]);
+            assert!(h.ctx.memory(|m| m.has_focus(field)));
+            assert_eq!(preview_at(&h, p).parameters, before);
+            if kind == OpeningKind::Window {
+                h.frame(vec![space(false, false, egui::Modifiers::NONE)]);
+                h.ctx.memory_mut(|m| m.surrender_focus(field));
+                h.frame(vec![space(true, false, egui::Modifiers::NONE)]);
+                assert_eq!(preview_at(&h, p).parameters, before);
+            }
+        }
+    }
+}
+
 #[test]
 fn door_orientation_is_preview_only_persists_across_repeats_and_commits_once() {
     for (size, scale) in PROFILES {

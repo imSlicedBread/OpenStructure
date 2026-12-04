@@ -92,6 +92,47 @@ fn schedule_phase_construction_strict_wire_and_uuid_references() {
 }
 
 #[test]
+fn opening_lifecycle_columns_sorts_and_filters_are_opt_in_and_category_checked() {
+    use os_model::{ScheduleColumn, ScheduleFilter, ScheduleSort};
+    let phase = Id::new();
+    for category in [
+        ScheduleCategory::Door,
+        ScheduleCategory::Window,
+        ScheduleCategory::All,
+        ScheduleCategory::RoomFinish,
+    ] {
+        let default = ScheduleParams::new("Lifecycle", category);
+        let opening = category != ScheduleCategory::RoomFinish;
+        for (column, sort) in [
+            (ScheduleColumn::CreatedIn, ScheduleSort::CreatedIn),
+            (ScheduleColumn::DemolishedIn, ScheduleSort::DemolishedIn),
+        ] {
+            assert!(!default.columns.contains(&column));
+            let mut p = default.clone();
+            p.columns.push(column);
+            assert_eq!(p.validate().is_ok(), opening);
+            let mut p = default.clone();
+            p.sort = sort;
+            assert_eq!(p.validate().is_ok(), opening);
+        }
+        for filter in [
+            ScheduleFilter::CreatedIn { phase },
+            ScheduleFilter::DemolishedIn { phase: Some(phase) },
+            ScheduleFilter::DemolishedIn { phase: None },
+        ] {
+            let mut p = default.clone();
+            p.filters.push(filter);
+            assert_eq!(p.validate().is_ok(), opening);
+        }
+    }
+    for kind in ["created_in", "demolished_in"] {
+        assert!(
+            serde_json::from_value::<ScheduleFilter>(serde_json::json!({"kind":kind})).is_err()
+        );
+    }
+}
+
+#[test]
 fn room_finish_phases_preserve_wire_shape_and_reporting_limits() {
     use os_model::{
         Schedule, ScheduleFilter, ScheduleGroupField, ScheduleTextField, ScheduleTextOperator,

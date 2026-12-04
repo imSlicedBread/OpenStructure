@@ -491,8 +491,7 @@ fn wall_assembly_radial_array_exact_tee_contacts_and_room_protection() {
     let (room_model, _) = copy_tests::fixture(&mut h);
     let mut room = room_model.rooms.values().next().unwrap().clone();
     room.parameters.seed = seed;
-    room.parameters.boundary_signature =
-        faces.assign_seed(seed).unwrap().key.as_signature().to_vec();
+    room.parameters.boundary_signature = faces.assign_seed(seed).unwrap().key.host_signature();
     model.rooms.insert(room.id(), room);
     let array = Array::new(&model, &BTreeSet::from([host, branch]), h.view, 2).unwrap();
     let error = array

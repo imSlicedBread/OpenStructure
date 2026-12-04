@@ -54,6 +54,55 @@ fn section_callout_requires_same_authored_plane_not_same_crop() {
 }
 
 #[test]
+fn section_callout_requires_matching_saved_phase_intent_only_when_linking() {
+    let (mut model, parent, target, marker) = fixture();
+    model
+        .section_callouts
+        .get_mut(&marker)
+        .unwrap()
+        .parameters
+        .owns_target = false;
+    let latest = model.latest_phase().unwrap();
+    let earliest = model.ordered_phases()[0].id();
+    assert_ne!(latest, earliest);
+    let modes = [
+        SectionPhase::LegacyUnphased,
+        SectionPhase::Latest,
+        SectionPhase::Pinned { phase: latest },
+        SectionPhase::Pinned { phase: earliest },
+    ];
+    for source in modes {
+        model
+            .views
+            .get_mut(&parent)
+            .unwrap()
+            .parameters
+            .section
+            .as_mut()
+            .unwrap()
+            .phase = source;
+        for destination in modes {
+            model
+                .views
+                .get_mut(&target)
+                .unwrap()
+                .parameters
+                .section
+                .as_mut()
+                .unwrap()
+                .phase = destination;
+            assert_eq!(
+                model.compatible_callout_sections(parent, target),
+                source == destination,
+                "{source:?} to {destination:?}"
+            );
+            model.validate().unwrap();
+            assert_eq!(model.section_callouts[&marker].parameters.target, target);
+        }
+    }
+}
+
+#[test]
 fn callout_ownership_and_explicit_destination_require_repair() {
     let (model, parent, target, marker) = fixture();
     let mut duplicate = model.clone();

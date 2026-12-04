@@ -1,4 +1,6 @@
 //! Local, revision-bound phase and lifecycle drafts. No plan filtering is applied.
+pub(super) mod demolition;
+
 use super::*;
 use os_model::{ElementLifecycle, MAX_PHASES, Phase};
 
@@ -85,7 +87,7 @@ impl PhaseDraft {
                 let id = self.phases[index].id();
                 os_core::ensure(
                     !referenced(document.model(), id),
-                    "Phase is referenced by an element lifecycle or plan and cannot be deleted",
+                    "Phase is in use and cannot be deleted",
                 )?;
                 self.phases.remove(index);
                 self.selected = index.min(self.phases.len() - 1);
@@ -109,7 +111,7 @@ impl PhaseDraft {
             if !self.phases.iter().any(|p| p.id() == phase.id()) {
                 os_core::ensure(
                     !referenced(model, phase.id()),
-                    "Phase is referenced by an element lifecycle or plan and cannot be deleted",
+                    "Phase is in use and cannot be deleted",
                 )?;
                 commands.push(Command::RemovePhase(phase.id()));
             }
@@ -139,7 +141,163 @@ fn referenced(model: &Model, phase: Id) -> bool {
             view.parameters
                 .plan
                 .is_some_and(|plan| plan.target_phase == Some(phase))
+                || view.parameters.section.is_some_and(|section| section.phase == (os_model::SectionPhase::Pinned { phase }))
+                || view.parameters.facade.is_some_and(|facade| facade.phase == (os_model::SectionPhase::Pinned { phase }))
+                || view.parameters.perspective.as_ref().is_some_and(|p| p.phase == (os_model::SectionPhase::Pinned { phase }))
+                || view.parameters.elevation.is_some_and(|elevation| elevation.phase == (os_model::SectionPhase::Pinned { phase }))
         })
+        || model
+            .project_links
+            .values()
+            .any(|link| link.parameters.phase_map.contains_key(&phase))
+        || model.schedules.values().any(|s| {
+            matches!(s.parameters.phase, os_model::SchedulePhase::PhaseAware { target: Some(id), .. } if id == phase)
+                || s.parameters.filters.iter().any(|f| f.referenced_phase() == Some(phase))
+        })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DemolitionEdit {
+    Keep,
+    Clear,
+    Phase(Id),
+}
+
+pub(super) struct BatchLifecycleDraft {
+    context: Context,
+    originals: Vec<(Id, ElementLifecycle)>,
+    phases: Vec<(Id, String)>,
+    creation: Option<Id>,
+    demolition: DemolitionEdit,
+    affected: usize,
+    error: Option<String>,
+}
+
+impl BatchLifecycleDraft {
+    fn current(&self, app: &DesktopApp) -> bool {
+        self.context == Context::new(&app.editor.document)
+            && self
+                .originals
+                .iter()
+                .map(|(id, _)| id)
+                .eq(app.selected_ids.iter())
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        self.originals
+            .iter()
+            .filter_map(|&(element, original)| {
+                let lifecycle = ElementLifecycle {
+                    created_in: self.creation.unwrap_or(original.created_in),
+                    demolished_in: match self.demolition {
+                        DemolitionEdit::Keep => original.demolished_in,
+                        DemolitionEdit::Clear => None,
+                        DemolitionEdit::Phase(id) => Some(id),
+                    },
+                };
+                (lifecycle != original)
+                    .then_some(Command::SetElementLifecycle { element, lifecycle })
+            })
+            .collect()
+    }
+
+    fn current_phase_label(&self, field: impl Fn(ElementLifecycle) -> Option<Id>) -> &str {
+        let first = field(self.originals[0].1);
+        if !self
+            .originals
+            .iter()
+            .all(|(_, lifecycle)| field(*lifecycle) == first)
+        {
+            return "Mixed";
+        }
+        first
+            .map(|id| self.phase_name(id))
+            .unwrap_or("No demolition")
+    }
+
+    fn phase_name(&self, id: Id) -> &str {
+        self.phases
+            .iter()
+            .find(|(phase, _)| *phase == id)
+            .map(|(_, name)| name.as_str())
+            .expect("captured phase")
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, document: &Document) {
+        let previous = (self.creation, self.demolition);
+        ui.horizontal(|ui| {
+            ui.label("Created in");
+            egui::ComboBox::from_id_salt("batch_created")
+                .selected_text(
+                    self.creation
+                        .map(|id| self.phase_name(id))
+                        .unwrap_or("Keep"),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.creation, None, "Keep");
+                    for (id, name) in &self.phases {
+                        ui.selectable_value(&mut self.creation, Some(*id), name.as_str());
+                    }
+                });
+        });
+        if self.creation.is_none() {
+            ui.small(format!(
+                "Current creation: {}",
+                self.current_phase_label(|l| Some(l.created_in))
+            ));
+        }
+        ui.horizontal(|ui| {
+            ui.label("Demolished in");
+            let label = match self.demolition {
+                DemolitionEdit::Keep => "Keep",
+                DemolitionEdit::Clear => "No demolition",
+                DemolitionEdit::Phase(id) => self.phase_name(id),
+            };
+            egui::ComboBox::from_id_salt("batch_demolished")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.demolition, DemolitionEdit::Keep, "Keep");
+                    ui.selectable_value(
+                        &mut self.demolition,
+                        DemolitionEdit::Clear,
+                        "No demolition",
+                    );
+                    for (id, name) in &self.phases {
+                        ui.selectable_value(
+                            &mut self.demolition,
+                            DemolitionEdit::Phase(*id),
+                            name.as_str(),
+                        );
+                    }
+                });
+        });
+        if self.demolition == DemolitionEdit::Keep {
+            ui.small(format!(
+                "Current demolition: {}",
+                self.current_phase_label(|l| l.demolished_in)
+            ));
+        }
+        if previous != (self.creation, self.demolition) {
+            let commands = self.commands();
+            self.affected = commands.len();
+            self.error = if commands.is_empty() {
+                None
+            } else {
+                document
+                    .preview_commands(commands)
+                    .err()
+                    .map(|e| e.to_string())
+            };
+        }
+        ui.label(format!(
+            "{} of {} openings will change",
+            self.affected,
+            self.originals.len()
+        ));
+        if let Some(error) = &self.error {
+            ui.colored_label(theme::ERROR, error);
+        }
+    }
 }
 
 pub(super) struct LifecycleDraft {
@@ -273,6 +431,13 @@ impl DesktopApp {
     }
 
     pub(super) fn sync_lifecycle_draft(&mut self) {
+        if self
+            .batch_lifecycle
+            .as_ref()
+            .is_some_and(|draft| !draft.current(self))
+        {
+            self.batch_lifecycle = None;
+        }
         if self.lifecycle_draft.as_ref().is_some_and(|draft| {
             Some(draft.element) != self.lifecycle_selection()
                 || draft.context != Context::new(&self.editor.document)
@@ -282,16 +447,22 @@ impl DesktopApp {
     }
 
     pub(super) fn cancel_lifecycle_on_escape(&mut self, ctx: &egui::Context) {
-        if self.lifecycle_draft.as_ref().is_some_and(|draft| {
-            Some(draft.lifecycle)
-                != self
-                    .editor
-                    .document
-                    .model()
-                    .element_lifecycle(draft.element)
-                || draft.error.is_some()
-        }) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        let batch_dirty = self.batch_lifecycle.as_ref().is_some_and(|draft| {
+            draft.creation.is_some() || draft.demolition != DemolitionEdit::Keep
+        });
+        if (batch_dirty
+            || self.lifecycle_draft.as_ref().is_some_and(|draft| {
+                Some(draft.lifecycle)
+                    != self
+                        .editor
+                        .document
+                        .model()
+                        .element_lifecycle(draft.element)
+                    || draft.error.is_some()
+            }))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
+            self.batch_lifecycle = None;
             self.lifecycle_draft = None;
             // Escape owns this frame, even when a document shortcut accompanies it.
             ctx.input_mut(|i| {
@@ -299,6 +470,63 @@ impl DesktopApp {
                     .retain(|event| !matches!(event, egui::Event::Key { .. }))
             });
         }
+    }
+
+    pub(super) fn batch_lifecycle_properties(&mut self, ui: &mut egui::Ui) {
+        self.sync_lifecycle_draft();
+        let model = self.editor.document.model();
+        if self.selected_ids.len() < 2
+            || !self
+                .selected_ids
+                .iter()
+                .all(|id| model.openings.contains_key(id))
+        {
+            return;
+        }
+        egui::CollapsingHeader::new("Opening phasing").show(ui, |ui| {
+            let document = &self.editor.document;
+            let model = document.model();
+            let draft = self
+                .batch_lifecycle
+                .get_or_insert_with(|| BatchLifecycleDraft {
+                    context: Context::new(document),
+                    originals: self
+                        .selected_ids
+                        .iter()
+                        .map(|&id| (id, model.element_lifecycle(id).expect("selected opening")))
+                        .collect(),
+                    phases: model
+                        .ordered_phases()
+                        .into_iter()
+                        .map(|p| (p.id(), p.parameters.name.clone()))
+                        .collect(),
+                    creation: None,
+                    demolition: DemolitionEdit::Keep,
+                    affected: 0,
+                    error: None,
+                });
+            draft.controls(ui, document);
+            let can_apply = draft.affected > 0 && draft.error.is_none();
+            if ui
+                .add_enabled(can_apply, egui::Button::new("Apply opening lifecycles"))
+                .clicked()
+            {
+                let mut draft = self.batch_lifecycle.take().expect("batch lifecycle draft");
+                if draft.current(self) {
+                    let result = self
+                        .editor
+                        .document
+                        .execute("Set opening lifecycles", draft.commands());
+                    if let Err(error) = &result {
+                        draft.error = Some(error.to_string());
+                        self.batch_lifecycle = Some(draft);
+                    }
+                    self.report(result, "Opening lifecycles updated.");
+                }
+            } else if ui.button("Cancel lifecycle").clicked() {
+                self.batch_lifecycle = None;
+            }
+        });
     }
 
     pub(super) fn lifecycle_properties(&mut self, ui: &mut egui::Ui) {

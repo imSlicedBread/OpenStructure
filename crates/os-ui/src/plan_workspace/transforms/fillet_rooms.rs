@@ -100,7 +100,7 @@ fn check_faces(
                 continue;
             }
             let params = &room.parameters;
-            let old_key = FaceKey::from_signature(&params.boundary_signature)
+            let old_key = FaceKey::from_host_signature(&params.boundary_signature)
                 .ok_or_else(|| Error::Invalid("Invalid authored room signature".into()))?;
             if let Err(reason) = old.resolve_seed(params.seed, &old_key) {
                 let Some(phase) = phase else {
@@ -160,6 +160,10 @@ pub(in crate::plan_workspace) fn validate_level_rooms(
         .values()
         .filter(|r| {
             r.parameters.level == level
+                && r.parameters
+                    .boundary_signature
+                    .iter()
+                    .all(|(source, _)| source.host_id().is_some())
                 && after
                     .rooms
                     .get(&r.id())
@@ -189,7 +193,11 @@ pub(super) fn preserve_fillet(
                 && r.parameters
                     .boundary_signature
                     .iter()
-                    .any(|side| walls.contains(&side.0))
+                    .all(|(source, _)| source.host_id().is_some())
+                && r.parameters
+                    .boundary_signature
+                    .iter()
+                    .any(|side| side.0.host_id().is_some_and(|id| walls.contains(&id)))
         })
         .collect();
     if affected.is_empty() {
@@ -209,9 +217,9 @@ pub(super) fn preserve_fillet(
             .replacements
             .get(&room.id())
             .ok_or_else(|| Error::Invalid("Cannot resolve authored room before fillet".into()))?;
-        if room.parameters.boundary_signature != key.as_signature() {
+        if room.parameters.boundary_signature != key.host_signature() {
             let mut parameters = room.parameters.clone();
-            parameters.boundary_signature = key.as_signature().to_vec();
+            parameters.boundary_signature = key.host_signature();
             edits.push(Command::UpdateRoom {
                 id: room.id(),
                 parameters,

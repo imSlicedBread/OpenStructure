@@ -178,8 +178,7 @@ fn opening_sections_share_scene_solids_materials_elevations_and_read_only_source
                 )
                 .unwrap()
             );
-            let mut feature = 0;
-            for solid in solids {
+            for (component, solid) in solids.into_iter().enumerate() {
                 if !section_plane_crosses_component(&solid, plane).unwrap() {
                     continue;
                 }
@@ -191,9 +190,10 @@ fn opening_sections_share_scene_solids_materials_elevations_and_read_only_source
                     &mut 0,
                 )
                 .unwrap();
-                for segment in reduce_section_edges(edges).unwrap() {
+                for (edge, segment) in reduce_section_edges(edges).unwrap().into_iter().enumerate()
+                {
+                    let feature = u32::try_from(component * FEATURES_PER_COMPONENT + edge).unwrap();
                     expected.push((source.entity, feature, segment.start, segment.end, surface));
-                    feature += 1;
                 }
             }
         }
@@ -564,6 +564,18 @@ fn opening_section_picking_crop_and_sheet_pdf_use_identical_contours() {
         assert!((line.end.x - x).abs() < 1e-8);
         assert!((line.start.y.min(line.end.y) - 2.).abs() < 1e-8);
         assert!((line.start.y.max(line.end.y) - 2.3).abs() < 1e-8);
+        let original = drawing
+            .provider_lines(context)
+            .unwrap()
+            .iter()
+            .find(|edge| {
+                edge.entity == window
+                    && drawing.line_surface(window, edge.feature) == child_surface
+                    && (edge.start.x - x).abs() < 1e-8
+                    && (edge.end.x - x).abs() < 1e-8
+            })
+            .expect("uncropped vertical edge of the authored component");
+        assert_eq!(line.feature, original.feature);
         assert_eq!(cropped.line_surface(window, line.feature), child_surface);
     }
     // Every surviving opening edge keeps its feature/material identity.
@@ -978,6 +990,255 @@ fn opening_section_snapshots_regenerate_after_host_level_and_deletion_history() 
 }
 
 #[test]
+fn coincident_projection_splits_only_demolition_ink_and_preserves_surface() {
+    let old = Id::new();
+    let rear = Id::new();
+    let edge = |entity, role, start, end| PlanLine {
+        entity,
+        role,
+        feature: 7,
+        start: Point2::new(start, 1.),
+        end: Point2::new(end, 1.),
+    };
+    let projected = edge(rear, PlanRole::Projected, 1., 2.);
+    let mut lines = BTreeMap::from([
+        (old, vec![edge(old, PlanRole::Cut, 0., 3.)]),
+        (rear, vec![projected.clone()]),
+    ]);
+    let surface = SurfaceIdentity {
+        layer: None,
+        material: Some(Id::new()),
+    };
+    let mut surfaces = BTreeMap::from([((old, 7), surface)]);
+    let mut work = 0;
+    keep_projection_foremost(&mut lines, &[old].into(), &mut surfaces, &mut work, 2).unwrap();
+    assert_eq!(work, 1);
+    assert_eq!(lines[&rear], vec![projected]);
+    let fragments = &lines[&old];
+    assert_eq!(fragments.len(), 2);
+    assert_eq!((fragments[0].start.x, fragments[0].end.x), (0., 1.));
+    assert_eq!((fragments[1].start.x, fragments[1].end.x), (2., 3.));
+    assert_ne!(fragments[0].feature, fragments[1].feature);
+    assert!(
+        fragments
+            .iter()
+            .all(|l| surfaces[&(old, l.feature)] == surface)
+    );
+}
+
+#[test]
+fn phased_demolition_cut_outlines_preserve_replacement_geometry_and_paper_strokes() {
+    use os_model::{ElementLifecycle, SectionDisplayMode, SectionPhase};
+
+    let (mut e, level, _, host, old, _) = fixture();
+    let model = e.document.model();
+    let existing = model.existing_phase().unwrap();
+    let target = model.latest_phase().unwrap();
+    let mut replacement = model.openings[&old].clone();
+    replacement.header.id = Id::new();
+    replacement.parameters.width_override = Some(1.1);
+    let new = replacement.id();
+    let lifecycle = |element, created_in, demolished_in| Command::SetElementLifecycle {
+        element,
+        lifecycle: ElementLifecycle {
+            created_in,
+            demolished_in,
+        },
+    };
+    let mut back = model.walls[&host].clone();
+    back.header.id = Id::new();
+    back.parameters.path = WallPath::Straight {
+        start: Point2::new(0., -1.),
+        end: Point2::new(8., -1.),
+    };
+    back.parameters.height = 4.;
+    let rear_wall = back.id();
+    e.commands(
+        "Replace framed window",
+        vec![
+            lifecycle(host, existing, None),
+            lifecycle(old, existing, Some(target)),
+            Command::AddOpening(replacement),
+            lifecycle(new, target, None),
+            Command::AddWall(back),
+        ],
+    )
+    .unwrap();
+
+    let base = SectionViewSettings::new(Point2::new(0., 0.), Point2::new(8., 0.), -1., 5.);
+    for (mode, phase) in [
+        (SectionDisplayMode::CutOnly, SectionPhase::Latest),
+        (
+            SectionDisplayMode::CutAndProjection,
+            SectionPhase::Pinned { phase: target },
+        ),
+    ] {
+        let settings = SectionViewSettings {
+            mode,
+            phase,
+            min_station: 1.8,
+            max_station: 3.8,
+            ..base
+        };
+        let view = e
+            .create_section_view("Replacement", level, settings)
+            .unwrap();
+        let context = e.native_section_context(view).unwrap();
+        let drawing = e.native_drawing(view).unwrap();
+        let rendered = drawing.provider_lines(context).unwrap();
+        // Independently derive the physical reference with the historical source removed.
+        let mut reference_model = e.document.model().clone();
+        reference_model.openings.remove(&old);
+        reference_model.element_lifecycles.remove(&old);
+        let mut reference = Editor::new().unwrap();
+        reference.document = os_document::Document::from_model(reference_model).unwrap();
+        let expected = reference.native_drawing(view).unwrap();
+        let reference_context = reference.native_section_context(view).unwrap();
+        assert_eq!(
+            drawing.section_fills(context).unwrap(),
+            expected.section_fills(reference_context).unwrap()
+        );
+        assert_eq!(
+            rendered
+                .iter()
+                .filter(|l| l.entity != old)
+                .cloned()
+                .collect::<Vec<_>>(),
+            expected.provider_lines(reference_context).unwrap()
+        );
+        assert_eq!(
+            rendered
+                .iter()
+                .any(|l| l.entity == rear_wall && l.role == PlanRole::Projected),
+            mode == SectionDisplayMode::CutAndProjection
+        );
+        let last_old = rendered.iter().rposition(|l| l.entity == old).unwrap();
+        assert!(last_old < rendered.iter().position(|l| l.entity == new).unwrap());
+
+        let viewport = PaperViewport {
+            center_mm: Point2::new(148.5, 105.),
+            width_mm: 200.,
+            height_mm: 140.,
+            model_center_m: Point2::new(4., 2.),
+            scale_denominator: 100.,
+        };
+        let page = compose_view_sheet(
+            PaperSheetInfo {
+                width_mm: 297.,
+                height_mm: 210.,
+                number: "D1",
+                name: "Demolition",
+            },
+            "Section",
+            viewport,
+            context,
+            &drawing,
+        )
+        .unwrap();
+        let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+        for line in rendered.iter().filter(|l| l.entity == old) {
+            assert_eq!(line.role, PlanRole::Cut);
+            let style = drawing.line_appearance(context, line).unwrap().unwrap();
+            assert!(style.dashed);
+            assert_eq!(style.color, [155, 82, 68]);
+            let points = [
+                viewport.model_to_paper(line.start).unwrap(),
+                viewport.model_to_paper(line.end).unwrap(),
+            ];
+            assert!(page.marks().iter().any(|m| matches!(&m.kind, PaperMarkKind::Path {
+                points_mm, stroke: Some(s), closed:false, .. } if points_mm.as_slice() == points
+                && s.dashed && [s.color.red,s.color.green,s.color.blue] == style.color && s.width_mm == style.weight_mm)));
+            let pt = 72. / 25.4;
+            assert!(pdf.contains(&format!(
+                "[{} {}] 0 d\n{:.6} {:.6} m\n{:.6} {:.6} l",
+                3. * pt,
+                1.5 * pt,
+                points[0].x * pt,
+                (210. - points[0].y) * pt,
+                points[1].x * pt,
+                (210. - points[1].y) * pt
+            )));
+        }
+    }
+    // All phases retains the existing ambiguous-aggregate diagnostic.
+    let legacy = e
+        .create_section_view("Legacy aggregate", level, base)
+        .unwrap();
+    assert!(
+        matches!(e.native_drawing(legacy), Err(error) if error.to_string().contains("overlapping historical"))
+    );
+    let earlier = e
+        .create_section_view(
+            "Before replacement",
+            level,
+            SectionViewSettings {
+                phase: SectionPhase::Pinned { phase: existing },
+                ..base
+            },
+        )
+        .unwrap();
+    let drawing = e.native_drawing(earlier).unwrap();
+    let context = e.native_section_context(earlier).unwrap();
+    assert!(
+        drawing
+            .section_fills(context)
+            .unwrap()
+            .iter()
+            .any(|f| f.entity == old)
+    );
+    assert!(
+        drawing
+            .provider_lines(context)
+            .unwrap()
+            .iter()
+            .filter(|l| l.entity == old)
+            .all(|l| !drawing.line_appearance(context, l).unwrap().unwrap().dashed)
+    );
+
+    let offset = SectionViewSettings::new(Point2::new(0., 0.5), Point2::new(8., 0.5), -1., 5.);
+    let missed = e
+        .create_section_view(
+            "Beyond the cut",
+            level,
+            SectionViewSettings {
+                phase: SectionPhase::Latest,
+                mode: SectionDisplayMode::CutAndProjection,
+                ..offset
+            },
+        )
+        .unwrap();
+    assert!(lines(&e, missed, old).is_empty());
+    let view = e
+        .create_section_view(
+            "Host demolition",
+            level,
+            SectionViewSettings {
+                phase: SectionPhase::Latest,
+                ..base
+            },
+        )
+        .unwrap();
+    let door = e
+        .document
+        .model()
+        .openings
+        .values()
+        .find(|o| o.id() != old && o.id() != new)
+        .unwrap()
+        .id();
+    e.commands(
+        "Demolish host and remaining openings",
+        vec![
+            lifecycle(host, existing, Some(target)),
+            lifecycle(new, target, Some(target)),
+            lifecycle(door, target, Some(target)),
+        ],
+    )
+    .unwrap();
+    assert!(lines(&e, view, old).is_empty());
+}
+
+#[test]
 fn opening_sections_fail_atomically_on_invalid_late_source_and_budgets() {
     let (mut e, level, _, _, _, _) = fixture();
     let view = section(&mut e, level, Point2::new(0., 0.), Point2::new(8., 0.));
@@ -988,6 +1249,7 @@ fn opening_sections_fail_atomically_on_invalid_late_source_and_budgets() {
     let source = snapshot.openings.pop().unwrap();
     snapshot.openings = (0..=MAX_PLAN_ELEMENTS)
         .map(|_| SectionOpening {
+            demolition_outline: source.demolition_outline,
             entity: Id::new(),
             parameters: source.parameters.clone(),
             host: source.host.clone(),

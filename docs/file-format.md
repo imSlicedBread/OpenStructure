@@ -1,9 +1,76 @@
-# Native .osb format, container 2 / model schema 86
+# Native .osb format, container 2 / model schema 95
+
+Schema 95 adds per-link room level mapping. An absent host-level entry uses
+automatic elevation alignment. A source level UUID selects that level for
+room topology, and an explicit null excludes the host level from the link’s
+room boundaries. Older files keep automatic alignment. Native full-model
+transport requires API 75. Container 2 and generic API 2 keep their formats.
+
+Schema 94 saves the **Room Bounding** choice on project links. Earlier links
+migrate with the choice off. Room signatures keep the existing UUID encoding
+for host boundaries. A linked boundary stores the attachment, source project,
+and source boundary UUIDs alongside its direction. Detached signatures remain
+valid room records and can be repaired. Native full-model transport requires
+API 74. Container 2 and generic API 2 keep their formats.
+
+Schema 93 saves native project link descriptors. Each link has its own UUID,
+a path relative to the host project file, the source project UUID and accepted
+archive SHA-256, a placement transform, and host-to-source phase UUID pairs.
+The host saves the descriptor and continues to reference the separate source
+archive. Older projects migrate with an empty link collection. Native
+full-model transport requires API 73. Container 2 and generic API 2 retain
+their formats.
+
+Schema 92 adds the Created in, Demolished in, and Phase status opening tag
+presets. Existing projects keep their saved tag presets. Files declared under
+earlier schemas reject the new preset values on authored opening tags. Native
+full-model transport requires API 72. Container 2 and generic API 2 retain
+their formats.
+
+Schema 90→91 gives each saved Perspective view its own phase setting.
+Existing Perspective views migrate to **All phases**. The setting can follow
+Latest or pin a project phase UUID. Files declared under earlier schemas
+reject the Perspective settings field. Native full-model transport requires
+API 71. Container 2, generic API 2, and opening type package 11 keep their formats.
+
+Schema 89→90 upgrades world-oriented facade settings from v1 to v2. Existing
+facades migrate to **All phases**, preserving their baseline, side, crop,
+depth, and linked sheet references. A facade can follow Latest or pin a
+phase UUID. Native full-model transport requires API 70. Container 2,
+generic API 2, and opening type package 11 retain their formats.
+See [facade settings](native-elevations.md#world-oriented-multi-wall-facades-schema-66).
+The schema 90 build passed all 44 storage unit tests, including the frozen
+facade v1 migration and its malformed-input checks.
+Schema 90 also accepts the Complete, Existing + demolished, and New +
+demolished filter choices in plans and native schedules. A file declared under
+an earlier schema must use one of its original filter choices.
+
+Schema 88→89 upgrades linked wall elevation settings from v1 to v2. Existing
+elevations migrate to **All phases**, preserving their crops and wall links.
+Phase modes can follow Latest or pin a phase UUID. A named pin must resolve
+in the project. Native full-model transport requires API 69. Container 2,
+generic API 2, and opening type package 11 retain their formats.
+See [linked elevations](native-elevations.md#phase-specific-elevations).
+
+Schema 87→88 upgrades section settings from v2 to v3. Every section now stores
+its phase mode. Migration preserves existing section geometry and assigns
+**All phases**. New settings can follow the latest project phase or pin a phase
+UUID. A saved pin must reference an existing phase. Native full-model transport
+requires API 68. See [native sections](native-sections.md).
+
+Schema 86→87 adds optional creation and demolition fields, sorts, and phase
+filters to native opening schedules. Migration advances native headers and
+preserves existing definitions. Native full-model transport for schema 87 used
+API 67. See [native phases](native-phases.md#phase-aware-opening-and-room-finish-schedules-schema-48).
+
+Both upgrades reject section or schedule phase data declared under an older
+schema that cannot represent it. Container 2, generic API 2, and opening type
+package 11 retain their formats.
 
 Schema 85→86 adds Mark sorting and text filtering to saved opening schedules.
 Migration advances native headers and preserves existing definitions. A legacy
 payload carrying either new option is rejected. Native full-model transport
-requires API 66. Container 2, generic API 2 and opening type package 11 retain
+for schema 86 used API 66. Container 2, generic API 2 and opening type package 11 retain
 their existing formats.
 
 Schema 84→85 adds the required `opening_marks` map keyed by native opening UUID,

@@ -80,6 +80,12 @@ pub(super) fn visible_edge(
     opening: bool,
     feature: F,
 ) -> Option<(Point2, Point2)> {
+    let settings = model.views.get(&context.view_id)?.parameters.elevation?;
+    if let Some(target) = settings.resolve_phase(model).ok()?
+        && !crate::viewport::physically_present(model, entity, target).ok()?
+    {
+        return None;
+    }
     let reference = |feature| {
         if opening {
             DimensionReference::ElevationOpening {
@@ -304,7 +310,7 @@ impl Draft {
         let mut candidate = model.clone();
         candidate.openings.get_mut(&self.id).unwrap().parameters = parameters.clone();
         candidate.validate()?;
-        crate::opening_tools::host_mesh(&candidate, resolved.host)?;
+        crate::opening_tools::validate_host_mesh(&candidate, resolved.host)?;
         for opening in candidate
             .openings
             .values()

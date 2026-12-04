@@ -18,13 +18,15 @@ impl RoomCopies {
             .values()
             .filter(|r| {
                 Some(r.parameters.level) == source_level
-                    && r.parameters
-                        .boundary_signature
-                        .iter()
-                        .any(|s| assembly.walls.contains_key(&s.0))
+                    && r.parameters.boundary_signature.iter().any(|s| {
+                        s.0.host_id()
+                            .is_some_and(|id| assembly.walls.contains_key(&id))
+                    })
                     && r.parameters.boundary_signature.iter().all(|s| {
-                        assembly.walls.contains_key(&s.0)
-                            || model.room_separation_lines.contains_key(&s.0)
+                        s.0.host_id().is_some_and(|id| {
+                            assembly.walls.contains_key(&id)
+                                || model.room_separation_lines.contains_key(&id)
+                        })
                     })
             })
             .take(MAX_DEPENDENTS + 1)
@@ -33,14 +35,16 @@ impl RoomCopies {
         let mut separators = BTreeMap::new();
         for id in &eligible {
             for (member, _) in &model.rooms[id].parameters.boundary_signature {
-                if let Some(line) = model.room_separation_lines.get(member) {
+                if let Some(member) = member.host_id()
+                    && let Some(line) = model.room_separation_lines.get(&member)
+                {
                     ensure(
                         line.header.type_id == "core.room_separation_line"
                             && Some(line.parameters.level) == source_level
-                            && model.group_instance_for_member(*member).is_none(),
+                            && model.group_instance_for_member(member).is_none(),
                         "Room separator must be native, independent and on the source level",
                     )?;
-                    separators.entry(*member).or_insert_with(Id::new);
+                    separators.entry(member).or_insert_with(Id::new);
                 }
             }
         }
@@ -176,7 +180,11 @@ impl RoomCopies {
         let mut keys = BTreeMap::new();
         for &id in self.rooms.keys() {
             let signature = &original.rooms[&id].parameters.boundary_signature;
-            let mapped: Vec<_> = signature
+            let old = FaceKey::from_host_signature(signature).ok_or_else(|| {
+                Error::Invalid("Cannot copy a room with linked boundaries".into())
+            })?;
+            let mapped: Vec<_> = old
+                .as_signature()
                 .iter()
                 .map(|&(wall, forward)| {
                     (
@@ -188,8 +196,6 @@ impl RoomCopies {
                     )
                 })
                 .collect();
-            let old = FaceKey::from_signature(signature)
-                .ok_or_else(|| Error::Invalid("Invalid source room signature".into()))?;
             let new = FaceKey::from_signature(&mapped)
                 .ok_or_else(|| Error::Invalid("Invalid copied room signature".into()))?;
             keys.insert(id, (old, new));
@@ -215,8 +221,7 @@ impl RoomCopies {
             room.parameters.boundary_signature = accepted
                 .get(&source)
                 .ok_or_else(|| Error::Invalid("No physical phase resolves the copied room".into()))?
-                .as_signature()
-                .to_vec();
+                .host_signature();
             commands.push(Command::AddRoom(room));
             copy_lifecycle(original, source, id, &mut commands);
         }
@@ -243,7 +248,7 @@ pub(in crate::plan_workspace) fn validate_moved_rooms(
     for command in commands {
         match command {
             Command::UpdateRoom { id, parameters } => {
-                let key = FaceKey::from_signature(&parameters.boundary_signature)
+                let key = FaceKey::from_host_signature(&parameters.boundary_signature)
                     .ok_or_else(|| Error::Invalid("Invalid moved room signature".into()))?;
                 keys.insert(*id, (key.clone(), key));
             }
@@ -314,7 +319,7 @@ fn validate_enclosures(
                     original,
                     source_level,
                     phase,
-                    source_key.as_signature(),
+                    &source_key.host_signature(),
                     Some(id),
                 )
                 .is_none(),
@@ -325,7 +330,7 @@ fn validate_enclosures(
                     assembly_model,
                     level,
                     phase,
-                    target_key.as_signature(),
+                    &target_key.host_signature(),
                     Some(id),
                 )
                 .is_none(),

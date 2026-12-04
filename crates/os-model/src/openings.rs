@@ -506,25 +506,7 @@ pub(crate) fn validate(model: &Model) -> Result<()> {
             )?;
         }
     }
-    let mut hosts = std::collections::BTreeMap::<Id, Vec<(f64, f64)>>::new();
-    for opening in model.openings.values() {
-        let p = &opening.parameters;
-        p.validate(model)?;
-        hosts
-            .entry(p.host)
-            .or_default()
-            .push((p.offset, model.resolve_opening(p)?.width));
-    }
-    for openings in hosts.values_mut() {
-        openings.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for pair in openings.windows(2) {
-            ensure(
-                pair[0].0 + pair[0].1 + 0.001 <= pair[1].0,
-                "openings require at least 1 mm separation along host; stacked openings are not supported",
-            )?;
-        }
-    }
-    Ok(())
+    model.validate_opening_conflicts_after_phases()
 }
 
 #[cfg(test)]

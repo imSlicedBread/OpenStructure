@@ -66,9 +66,37 @@ pub enum PhaseFilter {
     ShowNew,
     ShowDemolished,
     ShowTemporary,
+    ShowComplete,
+    ShowExistingAndDemolished,
+    ShowNewAndDemolished,
 }
 
 impl PhaseFilter {
+    /// Stable shared UI order. Existing presets retain their relative order.
+    pub const PRESETS: [Self; 8] = [
+        Self::ShowAll,
+        Self::ShowExisting,
+        Self::ShowNew,
+        Self::ShowDemolished,
+        Self::ShowTemporary,
+        Self::ShowComplete,
+        Self::ShowExistingAndDemolished,
+        Self::ShowNewAndDemolished,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ShowAll => "Show all",
+            Self::ShowExisting => "Existing",
+            Self::ShowNew => "New",
+            Self::ShowDemolished => "Demolished",
+            Self::ShowTemporary => "Temporary",
+            Self::ShowComplete => "Complete",
+            Self::ShowExistingAndDemolished => "Existing + demolished",
+            Self::ShowNewAndDemolished => "New + demolished",
+        }
+    }
+
     pub fn includes(self, status: PhaseStatus) -> bool {
         match self {
             Self::ShowAll => matches!(
@@ -82,6 +110,13 @@ impl PhaseFilter {
             Self::ShowNew => status == PhaseStatus::New,
             Self::ShowDemolished => status == PhaseStatus::Demolished,
             Self::ShowTemporary => status == PhaseStatus::Temporary,
+            Self::ShowComplete => matches!(status, PhaseStatus::Existing | PhaseStatus::New),
+            Self::ShowExistingAndDemolished => {
+                matches!(status, PhaseStatus::Existing | PhaseStatus::Demolished)
+            }
+            Self::ShowNewAndDemolished => {
+                matches!(status, PhaseStatus::New | PhaseStatus::Demolished)
+            }
         }
     }
 }

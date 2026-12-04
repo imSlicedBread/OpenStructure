@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 fn schema_61_without_casework() -> Value {
     let mut value = serde_json::to_value(Model::new("Schema 61")).unwrap();
+    migration_test_common::remove_perspective_settings(&mut value);
     let object = value.as_object_mut().unwrap();
     object.remove("casework_types");
     object.remove("casework");

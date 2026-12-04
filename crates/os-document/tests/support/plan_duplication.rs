@@ -182,7 +182,11 @@ pub fn fixture() -> (Model, Id) {
             floor_finish: None,
             wall_finish: None,
             ceiling_finish: None,
-            boundary_signature: vec![(walls[0], true), (walls[1], true), (walls[2], false)],
+            boundary_signature: os_model::host_room_boundary_signature(&[
+                (walls[0], true),
+                (walls[1], true),
+                (walls[2], false),
+            ]),
         },
     );
     let tag = RoomTag::new(

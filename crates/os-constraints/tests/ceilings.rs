@@ -33,7 +33,11 @@ fn ceiling_geometry_level_and_material_invalidate_derived_views() {
             ceiling_material: None,
             level,
             seed: Point2::new(1.0, 1.0),
-            boundary_signature: vec![(Id::new(), true), (Id::new(), true), (Id::new(), false)],
+            boundary_signature: vec![
+                (Id::new().into(), true),
+                (Id::new().into(), true),
+                (Id::new().into(), false),
+            ],
         },
     );
     let room_id = room.id();

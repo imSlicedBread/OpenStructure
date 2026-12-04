@@ -683,6 +683,34 @@ opening. The setting stays active for repeat placement.
 Turn off **Exact position** to return to pointer positioning, or enable
 **Draw opening width** to use a drag for both position and width.
 
+## Placement in earlier phases
+
+In a plan pinned to an earlier project phase, placing or copying a door or
+window creates the new instance in that phase. If its host wall has a later
+demolition phase, the new opening inherits that demolition phase. Placement requires a
+wall that exists in the plan's phase and a phase filter that shows the new
+opening. The preview explains when either condition prevents placement. The
+opening and its phase are saved together in one undo step.
+
+A replacement door or window can occupy the former opening's station once
+their physical lifetimes are disjoint. The original retains its ID and
+historical phase. An opening stops occupying its station at the start of its
+demolition phase. A temporary opening occupies its single creation and
+demolition phase. Openings that coexist in any physical phase still require
+1 mm of separation along the host.
+
+A named phase shows the wall with its active opening. For an ambiguous host,
+**All phases** in 3D omits that wall and its panels and prompts the user to
+select a phase. Set a physical phase for a section or IFC export that includes
+those historical alternatives. The project uses existing lifecycle and opening
+fields. Older releases that require separation across the entire history can
+reject projects containing replacements.
+
+On a plan, a live native symbol takes precedence when its line and demolition
+line coincide at the click. Snaps of the same kind and distance favor the live
+geometry. The **Show Demolished** filter gives direct access to the old opening
+when the two symbols are identical.
+
 ## Orientation while placing or copying
 
 Door and Window placement, including **Copy opening**, exposes applicable
@@ -691,6 +719,10 @@ and **Flip swing**. Typed windows whose effective pane is off-center offer
 **Flip side**; typed doors/windows with a side-lite offer **Flip lite**. Centered
 windows and legacy windows have no pane-side or lite controls. The toolbar shows
 the effective orientation while the tool is active.
+
+While hovering a valid door placement or door copy preview, press **Space** to
+flip its swing at the current position. Click to place the preview. Text fields,
+modified or held keys, and pointer gestures retain their usual behavior.
 
 These toggles change transient placement intent, not an existing instance, the
 shared type, model, history, cached drawing, or 3D scene. A click or drawn-width
@@ -875,11 +907,11 @@ suppressed. Wall centerline snaps and unrelated annotations remain available.
 Schedules keep their own category/phase rules and are not filtered by a plan's
 visibility settings.
 
-Category visibility does not remove the opening from the host-wall cut model:
-the aperture remains in a visible wall when its door or window symbol is hidden.
-Phase filtering is different: phase-hidden openings are removed from the
-view-only wall model, along with their cutouts. Hiding walls still hides their
-hosted openings regardless of the door/window toggles. Apply saves both controls
+The aperture remains in a visible wall when a category toggle or graphic phase
+filter hides its door or window symbol. The target phase determines whether the
+aperture exists. A demolished opening can still show a dashed symbol at
+demolition, after its aperture has been filled. Hiding the Walls category also
+hides hosted opening symbols. Apply saves both controls
 in the plan's existing single undoable settings transaction; Cancel, Escape and
 stale drafts do not change the view.
 

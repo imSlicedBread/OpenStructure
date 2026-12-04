@@ -26,7 +26,8 @@ fn frozen_schema67_section_migration_preserves_long_extent_identity_metadata_and
     for field in ["start", "end", "bottom_elevation", "top_elevation"] {
         assert_eq!(new[field], old[field]);
     }
-    assert_eq!(new["schema_version"], 2);
+    assert_eq!(new["schema_version"], 3);
+    assert_eq!(new["phase"], json!({"mode":"legacy_unphased"}));
     assert_eq!(new["min_station"], 0.);
     assert_eq!(new["max_station"], json!(1800000_f64.hypot(1800000.)));
     assert_eq!(new["mode"], "CutOnly");

@@ -10,7 +10,8 @@
 //!
 //! Classification uses an absolute metre tolerance, without rounding coordinates
 //! or welding unrelated vertices. Tangent points/edges contribute no area.
-//! Coplanar face patches contribute their boundary, without triangle diagonals.
+//! Coplanar face patches contribute only edges on the cut boundary. Their
+//! triangle diagonals and seams against adjacent cut material are omitted.
 //! Ambiguities below the tolerance fail rather than producing repaired contours.
 //! Nested rings use even-odd material semantics, independent of shell winding.
 use crate::Mesh;
@@ -69,6 +70,12 @@ type Edge = (u32, u32);
 struct EdgeUse {
     forward: bool,
     opposite: u32,
+}
+
+struct ClosedTopology {
+    edges: BTreeMap<Edge, [EdgeUse; 2]>,
+    shell_at_vertex: Vec<usize>,
+    signed_shell_volumes: Vec<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -166,7 +173,7 @@ fn vertical_section_impl(
             }
         })
         .collect();
-    let edges = closed_topology(mesh, &projected)?;
+    let topology = closed_topology(mesh, &projected)?;
     if let Some(crop) = crop {
         let (mut min, mut max) = (projected[0].point, projected[0].point);
         for vertex in &projected[1..] {
@@ -211,15 +218,38 @@ fn vertical_section_impl(
             insert_segment(&mut segments, hits[0], hits[1])?;
         }
     }
-    for (&(a, b), uses) in &edges {
+    for (&(a, b), uses) in &topology.edges {
         if projected[a as usize].side != 0 || projected[b as usize].side != 0 {
             continue;
         }
         let s = uses.map(|u| projected[u.opposite as usize].side);
-        // Keep a transverse exact edge once, or a coplanar patch boundary.
-        // Same-side tangencies and interior coplanar diagonals have no boundary.
-        if s[0] * s[1] == -1 || (s[0] == 0) != (s[1] == 0) {
+        if s[0] * s[1] == -1 {
             insert_segment(&mut segments, Node::Vertex(a), Node::Vertex(b))?;
+        } else if (s[0] == 0) != (s[1] == 0) {
+            let coplanar = usize::from(s[0] != 0);
+            let face = uses[coplanar];
+            let (from, to) = if face.forward { (a, b) } else { (b, a) };
+            let face_area = cross(
+                projected[from as usize].point,
+                projected[to as usize].point,
+                projected[face.opposite as usize].point,
+            );
+            ensure(
+                face_area != 0.0,
+                "coplanar section face collapses in projection",
+            )?;
+            let volume = topology.signed_shell_volumes[topology.shell_at_vertex[a as usize]];
+            ensure(
+                volume != 0.0,
+                "coplanar section shell has zero signed volume",
+            )?;
+            // The (station, elevation) basis has its normal toward negative
+            // plane distance. Keep the edge if the other face extends inward
+            // from the coplanar face. At a concave edge, cut material continues
+            // across the seam, so the edge is interior to the section.
+            if face_area.signum() * volume.signum() * f64::from(s[1 - coplanar]) > 0.0 {
+                insert_segment(&mut segments, Node::Vertex(a), Node::Vertex(b))?;
+            }
         }
     }
     let mut positions = BTreeMap::new();
@@ -230,6 +260,10 @@ fn vertical_section_impl(
                 Node::Vertex(i) => projected[i as usize].point,
                 Node::Edge((a, b)) => {
                     let (a, b) = (projected[a as usize], projected[b as usize]);
+                    // Parallel edges of a vertical extrusion can have opposite
+                    // index order. Interpolate from the same side of the plane
+                    // so matching plan coordinates give identical stations.
+                    let (a, b) = if a.side < b.side { (a, b) } else { (b, a) };
                     let t = a.distance / (a.distance - b.distance);
                     Point2::new(
                         a.point.x + (b.point.x - a.point.x) * t,
@@ -322,7 +356,7 @@ fn vertical_section_impl(
     Ok(result)
 }
 
-fn closed_topology(mesh: &Mesh, projected: &[Projected]) -> Result<BTreeMap<Edge, [EdgeUse; 2]>> {
+fn closed_topology(mesh: &Mesh, projected: &[Projected]) -> Result<ClosedTopology> {
     let mut edges: BTreeMap<Edge, Vec<EdgeUse>> = BTreeMap::new();
     let mut faces = BTreeSet::new();
     let mut links = vec![Vec::new(); mesh.vertices.len()];
@@ -351,26 +385,45 @@ fn closed_topology(mesh: &Mesh, projected: &[Projected]) -> Result<BTreeMap<Edge
     }
     // A whole shell inside the plane band is unresolved, not an empty cut.
     // This also rejects planar closed triangle soups with zero enclosed volume.
-    let mut visited = vec![false; links.len()];
+    let mut shell_at_vertex = vec![usize::MAX; links.len()];
+    let mut signed_shell_volumes = Vec::new();
     for start in 0..links.len() {
-        if visited[start] {
+        if shell_at_vertex[start] != usize::MAX {
             continue;
         }
+        let shell = signed_shell_volumes.len();
         let mut pending = vec![start];
-        visited[start] = true;
+        shell_at_vertex[start] = shell;
         let mut off_plane = false;
+        let mut volume = 0.0;
+        let origin = mesh.vertices[start];
+        let relative = |i: usize| {
+            let v = mesh.vertices[i];
+            (v.x - origin.x, v.y - origin.y, v.z - origin.z)
+        };
         while let Some(i) = pending.pop() {
             off_plane |= projected[i].side != 0;
             for &(a, b) in &links[i] {
-                for j in [a as usize, b as usize] {
-                    if !visited[j] {
-                        visited[j] = true;
+                let (a, b) = (a as usize, b as usize);
+                // Each oriented triangle appears in three vertex links. Use
+                // its lowest index once and translate to the shell's origin.
+                if i < a && i < b {
+                    let (x, y, z) = relative(i);
+                    let (ax, ay, az) = relative(a);
+                    let (bx, by, bz) = relative(b);
+                    volume +=
+                        x * (ay * bz - az * by) + y * (az * bx - ax * bz) + z * (ax * by - ay * bx);
+                }
+                for j in [a, b] {
+                    if shell_at_vertex[j] == usize::MAX {
+                        shell_at_vertex[j] = shell;
                         pending.push(j);
                     }
                 }
             }
         }
         ensure(off_plane, "section shell collapses within plane tolerance")?;
+        signed_shell_volumes.push(volume / 6.0);
     }
     // Edge manifoldness alone misses two otherwise closed fans sharing a vertex.
     // With consistent winding each vertex link must be one directed cycle.
@@ -398,7 +451,11 @@ fn closed_topology(mesh: &Mesh, projected: &[Projected]) -> Result<BTreeMap<Edge
         }
         ensure(current == start, "open section mesh vertex fan")?;
     }
-    Ok(closed)
+    Ok(ClosedTopology {
+        edges: closed,
+        shell_at_vertex,
+        signed_shell_volumes,
+    })
 }
 
 fn insert_segment(segments: &mut BTreeSet<(Node, Node)>, a: Node, b: Node) -> Result<()> {
@@ -663,6 +720,49 @@ mod tests {
     }
 
     #[test]
+    fn slab_opening_faces_merge_into_the_cut_on_either_side() {
+        let ring = |x0, x1, y0, y1| {
+            [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| Point2::new(x, y))
+        };
+        let mut mesh = crate::floor_holes::extrude_floor_with_holes(
+            &ring(0., 8., -2., 2.),
+            &[ring(3., 5., -1., 1.).to_vec()],
+            0.,
+            0.2,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            for direction in [-1., 1.] {
+                let bounds = |x0: f64, x1: f64| {
+                    if direction > 0. { (x0, x1) } else { (-x1, -x0) }
+                };
+                for face in [-1., 1.] {
+                    for y in [face, face * 1.006] {
+                        let cut = vertical_section(&mesh, plane(0., y, direction, 0.))
+                            .unwrap_or_else(|err| {
+                                panic!("cut at y={y}, direction={direction}: {err}")
+                            });
+                        assert_eq!(cut.len(), 1);
+                        let (x0, x1) = bounds(0., 8.);
+                        rectangle(&cut[0], x0, x1, -0.2, 0.);
+                    }
+                    let cut =
+                        vertical_section(&mesh, plane(0., face * 0.994, direction, 0.)).unwrap();
+                    let mut spans = [bounds(0., 3.), bounds(5., 8.)];
+                    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    assert_eq!(cut.len(), spans.len());
+                    for (contour, (x0, x1)) in cut.iter().zip(spans) {
+                        rectangle(contour, x0, x1, -0.2, 0.);
+                    }
+                }
+            }
+            for triangle in &mut mesh.triangles {
+                triangle.swap(0, 1);
+            }
+        }
+    }
+
+    #[test]
     fn exact_vertex_intersection_is_a_closed_triangle_and_point_tangent_is_empty() {
         let mesh = Mesh {
             surfaces: vec![],
@@ -833,6 +933,8 @@ mod tests {
         let mut cases = vec![Mesh::default()];
         let mut m = cube();
         m.triangles.pop();
+        let error = vertical_section(&m, plane(0., 0., 1., 0.)).unwrap_err();
+        assert!(error.to_string().contains("open section mesh edge"));
         cases.push(m);
         let mut m = cube();
         m.triangles.push(m.triangles[0]);

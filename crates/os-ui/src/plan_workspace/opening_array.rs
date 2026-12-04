@@ -127,6 +127,9 @@ impl Draft {
             !self.copy_tag || tag.is_some(),
             "Source has no tag in this plan",
         )?;
+        let source_lifecycle = model.element_lifecycles.get(&self.guard.id).copied();
+        let source_mask =
+            model.physical_phase_mask(self.guard.id)? & model.physical_phase_mask(source.host)?;
         let mut candidate = model.clone();
         let mut preview = Preview {
             openings: Vec::with_capacity(self.count - 1),
@@ -151,10 +154,12 @@ impl Draft {
                     .values()
                     .filter(|o| o.parameters.host == source.host)
                 {
+                    let other_id = other.id();
                     let other = candidate.resolve_opening(&other.parameters)?;
                     ensure(
                         opening.parameters.offset + resolved.width + 0.001 <= other.offset
-                            || other.offset + other.width + 0.001 <= opening.parameters.offset,
+                            || other.offset + other.width + 0.001 <= opening.parameters.offset
+                            || source_mask & candidate.physical_phase_mask(other_id)? == 0,
                         "Openings require at least 1 mm separation",
                     )?;
                 }
@@ -162,6 +167,9 @@ impl Draft {
             })();
             if preview.error.is_none() {
                 preview.error = check.err().map(|e| format!("Copy {i}: {e}"));
+            }
+            if let Some(lifecycle) = source_lifecycle {
+                candidate.element_lifecycles.insert(opening.id(), lifecycle);
             }
             candidate.openings.insert(opening.id(), opening.clone());
             if let Some(tag) = tag {
@@ -260,20 +268,21 @@ impl DesktopApp {
             return Err(Error::Invalid(error));
         }
         // Check geometry before committing, so invalid native geometry cannot partially apply.
-        let mut candidate = self.editor.document.model().clone();
-        for opening in &preview.openings {
-            candidate.openings.insert(opening.id(), opening.clone());
-        }
-        crate::opening_tools::host_mesh(&candidate, draft.guard.host())?;
+        let commands: Vec<_> = preview
+            .openings
+            .iter()
+            .cloned()
+            .map(|opening| Command::AddOpeningCopy {
+                source: draft.guard.id,
+                opening,
+            })
+            .chain(preview.tags.into_iter().map(Command::AddOpeningTag))
+            .collect();
+        let candidate = self.editor.document.preview_commands(commands.clone())?;
+        crate::opening_tools::validate_host_mesh(&candidate, draft.guard.host())?;
         for opening in &preview.openings {
             crate::opening_tools::panel_mesh(&candidate, opening.id())?;
         }
-        let commands = preview
-            .openings
-            .into_iter()
-            .map(Command::AddOpening)
-            .chain(preview.tags.into_iter().map(Command::AddOpeningTag))
-            .collect();
         self.editor.document.execute("Array along wall", commands)?;
         self.plans.opening_array = None;
         self.editor.regenerate()
