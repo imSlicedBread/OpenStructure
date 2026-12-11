@@ -142,6 +142,14 @@ fn duplicate(doc: &mut Document, id: Id) -> Id {
 #[test]
 fn prepared_group_duplicate_preview_and_execute_keep_identical_uuids() {
     let (mut doc, wall, view) = fixture();
+    doc.execute(
+        "Non-room-bounding group member",
+        vec![Command::SetWallRoomBounding {
+            id: wall,
+            enabled: false,
+        }],
+    )
+    .unwrap();
     let source = create(&mut doc, wall, view);
     let before = doc.model().clone();
     let history = doc.history_stats();
@@ -172,6 +180,14 @@ fn prepared_group_duplicate_preview_and_execute_keep_identical_uuids() {
         first.group_instances[&instance].parameters.members.len(),
         before.group_instances[&source].parameters.members.len()
     );
+    let slot = before.group_instances[&source]
+        .parameters
+        .members
+        .iter()
+        .find_map(|(slot, id)| (*id == wall).then_some(slot))
+        .unwrap();
+    let copy = first.group_instances[&instance].parameters.members[slot];
+    assert!(!first.wall_is_room_bounding(copy));
     // Replaying already-used identities must fail atomically.
     let history = doc.history_stats();
     assert!(doc.execute("Collision", vec![command]).is_err());

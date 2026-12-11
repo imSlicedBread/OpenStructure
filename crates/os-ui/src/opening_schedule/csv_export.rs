@@ -10,6 +10,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone, Copy)]
 enum ReportKind {
     Instances,
+    Collapsed,
     Quantities,
 }
 
@@ -18,6 +19,7 @@ pub(super) struct ExportDraft {
     session: Id,
     revision: u64,
     room_link_stamp: Option<Id>,
+    schedule_link_stamp: Option<Id>,
     schedule: Id,
     definition: ScheduleParams,
     bytes: Vec<u8>,
@@ -78,7 +80,8 @@ fn report_with_sources(
                 .map(|(value, column)| {
                     cell(
                         value,
-                        *column != ScheduleColumn::Area && numeric_field(*column).is_none(),
+                        !matches!(column, ScheduleColumn::Area | ScheduleColumn::Perimeter)
+                            && numeric_field(*column).is_none(),
                     )
                 })
                 .collect(),
@@ -87,26 +90,68 @@ fn report_with_sources(
     Ok((bytes, columns, table.rows.len()))
 }
 
+#[cfg(test)]
 fn quantity_report(model: &Model, id: Id) -> Result<(Vec<u8>, Vec<String>, usize)> {
+    quantity_report_with_sources(model, id, None)
+}
+
+fn quantity_report_with_sources(
+    model: &Model,
+    id: Id,
+    editor: Option<&Editor>,
+) -> Result<(Vec<u8>, Vec<String>, usize)> {
     let definition = &model
         .schedules
         .get(&id)
         .ok_or_else(|| Error::Invalid("Saved schedule is missing".into()))?
         .parameters;
-    let rows = defined_rows(model, Some(definition))?;
+    let numeric_start = 1 + definition.group_by.len();
+    if definition.category == ScheduleCategory::RoomFinish {
+        os_core::ensure(
+            !definition.group_by.is_empty(),
+            "Configure room grouping first",
+        )?;
+        let rows = rooms::rows_with_sources(model, definition, editor)?;
+        return encode_grouped(rooms::grouped_table(&rows, definition), numeric_start);
+    }
+    let rows = schedule_rows(model, Some(definition), editor)?;
     if !definition.group_by.is_empty() {
-        return encode_grouped(grouping::table(&rows, definition));
+        return encode_grouped(grouping::table(&rows, definition), numeric_start);
     }
     encode_quantities(&rows)
 }
 
-fn encode_grouped(table: os_render::sheet::PaperTable) -> Result<(Vec<u8>, Vec<String>, usize)> {
-    let mut bytes = (table.columns.join(",") + "\r\n").into_bytes();
+fn collapsed_report_with_sources(
+    model: &Model,
+    id: Id,
+    editor: Option<&Editor>,
+) -> Result<(Vec<u8>, Vec<String>, usize)> {
+    let definition = &model
+        .schedules
+        .get(&id)
+        .ok_or_else(|| Error::Invalid("Saved schedule is missing".into()))?
+        .parameters;
+    os_core::ensure(definition.collapse_groups, "Configure collapsed rows first")?;
+    // Mixed-value markers are text even when they appear in a numeric column.
+    encode_grouped(paper_table_with_sources(model, id, editor)?, usize::MAX)
+}
+
+fn encode_grouped(
+    table: os_render::sheet::PaperTable,
+    numeric_start: usize,
+) -> Result<(Vec<u8>, Vec<String>, usize)> {
+    let header = table
+        .columns
+        .iter()
+        .map(|value| cell(value, true))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut bytes = (header + "\r\n").into_bytes();
     for row in &table.rows {
         let line = row
             .iter()
             .enumerate()
-            .map(|(i, value)| cell(value, i + 1 < table.columns.len()))
+            .map(|(i, value)| cell(value, i < numeric_start))
             .collect::<Vec<_>>()
             .join(",")
             + "\r\n";
@@ -186,7 +231,16 @@ impl ExportDraft {
             ReportKind::Instances => {
                 report_with_sources(app.editor.document.model(), schedule, Some(&app.editor))?
             }
-            ReportKind::Quantities => quantity_report(app.editor.document.model(), schedule)?,
+            ReportKind::Collapsed => collapsed_report_with_sources(
+                app.editor.document.model(),
+                schedule,
+                Some(&app.editor),
+            )?,
+            ReportKind::Quantities => quantity_report_with_sources(
+                app.editor.document.model(),
+                schedule,
+                Some(&app.editor),
+            )?,
         };
         let definition = app.editor.document.model().schedules[&schedule]
             .parameters
@@ -196,12 +250,17 @@ impl ExportDraft {
                 "room-finish-schedule.csv"
             }
             ReportKind::Instances => "opening-schedule.csv",
+            ReportKind::Collapsed => "collapsed-schedule.csv",
+            ReportKind::Quantities if definition.category == ScheduleCategory::RoomFinish => {
+                "room-finish-grouped.csv"
+            }
             ReportKind::Quantities => "opening-quantities.csv",
         };
         Ok(Self {
             kind,
             session: app.editor.document.session_id(),
             revision: app.editor.document.revision(),
+            schedule_link_stamp: app.editor.schedule_link_stamp(),
             room_link_stamp: app.editor.room_link_stamp(),
             schedule,
             definition,
@@ -219,6 +278,8 @@ impl ExportDraft {
             && self.revision == app.editor.document.revision()
             && (self.definition.category != ScheduleCategory::RoomFinish
                 || self.room_link_stamp == app.editor.room_link_stamp())
+            && (!self.definition.include_project_links
+                || self.schedule_link_stamp == app.editor.schedule_link_stamp())
             && app.opening_schedule.open
             && app.opening_schedule.selected == Some(self.schedule)
             && app
@@ -241,18 +302,35 @@ impl ExportDraft {
 
 impl DesktopApp {
     pub(super) fn schedule_csv_action(&mut self, ui: &mut egui::Ui) {
-        if let Some((id, category)) = self.opening_schedule.selected.and_then(|id| {
-            self.editor
-                .document
-                .model()
-                .schedules
-                .get(&id)
-                .map(|schedule| (id, schedule.parameters.category))
-        }) {
+        if let Some((id, room_report, grouped, collapsed)) =
+            self.opening_schedule.selected.and_then(|id| {
+                self.editor
+                    .document
+                    .model()
+                    .schedules
+                    .get(&id)
+                    .map(|schedule| {
+                        (
+                            id,
+                            schedule.parameters.category == ScheduleCategory::RoomFinish,
+                            !schedule.parameters.group_by.is_empty(),
+                            schedule.parameters.collapse_groups,
+                        )
+                    })
+            })
+        {
             let result = if ui.button("Export CSV").clicked() {
                 Some(ExportDraft::new(self, id))
-            } else if category != ScheduleCategory::RoomFinish
-                && ui.button("Export quantity CSV").clicked()
+            } else if collapsed && ui.button("Export collapsed CSV").clicked() {
+                Some(ExportDraft::with_kind(self, id, ReportKind::Collapsed))
+            } else if (!room_report || grouped)
+                && ui
+                    .button(if room_report {
+                        "Export grouped CSV"
+                    } else {
+                        "Export quantity CSV"
+                    })
+                    .clicked()
             {
                 Some(ExportDraft::with_kind(self, id, ReportKind::Quantities))
             } else {
@@ -284,19 +362,23 @@ impl DesktopApp {
         let title = match draft.kind {
             ReportKind::Instances if room_report => "Export room finish schedule CSV",
             ReportKind::Instances => "Export opening schedule CSV",
+            ReportKind::Collapsed => "Export collapsed schedule CSV",
+            ReportKind::Quantities if room_report => "Export grouped room CSV",
             ReportKind::Quantities => "Export opening quantity CSV",
         };
         egui::Window::new(title).open(&mut open).show(ctx, |ui| {
             ui.label(format!("Schedule: {}", draft.definition.name));
             ui.label(format!("Columns: {}", draft.columns.join(", ")));
             ui.label(match draft.kind {
-                ReportKind::Instances => format!("{} rows", draft.rows),
-                ReportKind::Quantities if !draft.definition.group_by.is_empty() => format!("{} summary rows (groups, subtotals and grand count)", draft.rows),
+                ReportKind::Instances | ReportKind::Collapsed => format!("{} rows", draft.rows),
+                ReportKind::Quantities if !draft.definition.group_by.is_empty() => format!("{} summary rows", draft.rows),
                 ReportKind::Quantities => format!("{} quantity groups", draft.rows),
             });
             ui.label(match draft.kind {
-                ReportKind::Instances if room_report => "Area in m² to two decimals. Unresolved areas are blank.",
-                ReportKind::Instances => "Report only: metres rounded to three decimals; not lossless model interchange.",
+                ReportKind::Instances if room_report => "Area in m² uses the saved precision. Unresolved areas are blank.",
+                ReportKind::Instances => "Opening dimensions use the saved precision in metres.",
+                ReportKind::Collapsed => "One data row per group. Shared values and mixed-value markers follow the saved columns.",
+                ReportKind::Quantities if room_report => "Totals use resolved area (m²) and perimeter (m), displayed to two decimals.",
                 ReportKind::Quantities => "Quantity report: metres use three decimals when exact, otherwise shortest round-trip decimals to distinguish exact variants; not lossless model interchange.",
             });
             ui.label("Text beginning with =, +, - or @ after whitespace is prefixed with an apostrophe for spreadsheet safety.");
@@ -322,8 +404,17 @@ impl DesktopApp {
             match draft.write(self) {
                 Ok(()) => {
                     self.status = match draft.kind {
+                        ReportKind::Instances if room_report => {
+                            format!("Exported {} room schedule rows to CSV.", draft.rows)
+                        }
                         ReportKind::Instances => {
                             format!("Exported {} opening schedule rows to CSV.", draft.rows)
+                        }
+                        ReportKind::Collapsed => {
+                            format!("Exported {} collapsed schedule rows to CSV.", draft.rows)
+                        }
+                        ReportKind::Quantities if room_report => {
+                            format!("Exported {} grouped room rows to CSV.", draft.rows)
                         }
                         ReportKind::Quantities if !draft.definition.group_by.is_empty() => {
                             format!("Exported {} opening summary rows to CSV.", draft.rows)

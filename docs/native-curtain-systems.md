@@ -70,6 +70,12 @@ document changes, provider changes, and displayed-drawing changes cancel a
 placement draft. Provider work is never called synchronously by the curtain
 tool.
 
+Linked curtain systems appear as subdued, read-only outlines of their panels
+and mullions in floor plans, sheets, and vector PDFs, including when wall
+graphics are hidden. The link placement and host range and crop apply to each
+component. The host phase filter applies at the mapped source phase. Linked
+curtain strokes stay outside host picking and snapping.
+
 ## Selected assembly editing
 
 The Properties palette exposes “Edit curtain properties…” for one selected,

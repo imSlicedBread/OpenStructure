@@ -3,7 +3,7 @@ mod filters;
 mod phases;
 
 #[test]
-fn grouping_controls_choose_swap_remove_and_hide_for_rooms() {
+fn grouping_controls_choose_swap_remove_and_switch_to_room_keys() {
     use os_model::ScheduleGroupField::{Kind, Width};
     for (size, scale) in [
         (egui::vec2(1280.0, 800.0), 1.0),
@@ -15,6 +15,8 @@ fn grouping_controls_choose_swap_remove_and_hide_for_rooms() {
         app.begin_definition(Some(ScheduleCategory::All));
         click(&mut app, &ctx, size, scale, "Group Kind");
         click(&mut app, &ctx, size, scale, "Group Width");
+        click(&mut app, &ctx, size, scale, "Rows descending");
+        click(&mut app, &ctx, size, scale, "2. Width descending");
         assert_eq!(
             app.opening_schedule
                 .definition_draft
@@ -44,7 +46,23 @@ fn grouping_controls_choose_swap_remove_and_hide_for_rooms() {
                 .group_by,
             [Width]
         );
+        let params = &app
+            .opening_schedule
+            .definition_draft
+            .as_ref()
+            .unwrap()
+            .parameters;
+        assert!(params.sort_descending);
+        assert_eq!(params.group_descending, [true, false, false, false]);
         click(&mut app, &ctx, size, scale, "RoomFinish");
+        let params = &app
+            .opening_schedule
+            .definition_draft
+            .as_ref()
+            .unwrap()
+            .parameters;
+        assert!(!params.sort_descending);
+        assert_eq!(params.group_descending, [false; 4]);
         assert!(
             app.opening_schedule
                 .definition_draft
@@ -64,6 +82,322 @@ fn grouping_controls_choose_swap_remove_and_hide_for_rooms() {
         assert!(!output.shapes.iter().any(
             |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Group Kind")
         ));
+    }
+}
+
+#[test]
+fn room_finish_grouping_controls_save_and_undo_at_both_display_scales() {
+    use os_model::ScheduleGroupField::{FloorFinish, Name};
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, id, _, _) = super::super::rooms::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let original = app.editor.document.model().clone();
+        app.begin_definition(None);
+        click(&mut app, &ctx, size, scale, "Room grouping");
+        click(&mut app, &ctx, size, scale, "Group Name");
+        click(&mut app, &ctx, size, scale, "Group Floor finish");
+        click(&mut app, &ctx, size, scale, "Rows descending");
+        click(&mut app, &ctx, size, scale, "1. Name descending");
+        click(&mut app, &ctx, size, scale, "Swap grouping order");
+        assert_eq!(app.editor.document.model(), &original);
+        click(&mut app, &ctx, size, scale, "Save definition");
+        assert_eq!(
+            app.editor.document.model().schedules[&id]
+                .parameters
+                .group_by,
+            [FloorFinish, Name]
+        );
+        let params = &app.editor.document.model().schedules[&id].parameters;
+        assert!(params.sort_descending);
+        assert_eq!(params.group_descending, [false, true, false, false]);
+        let grouped = app.editor.document.model().clone();
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &original);
+        app.editor.redo().unwrap();
+        assert_eq!(app.editor.document.model(), &grouped);
+        click(&mut app, &ctx, size, scale, "Export grouped CSV");
+        assert!(app.opening_schedule.csv_export.is_some());
+    }
+}
+
+#[test]
+fn conditional_rules_save_color_and_undo_at_both_display_scales() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, id, _, _) = super::super::rooms::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let before = app.editor.document.model().clone();
+        app.begin_definition(None);
+        for label in [
+            "Conditional formatting",
+            "Add conditional rule",
+            "Show conditional formatting on sheets",
+            "Save definition",
+        ] {
+            click(&mut app, &ctx, size, scale, label);
+        }
+        let p = app.editor.document.model().schedules[&id]
+            .parameters
+            .clone();
+        assert!(p.conditional_format_on_sheets);
+        assert_eq!(p.conditional_formatting.len(), 1);
+        assert_eq!(p.conditional_formatting[0].target, ScheduleColumn::Level);
+        let egui_color = egui::Color32::from_rgb(255, 231, 158);
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.room_schedule_rows(ui, &p);
+            });
+        });
+        assert!(out.shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == egui_color)
+        ));
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &before);
+    }
+}
+
+#[test]
+fn column_display_options_save_for_instance_schedules_at_both_display_scales() {
+    use os_model::ScheduleColumnAlignment;
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, id, _, _) = super::super::rooms::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let before = app.editor.document.model().clone();
+        app.begin_definition(None);
+        for label in [
+            "Column formatting",
+            "Column: Level",
+            "Format Area (m²)",
+            "Alignment: Left",
+            "Right",
+            "Decimal places: Default",
+            "4 places",
+            "Column heading",
+        ] {
+            click(&mut app, &ctx, size, scale, label);
+        }
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events: vec![egui::Event::Text("Measured area".into())],
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        let _ = ctx.run(input, |ctx| app.opening_schedule_window(ctx));
+        assert_eq!(app.editor.document.model(), &before);
+        click(&mut app, &ctx, size, scale, "Save definition");
+        let p = &app.editor.document.model().schedules[&id].parameters;
+        assert!(!p.collapse_groups);
+        assert_eq!(
+            p.column_alignment(ScheduleColumn::Area),
+            ScheduleColumnAlignment::Right
+        );
+        assert_eq!(p.column_precision(ScheduleColumn::Area), Some(4));
+        assert_eq!(
+            p.column_formatting[&ScheduleColumn::Area]
+                .heading
+                .as_deref(),
+            Some("Measured area")
+        );
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &before);
+    }
+}
+
+#[test]
+fn collapsed_column_formatting_edits_and_removes_fields_at_both_display_scales() {
+    use os_model::{ScheduleCalculation, ScheduleMixedValues};
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, id, _, _) = super::super::rooms::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let before = app.editor.document.model().clone();
+        app.begin_definition(None);
+        for label in [
+            "Room grouping",
+            "Collapse matching instances",
+            "Column formatting",
+            "Column: Level",
+            "Format Area (m²)",
+            "Calculation: None",
+            "Total",
+            "Field mixed values: Schedule default",
+            "Blank",
+            "Save definition",
+        ] {
+            click(&mut app, &ctx, size, scale, label);
+        }
+        let p = &app.editor.document.model().schedules[&id].parameters;
+        assert_eq!(
+            p.calculation(ScheduleColumn::Area),
+            ScheduleCalculation::Total
+        );
+        assert_eq!(
+            p.mixed_values_for(ScheduleColumn::Area),
+            &ScheduleMixedValues::Blank
+        );
+        let after = app.editor.document.model().clone();
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &before);
+        app.editor.redo().unwrap();
+        assert_eq!(app.editor.document.model(), &after);
+        app.begin_definition(None);
+        click(&mut app, &ctx, size, scale, "Area (m²)");
+        click(&mut app, &ctx, size, scale, "Save definition");
+        let p = &app.editor.document.model().schedules[&id].parameters;
+        assert!(!p.columns.contains(&ScheduleColumn::Area));
+        assert!(p.column_formatting.is_empty());
+    }
+}
+
+#[test]
+fn collapse_and_select_rooms_without_group_keys_at_both_display_scales() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, id, _, _) = super::super::rooms::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let before = app.editor.document.model().clone();
+        app.begin_definition(None);
+        for label in [
+            "Enclosure Status",
+            "Count",
+            "Room grouping",
+            "Collapse matching instances",
+            "Save definition",
+        ] {
+            click(&mut app, &ctx, size, scale, label);
+        }
+        let definition = &app.editor.document.model().schedules[&id].parameters;
+        assert!(definition.collapse_groups);
+        assert!(definition.group_by.is_empty());
+        assert!(definition.columns.contains(&ScheduleColumn::Count));
+        let after = app.editor.document.model().clone();
+        click(&mut app, &ctx, size, scale, "Select rooms");
+        assert_eq!(app.selected_ids.len(), 2);
+        assert_eq!(app.editor.document.model(), &after);
+        click(&mut app, &ctx, size, scale, "Export collapsed CSV");
+        assert!(app.opening_schedule.csv_export.is_some());
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &before);
+        app.editor.redo().unwrap();
+        assert_eq!(app.editor.document.model(), &after);
+    }
+}
+
+#[test]
+fn room_group_formatting_follows_keys_and_undo_at_both_display_scales() {
+    use os_model::ScheduleGroupField::{FloorFinish, Name};
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, id, _, _) = super::super::rooms::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let before = app.editor.document.model().clone();
+        app.begin_definition(None);
+        for label in [
+            "Room grouping",
+            "Group Name",
+            "Group Floor finish",
+            "Itemize every instance",
+            "Group formatting",
+            "Name header",
+            "Name blank line",
+            "Name subtotal",
+            "Show grand total",
+            "Swap grouping order",
+        ] {
+            click(&mut app, &ctx, size, scale, label);
+        }
+        assert_eq!(app.editor.document.model(), &before);
+        click(&mut app, &ctx, size, scale, "Save definition");
+        let params = &app.editor.document.model().schedules[&id].parameters;
+        assert_eq!(params.group_by, [FloorFinish, Name]);
+        assert!(params.group_formatting[1].header);
+        assert!(params.group_formatting[1].blank_line);
+        assert!(params.group_formatting[1].hide_subtotal);
+        assert!(params.hide_grand_total);
+        assert!(params.itemize_groups);
+        let after = app.editor.document.model().clone();
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &before);
+        app.editor.redo().unwrap();
+        assert_eq!(app.editor.document.model(), &after);
+        app.begin_definition(None);
+        click(&mut app, &ctx, size, scale, "Group Name");
+        click(&mut app, &ctx, size, scale, "Group Floor finish");
+        click(&mut app, &ctx, size, scale, "Save definition");
+        let params = &app.editor.document.model().schedules[&id].parameters;
+        assert!(params.group_by.is_empty());
+        assert!(!params.hide_grand_total);
+        assert!(!params.itemize_groups);
+        assert_eq!(
+            params.group_formatting,
+            [os_model::ScheduleGroupFormatting::default(); os_model::MAX_SCHEDULE_GROUP_FIELDS]
+        );
+    }
+}
+
+#[test]
+fn four_room_group_keys_reorder_and_save_at_both_display_scales() {
+    use os_model::ScheduleGroupField::{CeilingFinish, EnclosureStatus, Name, WallFinish};
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, id, _, _) = super::super::rooms::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let before = app.editor.document.model().clone();
+        app.begin_definition(None);
+        for label in [
+            "Room grouping",
+            "Group Name",
+            "Group Floor finish",
+            "Group Wall finish",
+            "Group Ceiling finish",
+            "Group Level",
+            "4. Ceiling finish descending",
+            "Move Ceiling finish up",
+            "Group Floor finish",
+            "Group Enclosure status",
+        ] {
+            click(&mut app, &ctx, size, scale, label);
+        }
+        assert_eq!(app.editor.document.model(), &before);
+        click(&mut app, &ctx, size, scale, "Save definition");
+        let params = &app.editor.document.model().schedules[&id].parameters;
+        assert_eq!(
+            params.group_by,
+            [Name, CeilingFinish, WallFinish, EnclosureStatus]
+        );
+        assert_eq!(params.group_descending, [false, true, false, false]);
+        let after = app.editor.document.model().clone();
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &before);
+        app.editor.redo().unwrap();
+        assert_eq!(app.editor.document.model(), &after);
     }
 }
 
@@ -467,5 +801,120 @@ fn saved_definition_derives_category_columns_sort_and_live_edits() {
             assert_eq!(r.len(), 1);
             assert_eq!(r[0].kind, expected);
         }
+    }
+}
+
+#[test]
+fn schedule_link_visibility_is_staged_and_undoable_at_both_dpis() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, _) = super::super::tests::fixture();
+        let link = os_model::ProjectLink::new(
+            "core.project_link",
+            os_model::ProjectLinkParams {
+                relative_path: "unavailable.osb".into(),
+                source_project: Id::new(),
+                source_sha256: "0".repeat(64),
+                phase_map: Default::default(),
+                translation: [0.; 3],
+                yaw: 0.,
+                room_bounding: false,
+                room_level_map: Default::default(),
+            },
+        );
+        let link_id = link.id();
+        app.editor
+            .command("Link", Command::AddProjectLink(link))
+            .unwrap();
+        app.begin_definition(Some(ScheduleCategory::Door));
+        app.apply_definition();
+        let id = app.opening_schedule.selected.unwrap();
+        let original = app.editor.document.model().clone();
+        app.opening_schedule.session = Some(app.editor.document.session_id());
+
+        let edit = |app: &mut DesktopApp| {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            app.begin_definition(None);
+            click(app, &ctx, size, scale, "Include project links");
+            click(app, &ctx, size, scale, "Project link visibility");
+            click(
+                app,
+                &ctx,
+                size,
+                scale,
+                "unavailable.osb #1 (source unavailable)",
+            );
+            assert_eq!(
+                app.opening_schedule
+                    .definition_draft
+                    .as_ref()
+                    .unwrap()
+                    .parameters
+                    .excluded_project_links,
+                std::collections::BTreeSet::from([vec![link_id]])
+            );
+        };
+        edit(&mut app);
+        assert_eq!(app.editor.document.model(), &original);
+        app.opening_schedule.definition_draft = None;
+        assert_eq!(app.editor.document.model(), &original);
+        edit(&mut app);
+        let revision = app.editor.document.revision();
+        app.apply_definition();
+        assert_eq!(
+            app.editor.document.revision(),
+            revision + 1,
+            "{}",
+            app.status
+        );
+        let params = &app.editor.document.model().schedules[&id].parameters;
+        assert!(params.include_project_links);
+        assert!(params.excluded_project_links.contains(&[link_id][..]));
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &original);
+        app.editor.redo().unwrap();
+        assert!(
+            app.editor.document.model().schedules[&id]
+                .parameters
+                .excluded_project_links
+                .contains(&[link_id][..])
+        );
+    }
+}
+
+#[test]
+fn room_filter_controls_stage_and_save_at_both_display_scales() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut app, _, id, _, _) = super::super::rooms::tests::fixture();
+        let before = app.editor.document.model().clone();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        app.begin_definition(None);
+        click(&mut app, &ctx, size, scale, "Room filters");
+        click(&mut app, &ctx, size, scale, "Add filter");
+        let draft = app.opening_schedule.definition_draft.as_mut().unwrap();
+        assert_eq!(draft.parameters.filters.len(), 1);
+        let rule = os_model::ScheduleFilter::Numeric {
+            field: os_model::ScheduleNumericField::Area,
+            operator: os_model::ScheduleNumericOperator::Greater,
+            value: 15.,
+        };
+        draft.parameters.filters[0] = rule.clone();
+        assert_eq!(app.editor.document.model(), &before);
+        app.apply_definition();
+        assert_eq!(
+            app.editor.document.model().schedules[&id]
+                .parameters
+                .filters,
+            [rule]
+        );
+        app.editor.undo().unwrap();
+        assert_eq!(app.editor.document.model(), &before);
     }
 }

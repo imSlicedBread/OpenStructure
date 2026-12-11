@@ -2,8 +2,12 @@
 use crate::{DesktopApp, Editor, egui};
 use os_core::{Error, Id, Result};
 use os_model::{Model, OpeningDefinition, OpeningKind, ViewKind};
+mod calculations;
+mod collapsed;
+mod conditional;
 mod csv_export;
 mod definitions;
+mod display;
 mod grouping;
 mod mark_review;
 pub(crate) mod rooms;
@@ -103,6 +107,7 @@ impl NumericDraft {
                 ScheduleNumericField::Width => params.width_override = value,
                 ScheduleNumericField::Height => params.height_override = value,
                 ScheduleNumericField::Sill => params.sill_override = value,
+                _ => return Err(Error::Invalid("Room measurements are read-only".into())),
             },
             OpeningDefinition::Legacy {
                 kind,
@@ -121,6 +126,7 @@ impl NumericDraft {
                         os_core::ensure(*kind == OpeningKind::Window, "Door sill is read-only")?;
                         *sill = value.unwrap();
                     }
+                    _ => return Err(Error::Invalid("Room measurements are read-only".into())),
                 }
             }
         }
@@ -937,6 +943,9 @@ mod tests {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
+    instance: Option<Id>,
+    source_project: Option<Id>,
+    source: String,
     id: Id,
     mark: String,
     name: String,
@@ -945,6 +954,7 @@ struct Row {
     type_id: Option<Id>,
     level: Id,
     level_name: String,
+    host: Id,
     host_name: String,
     width: f64,
     height: f64,
@@ -987,6 +997,9 @@ fn rows(model: &Model) -> Result<Vec<Row>> {
                 })
                 .transpose()?;
             Ok(Row {
+                instance: None,
+                source_project: None,
+                source: "Host".into(),
                 id: opening.id(),
                 mark: model
                     .opening_mark(opening.id())
@@ -1003,6 +1016,7 @@ fn rows(model: &Model) -> Result<Vec<Row>> {
                     .unwrap_or_else(|| "Legacy (instance dimensions)".into()),
                 level: level.id(),
                 level_name: level.parameters.name.clone(),
+                host: host.id(),
                 host_name: host.parameters.name.clone(),
                 width: resolved.width,
                 height: resolved.height,
@@ -1050,8 +1064,7 @@ impl QuantityRow<'_> {
         vec![
             format!("{:?}", row.kind),
             row.type_name.clone(),
-            row.type_id
-                .map_or_else(|| "Legacy".into(), |id| id.to_string()),
+            row.qualified_type_id(),
             quantity_dimension(row.width),
             quantity_dimension(row.height),
             quantity_dimension(row.sill),
@@ -1073,8 +1086,8 @@ fn quantity_dimension(value: f64) -> String {
 }
 
 fn compare_quantity(a: &Row, b: &Row) -> std::cmp::Ordering {
-    (a.kind == OpeningKind::Window, a.type_id)
-        .cmp(&(b.kind == OpeningKind::Window, b.type_id))
+    (a.kind == OpeningKind::Window, a.source_project, a.type_id)
+        .cmp(&(b.kind == OpeningKind::Window, b.source_project, b.type_id))
         .then(a.width.total_cmp(&b.width))
         .then(a.height.total_cmp(&b.height))
         .then(a.sill.total_cmp(&b.sill))
@@ -1102,13 +1115,31 @@ fn select_quantity_row(
     ui: &mut egui::Ui,
     members: &[&Row],
 ) -> Option<std::collections::BTreeSet<Id>> {
-    ui.add_enabled(!members.is_empty(), egui::Button::new("Select instances"))
-        .on_hover_text("Select the independent openings counted by this row")
-        .clicked()
-        .then(|| members.iter().map(|row| row.id).collect())
+    ui.add_enabled(
+        members.iter().any(|row| row.instance.is_none()),
+        egui::Button::new("Select instances"),
+    )
+    .on_hover_text("Select the independent openings counted by this row")
+    .clicked()
+    .then(|| {
+        members
+            .iter()
+            .filter(|row| row.instance.is_none())
+            .map(|row| row.id)
+            .collect()
+    })
 }
 
+#[cfg(test)]
 fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Vec<Row>> {
+    schedule_rows(model, definition, None)
+}
+
+fn schedule_rows(
+    model: &Model,
+    definition: Option<&ScheduleParams>,
+    editor: Option<&Editor>,
+) -> Result<Vec<Row>> {
     if let Some(definition) = definition {
         definition.validate()?;
         definition.validate_phase_filters(model)?;
@@ -1117,6 +1148,84 @@ fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Ve
             "room schedule requires room rows",
         )?;
     }
+    let mut result = filtered_rows(model, definition)?;
+    if let Some(definition) = definition.filter(|d| d.include_project_links) {
+        let editor =
+            editor.ok_or_else(|| Error::Invalid("Linked schedule sources unavailable".into()))?;
+        const MAX_COMBINED_ROWS: usize = 10_000;
+        os_core::ensure(
+            result.len() <= MAX_COMBINED_ROWS,
+            "Linked opening schedule exceeds the 10,000 row limit",
+        )?;
+        for placement in editor.schedule_link_sources(&definition.excluded_project_links)? {
+            let source = placement.editor.document.model();
+            let label = &placement.label;
+            let Some(mapped) =
+                mapped_definition(model, source, definition, &placement.params, label)?
+            else {
+                continue;
+            };
+            let linked = filtered_rows(source, Some(&mapped))?;
+            if linked.is_empty() {
+                continue;
+            }
+            os_core::ensure(
+                result.len().saturating_add(linked.len()) <= MAX_COMBINED_ROWS,
+                "Linked opening schedule exceeds the 10,000 row limit",
+            )?;
+            for mut row in linked {
+                row.instance = Some(placement.instance);
+                row.source_project = Some(source.project.id());
+                row.source = label.clone();
+                result.push(row);
+            }
+        }
+    }
+    if let Some(definition) = definition {
+        sort_rows(&mut result, definition);
+    }
+    Ok(result)
+}
+
+fn mapped_definition(
+    host: &Model,
+    source: &Model,
+    definition: &ScheduleParams,
+    link: &os_model::ProjectLinkParams,
+    label: &str,
+) -> Result<Option<ScheduleParams>> {
+    os_model::validate_project_link_phase_map(host, source, &link.phase_map)
+        .map_err(|error| Error::Invalid(format!("Schedule link {label}: {error}")))?;
+    let mapped = |id: Id| link.phase_map.get(&id).copied();
+    let mut definition = definition.clone();
+    if let Some((target, filter)) = definition.phase.resolve(host)? {
+        let target = mapped(target).ok_or_else(|| {
+            Error::Invalid(format!(
+                "Schedule link {label} has no mapped source phase for schedule target {target}"
+            ))
+        })?;
+        definition.phase = SchedulePhase::PhaseAware {
+            target: Some(target),
+            filter,
+        };
+    }
+    for rule in &mut definition.filters {
+        match rule {
+            ScheduleFilter::CreatedIn { phase }
+            | ScheduleFilter::DemolishedIn { phase: Some(phase) } => {
+                // An unmapped lifecycle predicate cannot match any opening in this source.
+                let Some(id) = mapped(*phase) else {
+                    return Ok(None);
+                };
+                *phase = id;
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(definition))
+}
+
+fn filtered_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Vec<Row>> {
     let mut result = rows(model)?;
     if let Some(definition) = definition {
         if let Some((target, filter)) = definition.phase.resolve(model)? {
@@ -1140,34 +1249,80 @@ fn defined_rows(model: &Model, definition: Option<&ScheduleParams>) -> Result<Ve
             ScheduleCategory::RoomFinish => false,
         });
         result.retain(|row| definition.filters.iter().all(|filter| row.matches(filter)));
-        result.sort_by(|a, b| {
-            match definition.sort {
-                ScheduleSort::LevelKindName => (
-                    &a.level_name,
-                    a.kind == OpeningKind::Window,
-                    &a.name,
-                )
-                    .cmp(&(&b.level_name, b.kind == OpeningKind::Window, &b.name)),
-                ScheduleSort::Name => a.name.cmp(&b.name),
-                ScheduleSort::Mark => {
-                    (a.mark.is_empty(), &a.mark).cmp(&(b.mark.is_empty(), &b.mark))
-                }
-                ScheduleSort::Type => a.type_name.cmp(&b.type_name),
-                ScheduleSort::Width => a.width.total_cmp(&b.width),
-                ScheduleSort::Height => a.height.total_cmp(&b.height),
-                ScheduleSort::Sill => a.sill.total_cmp(&b.sill),
-                ScheduleSort::CreatedIn => a.created_order.cmp(&b.created_order),
-                ScheduleSort::DemolishedIn => (a.demolished_order.is_none(), a.demolished_order)
-                    .cmp(&(b.demolished_order.is_none(), b.demolished_order)),
-                _ => unreachable!("validated opening sort"),
-            }
-            .then(a.id.cmp(&b.id))
-        });
     }
     Ok(result)
 }
 
+fn in_direction(order: std::cmp::Ordering, descending: bool) -> std::cmp::Ordering {
+    if descending { order.reverse() } else { order }
+}
+
+// Missing values stay at the end in both directions.
+fn compare_optional<T>(
+    a: Option<T>,
+    b: Option<T>,
+    descending: bool,
+    compare: impl FnOnce(T, T) -> std::cmp::Ordering,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Some(a), Some(b)) => in_direction(compare(a, b), descending),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn sort_rows(result: &mut [Row], definition: &ScheduleParams) {
+    let descending = definition.sort_descending;
+    result.sort_by(|a, b| {
+        let order = match definition.sort {
+            ScheduleSort::Mark => compare_optional(
+                (!a.mark.is_empty()).then_some(a.mark.as_str()),
+                (!b.mark.is_empty()).then_some(b.mark.as_str()),
+                descending,
+                |a, b| a.cmp(b),
+            ),
+            ScheduleSort::DemolishedIn => compare_optional(
+                a.demolished_order,
+                b.demolished_order,
+                descending,
+                |a, b| a.cmp(&b),
+            ),
+            sort => in_direction(
+                match sort {
+                    ScheduleSort::LevelKindName => {
+                        (&a.level_name, a.kind == OpeningKind::Window, &a.name).cmp(&(
+                            &b.level_name,
+                            b.kind == OpeningKind::Window,
+                            &b.name,
+                        ))
+                    }
+                    ScheduleSort::Name => a.name.cmp(&b.name),
+                    ScheduleSort::Type => a.type_name.cmp(&b.type_name),
+                    ScheduleSort::Width => a.width.total_cmp(&b.width),
+                    ScheduleSort::Height => a.height.total_cmp(&b.height),
+                    ScheduleSort::Sill => a.sill.total_cmp(&b.sill),
+                    ScheduleSort::CreatedIn => a.created_order.cmp(&b.created_order),
+                    _ => unreachable!("validated opening sort"),
+                },
+                descending,
+            ),
+        };
+        order.then((a.instance, a.id).cmp(&(b.instance, b.id)))
+    });
+}
+
 impl Row {
+    fn qualified_type_id(&self) -> String {
+        let local = self
+            .type_id
+            .map_or_else(|| "Legacy".into(), |id| id.to_string());
+        match self.source_project {
+            Some(project) => format!("{project}/{local}"),
+            None => local,
+        }
+    }
     fn matches(&self, filter: &ScheduleFilter) -> bool {
         match filter {
             ScheduleFilter::CreatedIn { phase } => self.created_in == *phase,
@@ -1183,6 +1338,7 @@ impl Row {
                     ScheduleTextField::Type => &self.type_name,
                     ScheduleTextField::Level => &self.level_name,
                     ScheduleTextField::Host => &self.host_name,
+                    _ => unreachable!("validated opening text filter"),
                 },
                 value,
             ),
@@ -1195,14 +1351,60 @@ impl Row {
                     ScheduleNumericField::Width => self.width,
                     ScheduleNumericField::Height => self.height,
                     ScheduleNumericField::Sill => self.sill,
+                    _ => unreachable!("validated opening number filter"),
                 },
                 *value,
             ),
         }
     }
 
+    fn measurement(&self, column: ScheduleColumn) -> Option<f64> {
+        match column {
+            ScheduleColumn::Width => Some(self.width),
+            ScheduleColumn::Height => Some(self.height),
+            ScheduleColumn::Sill => Some(self.sill),
+            _ => None,
+        }
+    }
+
+    fn same_value(&self, other: &Self, column: ScheduleColumn) -> bool {
+        match column {
+            ScheduleColumn::Type => {
+                grouping::same_key(self, other, os_model::ScheduleGroupField::Type)
+            }
+            ScheduleColumn::Level => {
+                (self.source_project, self.level) == (other.source_project, other.level)
+            }
+            ScheduleColumn::Host => {
+                (self.source_project, self.host) == (other.source_project, other.host)
+            }
+            ScheduleColumn::Id => (self.instance, self.id) == (other.instance, other.id),
+            ScheduleColumn::Source => self.instance == other.instance,
+            ScheduleColumn::CreatedIn => {
+                (self.source_project, self.created_in) == (other.source_project, other.created_in)
+            }
+            ScheduleColumn::DemolishedIn => {
+                self.demolished_in == other.demolished_in
+                    && (self.demolished_in.is_none() || self.source_project == other.source_project)
+            }
+            ScheduleColumn::Width => self.width == other.width,
+            ScheduleColumn::Height => self.height == other.height,
+            ScheduleColumn::Sill => self.sill == other.sill,
+            ScheduleColumn::Name => self.name == other.name,
+            ScheduleColumn::Mark => self.mark == other.mark,
+            _ => unreachable!("validated opening column"),
+        }
+    }
+
+    fn display_cell(&self, column: ScheduleColumn, definition: Option<&ScheduleParams>) -> String {
+        display::measurement(definition, column, self.measurement(column))
+            .unwrap_or_else(|| self.cell(column))
+    }
+
     fn cell(&self, column: ScheduleColumn) -> String {
         match column {
+            ScheduleColumn::Count => "1".into(),
+            ScheduleColumn::Source => self.source.clone(),
             ScheduleColumn::Name => self.name.clone(),
             ScheduleColumn::Mark => self.mark.clone(),
             ScheduleColumn::Type => self.type_name.clone(),
@@ -1242,12 +1444,25 @@ fn paper_table_with_sources(
         .ok_or_else(|| Error::Invalid("Sheet schedule is missing".into()))?
         .parameters;
     definition.validate()?;
+    if definition.collapse_groups {
+        return collapsed::paper(model, definition, editor);
+    }
+    if definition.itemize_groups {
+        return instance_paper_table(model, definition, editor, true);
+    }
     if !definition.group_by.is_empty() {
-        let mut table = grouping::table(&defined_rows(model, Some(definition))?, definition);
+        let mut table = if definition.category == ScheduleCategory::RoomFinish {
+            rooms::grouped_table(
+                &rooms::rows_with_sources(model, definition, editor)?,
+                definition,
+            )
+        } else {
+            grouping::table(&schedule_rows(model, Some(definition), editor)?, definition)
+        };
         table.heading = schedule_heading(model, definition)?;
         return Ok(table);
     }
-    instance_table_with_sources(model, id, editor)
+    instance_paper_table(model, definition, editor, true)
 }
 
 fn phase_context(model: &Model, definition: &ScheduleParams) -> Result<String> {
@@ -1298,39 +1513,136 @@ fn instance_table_with_sources(
         .get(&id)
         .ok_or_else(|| Error::Invalid("Sheet schedule is missing".into()))?
         .parameters;
-    definition.validate()?;
-    let (rows, footer) = if definition.category == ScheduleCategory::RoomFinish {
-        let rooms = rooms::rows_with_sources(model, definition, editor)?;
-        let footer = rooms::area_summary(&rooms, &definition.columns);
-        let rows = rooms
-            .iter()
-            .map(|row| definition.columns.iter().map(|c| row.cell(*c)).collect())
-            .collect();
-        (rows, footer)
+    instance_paper_table(model, definition, editor, false)
+}
+
+fn instance_column_label(category: ScheduleCategory, column: ScheduleColumn) -> &'static str {
+    if category == ScheduleCategory::RoomFinish && column == ScheduleColumn::Name {
+        "Name"
     } else {
-        let rows = defined_rows(model, Some(definition))?
-            .iter()
-            .map(|row| definition.columns.iter().map(|c| row.cell(*c)).collect())
-            .collect();
-        (rows, vec![])
-    };
+        column.label()
+    }
+}
+
+fn empty_instance_table(
+    model: &Model,
+    definition: &ScheduleParams,
+) -> Result<os_render::sheet::PaperTable> {
     Ok(os_render::sheet::PaperTable {
         heading: schedule_heading(model, definition)?,
         columns: definition
             .columns
             .iter()
-            .map(|c| {
-                if definition.category == ScheduleCategory::RoomFinish && *c == ScheduleColumn::Name
-                {
-                    "Name".into()
-                } else {
-                    c.label().to_owned()
-                }
-            })
+            .map(|&column| display::heading(Some(definition), column))
             .collect(),
-        rows,
-        footer,
+        column_alignments: definition
+            .columns
+            .iter()
+            .map(|&column| definition.column_alignment(column))
+            .collect(),
+        rows: Vec::new(),
+        spanning_rows: Default::default(),
+        cell_backgrounds: Default::default(),
+        footer: Vec::new(),
     })
+}
+
+fn instance_paper_table(
+    model: &Model,
+    definition: &ScheduleParams,
+    editor: Option<&Editor>,
+    on_paper: bool,
+) -> Result<os_render::sheet::PaperTable> {
+    use grouping::ItemizedRow;
+    definition.validate()?;
+    let mut table = empty_instance_table(model, definition)?;
+    let show_bands = on_paper && definition.itemize_groups;
+    let show_colors = on_paper && definition.conditional_format_on_sheets;
+    if definition.category == ScheduleCategory::RoomFinish {
+        let rows = rooms::rows_with_sources(model, definition, editor)?;
+        let lines = if show_bands {
+            rooms::itemized(&rows, definition)
+        } else if definition.itemize_groups {
+            rooms::ordered_by_group(&rows, definition)
+                .into_iter()
+                .map(ItemizedRow::Instance)
+                .collect()
+        } else {
+            table.footer = rooms::area_summary(&rows, definition);
+            rows.iter().map(ItemizedRow::Instance).collect()
+        };
+        append_instance_lines(
+            &mut table,
+            lines,
+            &definition.columns,
+            |row, column| row.display_cell(column, definition),
+            |row, column| {
+                if show_colors {
+                    conditional::color(definition, column, |filter| row.matches(model, filter))
+                } else {
+                    None
+                }
+            },
+        );
+    } else {
+        let rows = schedule_rows(model, Some(definition), editor)?;
+        let lines = if show_bands {
+            grouping::itemized_openings(&grouping::ordered(&rows, Some(definition)), definition)
+        } else if definition.itemize_groups {
+            grouping::ordered(&rows, Some(definition))
+                .into_iter()
+                .map(ItemizedRow::Instance)
+                .collect()
+        } else {
+            rows.iter().map(ItemizedRow::Instance).collect()
+        };
+        append_instance_lines(
+            &mut table,
+            lines,
+            &definition.columns,
+            |row, column| row.display_cell(column, Some(definition)),
+            |row, column| {
+                if show_colors {
+                    conditional::color(definition, column, |filter| row.matches(filter))
+                } else {
+                    None
+                }
+            },
+        );
+    }
+    Ok(table)
+}
+
+fn append_instance_lines<T>(
+    table: &mut os_render::sheet::PaperTable,
+    lines: Vec<grouping::ItemizedRow<'_, T>>,
+    columns: &[ScheduleColumn],
+    cell: impl Fn(&T, ScheduleColumn) -> String,
+    color: impl Fn(&T, ScheduleColumn) -> Option<os_render::sheet::PaperColor>,
+) {
+    for line in lines {
+        let values = match line {
+            grouping::ItemizedRow::Instance(row) => columns
+                .iter()
+                .enumerate()
+                .map(|(index, &column)| {
+                    if let Some(fill) = color(row, column) {
+                        table
+                            .cell_backgrounds
+                            .insert((table.rows.len(), index), fill);
+                    }
+                    cell(row, column)
+                })
+                .collect(),
+            grouping::ItemizedRow::Band(text) => {
+                table.spanning_rows.insert(table.rows.len());
+                let mut values = vec![text];
+                values.resize(columns.len(), String::new());
+                values
+            }
+        };
+        table.rows.push(values);
+    }
 }
 
 fn floor_plan(model: &Model, level: Id) -> Option<Id> {
@@ -1491,6 +1803,7 @@ impl DesktopApp {
             ScheduleNumericField::Width => ScheduleColumn::Width,
             ScheduleNumericField::Height => ScheduleColumn::Height,
             ScheduleNumericField::Sill => ScheduleColumn::Sill,
+            _ => return,
         };
         if !editable_cell(definition.category, resolved.kind, column) {
             return;
@@ -1499,6 +1812,7 @@ impl DesktopApp {
             ScheduleNumericField::Width => resolved.width,
             ScheduleNumericField::Height => resolved.height,
             ScheduleNumericField::Sill => resolved.sill,
+            _ => return,
         };
         self.opening_schedule.draft = Some(NumericDraft {
             id,
@@ -1724,15 +2038,25 @@ impl DesktopApp {
                     });
                     ui.separator();
                 }
-                match defined_rows(self.editor.document.model(), definition.as_ref()) {
+                match schedule_rows(self.editor.document.model(), definition.as_ref(), Some(&self.editor)) {
                     Err(error) => { ui.colored_label(crate::theme::ERROR, error.to_string()); }
                     Ok(rows) => {
-                        if let Some(row) = rows.iter().find(|row| Some(row.id) == self.selected)
+                        if let Some(row) = rows.iter().find(|row| row.instance.is_none() && Some(row.id) == self.selected)
                             && opening_floor_plans(self.editor.document.model(), row.level).next().is_none()
                         {
                             ui.label("Opening selected. Create a floor plan on its level to navigate to it.");
                         }
                         egui::ScrollArea::both().show(ui, |ui| {
+                            if let Some(definition) = definition.as_ref().filter(|d| d.collapse_groups) {
+                                if rows.is_empty() {
+                                    ui.label("No matching openings.");
+                                }
+                                let sorted = grouping::ordered(&rows, Some(definition));
+                                if let Some(ids) = collapsed::show(ui, definition, collapsed::openings(&sorted, definition), select_quantity_row, Row::matches, Row::measurement) {
+                                    selected_group = Some(ids);
+                                }
+                                return;
+                            }
                             let groups = if definition.is_some() { vec![(None, "Openings")] } else { vec![(Some(OpeningKind::Door), "Doors"), (Some(OpeningKind::Window), "Windows")] };
                             for (kind, title) in groups {
                                 ui.heading(title);
@@ -1741,10 +2065,41 @@ impl DesktopApp {
                                 }
                                 egui::Grid::new(("opening_schedule", title)).striped(true).show(ui, |ui| {
                                     ui.strong("Action");
-                                    for column in &columns { ui.strong(column.label()); }
+                                    for &column in &columns {
+                                        display::cell(ui, definition.as_ref(), column, |ui| {
+                                            ui.strong(display::heading(definition.as_ref(), column));
+                                        });
+                                    }
                                     ui.end_row();
-                                    for row in grouping::ordered(&rows, definition.as_ref().map_or(&[], |d| d.group_by.as_slice())).into_iter().filter(|row| kind.is_none_or(|kind| row.kind == kind)) {
-                                        ui.push_id(row.id, |ui| {
+                                    let sorted = grouping::ordered(&rows, definition.as_ref());
+                                    let lines = if let Some(definition) = definition.as_ref().filter(|d| d.itemize_groups) {
+                                        grouping::itemized_openings(&sorted, definition)
+                                    } else {
+                                        sorted.into_iter()
+                                            .filter(|row| kind.is_none_or(|kind| row.kind == kind))
+                                            .map(grouping::ItemizedRow::Instance)
+                                            .collect()
+                                    };
+                                    for line in lines {
+                                        let row = match line {
+                                            grouping::ItemizedRow::Instance(row) => row,
+                                            grouping::ItemizedRow::Band(text) => {
+                                                grouping::draw_band(ui, &text, columns.len() + 1);
+                                                continue;
+                                            }
+                                        };
+                                        ui.push_id((row.instance, row.id), |ui| {
+                                            if row.instance.is_some() {
+                                                ui.label("Read-only").on_hover_text(&row.source);
+                                                for &column in &columns {
+                                                    let fill = definition.as_ref().and_then(|d| conditional::color(d, column, |filter| row.matches(filter)));
+                                                    display::highlighted_cell(ui, definition.as_ref(), column, fill, |ui| {
+                                                        ui.label(row.display_cell(column, definition.as_ref()));
+                                                    });
+                                                }
+                                                ui.end_row();
+                                                return;
+                                            }
                                             let can_edit = self.opening_schedule.text_draft.is_none() && self.opening_schedule.draft.is_none();
                                             ui.horizontal(|ui| {
                                                 if ui.add_enabled(can_edit, egui::Button::new("Edit name")).clicked() {
@@ -1755,27 +2110,30 @@ impl DesktopApp {
                                                     edit_text = Some((row.id, TextKind::Mark));
                                                 }
                                             });
-                                            for column in &columns {
-                                                if *column == ScheduleColumn::Mark {
+                                            for &column in &columns {
+                                                let fill = definition.as_ref().and_then(|d| conditional::color(d, column, |filter| row.matches(filter)));
+                                                display::highlighted_cell(ui, definition.as_ref(), column, fill, |ui| {
+                                                if column == ScheduleColumn::Mark {
                                                     let label = if row.mark.is_empty() { "Set mark…" } else { row.mark.as_str() };
                                                     if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
                                                         edit_text = Some((row.id, TextKind::Mark));
                                                     }
-                                                    continue;
+                                                    return;
                                                 }
-                                                let field = numeric_field(*column);
-                                                let editable = definition.as_ref().is_some_and(|d| field.is_some_and(|_| editable_cell(d.category, row.kind, *column)));
+                                                let field = numeric_field(column);
+                                                let editable = definition.as_ref().is_some_and(|d| field.is_some_and(|_| editable_cell(d.category, row.kind, column)));
                                                 if editable && self.opening_schedule.draft.is_none() {
-                                                    if ui.add_enabled(can_edit, egui::Button::new(row.cell(*column))).clicked() {
+                                                    if ui.add_enabled(can_edit, egui::Button::new(row.display_cell(column, definition.as_ref()))).clicked() {
                                                         edit_cell = Some((self.opening_schedule.selected.unwrap(), row.id, field.unwrap()));
                                                     }
                                                 } else if self.opening_schedule.draft.as_ref().is_some_and(|d| d.id == row.id && Some(d.field) == field) {
                                                     let draft = self.opening_schedule.draft.as_mut().unwrap();
                                                     let response = ui.add(egui::TextEdit::singleline(&mut draft.value).desired_width(78.0));
                                                     apply_cell |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                                } else if ui.selectable_label(self.selected == Some(row.id), row.cell(*column)).clicked() {
+                                                } else if ui.selectable_label(self.selected == Some(row.id), row.display_cell(column, definition.as_ref())).clicked() {
                                                     clicked = Some(row.id);
                                                 }
+                                                });
                                             }
                                             ui.end_row();
                                         });
@@ -1786,14 +2144,18 @@ impl DesktopApp {
                             if let Some(definition) = definition.as_ref().filter(|d| !d.group_by.is_empty()) {
                                 ui.heading("Grouped quantity summary");
                                 let keys = &definition.group_by;
-                                let sorted = grouping::ordered(&rows, keys);
+                                let sorted = grouping::ordered(&rows, Some(definition));
                                 egui::Grid::new("opening_group_summary").striped(true).show(ui, |ui| {
                                     ui.strong("Action");
                                     for column in grouping::summary_columns(keys) { ui.strong(column); }
                                     ui.end_row();
-                                    for row in grouping::summary_rows(&sorted, keys) {
-                                        if let Some(ids) = select_quantity_row(ui, row.members) {
-                                            selected_group = Some(ids);
+                                    for row in grouping::summary_rows(&sorted, definition) {
+                                        if let Some(members) = row.members {
+                                            if let Some(ids) = select_quantity_row(ui, members) {
+                                                selected_group = Some(ids);
+                                            }
+                                        } else {
+                                            ui.label("");
                                         }
                                         for cell in row.cells { ui.label(cell); }
                                         ui.end_row();

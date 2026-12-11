@@ -8,6 +8,7 @@ struct Key {
     revision: u64,
     view: Option<Id>,
     target: Id,
+    room_link_stamp: Option<Id>,
     // Native reconstruction depends on semantic revision and source availability.
     available_native: Vec<Id>,
     pending_linked_ceilings: Vec<Id>,
@@ -56,6 +57,7 @@ impl DesktopApp {
             revision: self.editor.document.revision(),
             view,
             target,
+            room_link_stamp: self.editor.room_link_stamp(),
             pending_linked_ceilings: self
                 .editor
                 .document
@@ -305,7 +307,7 @@ pub(crate) fn derive(editor: &Editor, target: Id) -> (Scene, Vec<String>, Vec<Id
             }
         }
     }
-    let mut ceilings = os_geometry::ceilings::CeilingResolver::default();
+    let mut ceilings = crate::project_links::LinkedCeilingResolver::default();
     for ceiling in model.ceilings.values() {
         let id = ceiling.id();
         if !include_at_phase(model, id, target, &mut diagnostics) {
@@ -320,14 +322,14 @@ pub(crate) fn derive(editor: &Editor, target: Id) -> (Scene, Vec<String>, Vec<Id
         }
         // An unresolved global room can resolve in a historical phase. That is
         // different from losing a mesh that should exist in the committed scene.
-        if !editor.scene.contains_key(&id) {
+        if !editor.scene.contains_key(&id) && !editor.link_sources.is_attachment_snapshot() {
             if editor.pending_geometry.contains(&id) {
                 diagnostics.push(format!(
                     "Ceiling {id}: native geometry unavailable (generation pending)"
                 ));
                 continue;
             }
-            match ceilings.effective_parameters(model, &ceiling.parameters) {
+            match ceilings.effective_parameters(editor, &ceiling.parameters) {
                 Ok(None) => {}
                 Ok(_) => {
                     diagnostics.push(format!("Ceiling {id}: native geometry unavailable"));
@@ -340,7 +342,7 @@ pub(crate) fn derive(editor: &Editor, target: Id) -> (Scene, Vec<String>, Vec<Id
             }
         }
         let mesh = ceilings
-            .effective_parameters_at_phase(model, &ceiling.parameters, target)
+            .effective_parameters_at_phase(editor, &ceiling.parameters, target)
             .and_then(|parameters| {
                 parameters
                     .map(|parameters| {

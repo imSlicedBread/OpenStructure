@@ -24,6 +24,10 @@ pub use history::{HistoryLimits, HistoryStats};
 #[serde(tag = "command", content = "data")]
 pub enum Command {
     AddProjectLink(ProjectLink),
+    SetProjectLinkAttachment {
+        id: Id,
+        attachment: bool,
+    },
     UpdateProjectLink {
         id: Id,
         parameters: ProjectLinkParams,
@@ -62,6 +66,11 @@ pub enum Command {
         name: String,
     },
     UngroupInstance(Id),
+    SetPlanHiddenProjectLinks {
+        view: Id,
+        #[serde(deserialize_with = "os_model::deserialize_hidden_link_set")]
+        hidden: BTreeSet<Id>,
+    },
     SetPlanHiddenOpenings {
         view: Id,
         hidden: BTreeSet<Id>,
@@ -322,6 +331,10 @@ pub enum Command {
     UpdateLevel {
         id: Id,
         parameters: LevelParams,
+    },
+    SetWallRoomBounding {
+        id: Id,
+        enabled: bool,
     },
     RemoveWall(Id),
     RemoveLevel(Id),
@@ -644,6 +657,9 @@ impl Document {
                     )?;
                     // Copy the source instance's phase state, independently of its definition.
                     for (slot, member) in &instance.parameters.members {
+                        if !candidate.wall_is_room_bounding(source.parameters.members[slot]) {
+                            candidate.non_room_bounding_walls.insert(*member);
+                        }
                         if let Some(lifecycle) = candidate
                             .element_lifecycles
                             .get(&source.parameters.members[slot])
@@ -760,6 +776,15 @@ impl Document {
                     remove_orphan_group_definition(&mut candidate, instance.parameters.definition);
                     id
                 }
+                Command::SetPlanHiddenProjectLinks { view, hidden } => {
+                    candidate.validate_plan_hidden_project_links_replacement(view, &hidden)?;
+                    if hidden.is_empty() {
+                        candidate.plan_hidden_project_links.remove(&view);
+                    } else {
+                        candidate.plan_hidden_project_links.insert(view, hidden);
+                    }
+                    view
+                }
                 Command::SetPlanHiddenOpenings { view, hidden } => {
                     candidate.validate_plan_hidden_openings_replacement(view, &hidden)?;
                     explicit_hidden.insert(view, hidden.clone());
@@ -791,11 +816,38 @@ impl Document {
                     link.parameters = parameters;
                     id
                 }
+                Command::SetProjectLinkAttachment { id, attachment } => {
+                    ensure(
+                        candidate.project_links.contains_key(&id),
+                        "project link missing",
+                    )?;
+                    if attachment {
+                        candidate.project_link_attachments.insert(id);
+                    } else {
+                        candidate.project_link_attachments.remove(&id);
+                    }
+                    id
+                }
                 Command::RemoveProjectLink { id } => {
                     ensure(
                         candidate.project_links.remove(&id).is_some(),
                         "project link missing",
                     )?;
+                    candidate.project_link_attachments.remove(&id);
+                    for (schedule_id, schedule) in &mut candidate.schedules {
+                        let paths = &mut schedule.parameters.excluded_project_links;
+                        let before = paths.len();
+                        paths.retain(|path| path.first() != Some(&id));
+                        if paths.len() != before {
+                            changed.insert(*schedule_id);
+                        }
+                    }
+                    candidate.plan_hidden_project_links.retain(|view, hidden| {
+                        if hidden.remove(&id) {
+                            changed.insert(*view);
+                        }
+                        !hidden.is_empty()
+                    });
                     id
                 }
                 Command::PutSheetSet(set) => {
@@ -1744,7 +1796,17 @@ impl Document {
                         .parameters = parameters;
                     id
                 }
+                Command::SetWallRoomBounding { id, enabled } => {
+                    ensure(candidate.walls.contains_key(&id), "wall missing")?;
+                    if enabled {
+                        candidate.non_room_bounding_walls.remove(&id);
+                    } else {
+                        candidate.non_room_bounding_walls.insert(id);
+                    }
+                    id
+                }
                 Command::RemoveWall(id) => {
+                    candidate.non_room_bounding_walls.remove(&id);
                     candidate.wall_type_assignments.remove(&id);
                     ensure(candidate.walls.remove(&id).is_some(), "wall missing")?;
                     id
@@ -1899,6 +1961,7 @@ impl Document {
                         "drawing issue references this view",
                     )?;
                     candidate.plan_graphics.remove(&id);
+                    candidate.plan_hidden_project_links.remove(&id);
                     candidate.plan_hidden_openings.remove(&id);
                     ensure(
                         !candidate.sheets.values().any(|sheet| {
@@ -2192,9 +2255,10 @@ impl Document {
     fn emit(&mut self, h: &History, label: &str) {
         let mut invalidated = os_constraints::affected_entities(&h.before, &h.changed);
         invalidated.extend(os_constraints::affected_entities(&h.after, &h.changed));
-        // Attachments affect composed views without changing native host meshes.
+        // Attachments affect composed views and room-backed ceilings.
         // Phase roster changes also invalidate the link mapping interpretation.
         if h.before.project_links != h.after.project_links
+            || h.before.project_link_attachments != h.after.project_link_attachments
             || (h.before.phases != h.after.phases
                 && (!h.before.project_links.is_empty() || !h.after.project_links.is_empty()))
         {
@@ -2202,6 +2266,19 @@ impl Document {
                 invalidated.extend(model.project_links.keys().copied());
                 invalidated.extend(model.rooms.keys().copied());
                 invalidated.extend(model.views.keys().copied());
+                if model
+                    .project_links
+                    .values()
+                    .any(|link| link.parameters.room_bounding)
+                {
+                    invalidated.extend(
+                        model
+                            .ceilings
+                            .values()
+                            .filter(|ceiling| ceiling.parameters.boundary_room.is_some())
+                            .map(|ceiling| ceiling.id()),
+                    );
+                }
             }
             invalidated.extend(h.changed.iter().copied());
         }

@@ -256,3 +256,104 @@ fn schema94_room_level_map_defaults_empty_rejects_premature_fields_and_roundtrip
     assert!(migrate(&mut invalid, SCHEMA_VERSION).is_err());
     assert_eq!(invalid, before);
 }
+
+#[test]
+fn nested_room_signature_roundtrips_and_cannot_be_injected_into_schema_99() {
+    let (mut model, root, room) = fixture();
+    let source = RoomBoundarySource::NestedLinked {
+        link_path: [Some(root), Some(Id::new()), None, None],
+        source_entity: Id::new(),
+        source_project: Id::new(),
+    };
+    model
+        .rooms
+        .get_mut(&room)
+        .unwrap()
+        .parameters
+        .boundary_signature[0]
+        .0 = source;
+    let doc = Document::from_model(model.clone()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested-room.osb");
+    ZipJsonStorage.save(&doc, &path).unwrap();
+    assert_eq!(ZipJsonStorage.open(&path).unwrap().model(), doc.model());
+
+    let mut value = serde_json::to_value(model).unwrap();
+    headers(&mut value, 99);
+    let before = value.clone();
+    assert!(
+        migrate(&mut value, 99)
+            .unwrap_err()
+            .to_string()
+            .contains("schema 100")
+    );
+    assert_eq!(value, before);
+
+    let mut invalid = doc.model().clone();
+    let original = &mut invalid
+        .rooms
+        .get_mut(&room)
+        .unwrap()
+        .parameters
+        .boundary_signature[0]
+        .0;
+    if let RoomBoundarySource::NestedLinked { link_path, .. } = original {
+        link_path.swap(1, 2);
+    }
+    assert!(invalid.validate().is_err());
+}
+
+#[test]
+fn non_room_bounding_walls_roundtrip_and_are_illegal_in_schema_100() {
+    let (mut model, _, _) = fixture();
+    let level = *model.levels.keys().next().unwrap();
+    let wall = Wall::new(
+        "org.openstructure.walls.wall",
+        WallParams {
+            name: "Non-bounding wall".into(),
+            level,
+            path: WallPath::Straight {
+                start: Point2::new(0., 0.),
+                end: Point2::new(3., 0.),
+            },
+            thickness: 0.15,
+            height: 3.,
+            material: None,
+        },
+    );
+    let id = wall.id();
+    model.walls.insert(id, wall);
+    let mut old = serde_json::to_value(&model).unwrap();
+    headers(&mut old, 100);
+    let mut injected = old.clone();
+    injected["non_room_bounding_walls"] = json!([id]);
+    let before = injected.clone();
+    assert!(
+        migrate(&mut injected, 100)
+            .unwrap_err()
+            .to_string()
+            .contains("schema 101")
+    );
+    assert_eq!(injected, before);
+    migrate(&mut old, 100).unwrap();
+    let migrated: Model = serde_json::from_value(old).unwrap();
+    assert!(migrated.wall_is_room_bounding(id));
+    assert_eq!(migrated.room_boundary_paths(level).unwrap().len(), 1);
+
+    let mut doc = Document::from_model(model).unwrap();
+    doc.execute(
+        "Exclude wall",
+        vec![Command::SetWallRoomBounding { id, enabled: false }],
+    )
+    .unwrap();
+    assert!(doc.model().room_boundary_paths(level).unwrap().is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rooms.osb");
+    ZipJsonStorage.save(&doc, &path).unwrap();
+    assert_eq!(ZipJsonStorage.open(&path).unwrap().model(), doc.model());
+    doc.execute("Delete wall", vec![Command::RemoveWall(id)])
+        .unwrap();
+    assert!(doc.model().non_room_bounding_walls.is_empty());
+    assert!(doc.undo());
+    assert!(!doc.model().wall_is_room_bounding(id));
+}

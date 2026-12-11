@@ -97,3 +97,48 @@ fn schedule_retention_accounts_for_owned_capacity() {
     );
     assert!(larger.estimated_memory_bytes() > model.estimated_memory_bytes() + 6000);
 }
+
+#[test]
+fn linked_opening_schedule_options_are_opt_in_and_category_checked() {
+    use os_model::{ScheduleCategory, ScheduleColumn, ScheduleParams};
+    for category in [
+        ScheduleCategory::Door,
+        ScheduleCategory::Window,
+        ScheduleCategory::All,
+        ScheduleCategory::RoomFinish,
+    ] {
+        let mut params = ScheduleParams::new("Saved", category);
+        let original_columns = params.columns.clone();
+        assert!(!params.include_project_links);
+        assert!(!original_columns.contains(&ScheduleColumn::Source));
+        let wire = serde_json::to_value(&params).unwrap();
+        assert!(wire.get("include_project_links").is_none());
+        assert_eq!(
+            serde_json::from_value::<ScheduleParams>(wire).unwrap(),
+            params
+        );
+        params.include_project_links = true;
+        assert_eq!(
+            params.validate().is_ok(),
+            category != ScheduleCategory::RoomFinish
+        );
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire["include_project_links"], true);
+        assert_eq!(
+            serde_json::from_value::<ScheduleParams>(wire).unwrap(),
+            params
+        );
+        params.include_project_links = false;
+        params.columns.push(ScheduleColumn::Source);
+        assert_eq!(
+            params.validate().is_ok(),
+            category != ScheduleCategory::RoomFinish
+        );
+        assert_eq!(ScheduleColumn::Source.label(), "Source");
+        params.include_project_links = true;
+        assert_eq!(
+            params.validate().is_ok(),
+            category != ScheduleCategory::RoomFinish
+        );
+    }
+}

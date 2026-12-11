@@ -748,6 +748,9 @@ impl DesktopApp {
                         match derived {
                             Some(item) if item.diagnostic.is_none() => {
                                 ui.label(format!("Area: {:.2} m²", item.area_m2));
+                                if let Some(perimeter) = item.perimeter_m {
+                                    ui.label(format!("Perimeter: {perimeter:.2} m"));
+                                }
                             }
                             Some(item) => {
                                 ui.colored_label(
@@ -854,6 +857,7 @@ impl DesktopApp {
         {
             ui.label("External Wall provider");
             self.wall_join_controls(ui);
+            self.wall_room_bounding_properties(ui);
             ui.label("Wall parameters come from the registered Plugin tools form.");
             if ui.button("Review Wall parameters").clicked() {
                 self.apply_wall();
@@ -971,9 +975,63 @@ impl DesktopApp {
         }
     }
 
+    pub(super) fn wall_room_bounding_properties(&mut self, ui: &mut egui::Ui) {
+        let ids = &self.selected_ids;
+        let model = self.editor.document.model();
+        if ids.is_empty() || !ids.iter().all(|id| model.walls.contains_key(id)) {
+            return;
+        }
+        let bounding = ids
+            .iter()
+            .filter(|id| model.wall_is_room_bounding(**id))
+            .count();
+        let enabled = !self.editor.plugin_work_pending();
+        let selected = if bounding == 0 || bounding == ids.len() {
+            let mut value = bounding != 0;
+            ui.add_enabled(enabled, egui::Checkbox::new(&mut value, "Room Bounding"))
+                .on_hover_text("Include the wall centerline when enclosing rooms.")
+                .changed()
+                .then_some(value)
+        } else {
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.menu_button("Room Bounding · Mixed", |ui| {
+                    if ui.button("Make all room bounding").clicked() {
+                        ui.close();
+                        Some(true)
+                    } else if ui.button("Make all non-room-bounding").clicked() {
+                        ui.close();
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+                .inner
+                .flatten()
+            })
+            .inner
+        };
+        if let Some(enabled) = selected {
+            let commands = ids
+                .iter()
+                .copied()
+                .map(|id| Command::SetWallRoomBounding { id, enabled })
+                .collect();
+            let result = self.editor.commands("Change wall Room Bounding", commands);
+            self.report(result, "Room Bounding updated.");
+        }
+    }
+
     fn wall_fields(&mut self, ui: &mut egui::Ui) {
         self.wall_join_controls(ui);
+        self.wall_room_bounding_properties(ui);
         self.wall_type_controls(ui);
+        if self.selected.is_none() {
+            ui.add_enabled(
+                self.wall_gesture.is_none(),
+                egui::Checkbox::new(&mut self.new_wall_room_bounding, "Room Bounding"),
+            )
+            .on_hover_text("Include new walls when enclosing rooms.");
+        }
         theme::section(ui, "Identity");
         ui.horizontal(|ui| {
             ui.add_sized([78.0, 24.0], egui::Label::new("Name"));
@@ -1182,7 +1240,7 @@ impl DesktopApp {
                 }
                 if !model.ceilings.is_empty() {
                     let mut ceiling_resolver =
-                        os_geometry::ceilings::CeilingResolver::default();
+                        crate::project_links::LinkedCeilingResolver::default();
                     egui::CollapsingHeader::new(format!("Ceilings ({})", model.ceilings.len()))
                         .id_salt("ceilings")
                         .default_open(true)
@@ -1194,7 +1252,7 @@ impl DesktopApp {
                                     {
                                         let room = model.rooms.get(&room_id);
                                         let resolved = ceiling_resolver
-                                            .effective_parameters(&model, &ceiling.parameters)
+                                            .effective_parameters(&self.editor, &ceiling.parameters)
                                             .ok()
                                             .flatten()
                                             .is_some();
@@ -1357,5 +1415,138 @@ impl DesktopApp {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod wall_room_bounding_tests {
+    use super::*;
+
+    #[test]
+    fn wall_room_bounding_controls_recompute_enclosures_and_keep_wall_geometry() {
+        for (size, scale) in [
+            (egui::vec2(1280., 800.), 1.),
+            (egui::vec2(1000., 650.), 1.5),
+        ] {
+            let mut app = DesktopApp::new().unwrap();
+            let level = app.active_level;
+            let phase = app.editor.document.model().latest_phase().unwrap();
+            let params = |start, end| {
+                let mut p = default_wall(level);
+                p.path = os_model::WallPath::Straight { start, end };
+                p
+            };
+            let corners = [
+                Point2::new(0., 0.),
+                Point2::new(8., 0.),
+                Point2::new(8., 4.),
+                Point2::new(0., 4.),
+            ];
+            let commands = corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .map(|(&start, &end)| {
+                    Command::AddWall(os_model::Wall::new(os_walls::WALL_TYPE, params(start, end)))
+                })
+                .collect();
+            app.editor.commands("Room envelope", commands).unwrap();
+            let before = app.editor.document.model().clone();
+            app.editor
+                .create_wall_with_room_bounding(
+                    "Create non-room-bounding divider",
+                    params(Point2::new(4., 0.), Point2::new(4., 4.)),
+                    false,
+                )
+                .unwrap();
+            let divider = *app
+                .editor
+                .document
+                .model()
+                .non_room_bounding_walls
+                .iter()
+                .next()
+                .unwrap();
+            app.editor.undo().unwrap();
+            assert_eq!(app.editor.document.model(), &before);
+            app.editor.redo().unwrap();
+
+            let probe = |app: &DesktopApp| {
+                let paths = app
+                    .editor
+                    .room_boundary_inputs(level, Some(phase))
+                    .unwrap()
+                    .paths;
+                let faces = os_geometry::rooms::derive_qualified_path_faces(&paths).unwrap();
+                [
+                    faces
+                        .faces
+                        .assign_seed(Point2::new(2., 2.))
+                        .unwrap()
+                        .area_m2,
+                    faces
+                        .faces
+                        .assign_seed(Point2::new(6., 2.))
+                        .unwrap()
+                        .area_m2,
+                ]
+            };
+            assert_eq!(probe(&app), [32., 32.]);
+            let mesh = app.editor.scene[&divider].clone();
+
+            app.select(Some(divider));
+            let ctx = egui::Context::default();
+            let frame = |app: &mut DesktopApp, events| {
+                let mut input = egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| app.wall_room_bounding_properties(ui));
+                })
+            };
+            let output = frame(&mut app, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == "Room Bounding" => {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("selected wall Room Bounding");
+            let history = app.editor.document.history_stats();
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(
+                app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            assert_eq!(probe(&app), [16., 16.]);
+            assert_eq!(app.editor.scene[&divider], mesh);
+            app.editor.undo().unwrap();
+            assert_eq!(probe(&app), [32., 32.]);
+            app.editor.redo().unwrap();
+            assert_eq!(probe(&app), [16., 16.]);
+        }
     }
 }

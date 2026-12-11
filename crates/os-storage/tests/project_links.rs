@@ -94,6 +94,40 @@ fn link_metadata_roundtrips_source_phase_ids_without_loading_or_writing_the_sour
     let opened = ZipJsonStorage.open(&path).unwrap();
     assert_eq!(opened.model(), document.model());
     assert_eq!(opened.model().project_links[&id], record);
+    // A pre-98 direct instance migrates as an overlay, with its placement intact.
+    let mut old = serde_json::to_value(document.model()).unwrap();
+    headers(&mut old, 97);
+    for authored in [json!([]), Value::Null, json!([id])] {
+        let mut bad = old.clone();
+        bad["project_link_attachments"] = authored;
+        let before = bad.clone();
+        assert!(
+            migrate(&mut bad, 97)
+                .unwrap_err()
+                .to_string()
+                .contains("schema 98")
+        );
+        assert_eq!(bad, before);
+    }
+    migrate(&mut old, 97).unwrap();
+    assert_eq!(
+        &serde_json::from_value::<Model>(old).unwrap(),
+        document.model()
+    );
+    document
+        .execute(
+            "Set attachment",
+            vec![Command::SetProjectLinkAttachment {
+                id,
+                attachment: true,
+            }],
+        )
+        .unwrap();
+    let attachment_path = dir.path().join("attachment.osb");
+    ZipJsonStorage.save(&document, &attachment_path).unwrap();
+    let restored = ZipJsonStorage.open(&attachment_path).unwrap();
+    assert_eq!(restored.model(), document.model());
+    assert!(restored.model().project_link_attachments.contains(&id));
     let mut bad = serde_json::to_value(document.model()).unwrap();
     bad["project_links"][id.to_string()]["parameters"]["unknown"] = true.into();
     let before = bad.clone();

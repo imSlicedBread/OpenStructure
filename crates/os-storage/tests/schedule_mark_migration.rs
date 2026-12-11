@@ -6,7 +6,6 @@ const SCHEDULE: &str = "00000000-0000-4000-8000-000000000071";
 
 #[test]
 fn lifecycle_schedule_fields_require_schema_87_and_migrate_headers_only() {
-    assert_eq!(SCHEMA_VERSION, 95);
     let mut current: Value =
         serde_json::from_str(include_str!("fixtures/schema-41-schedule-filters.json")).unwrap();
     migrate(&mut current, 41).unwrap();
@@ -16,6 +15,7 @@ fn lifecycle_schedule_fields_require_schema_87_and_migrate_headers_only() {
     headers(&mut old, 86);
     let mut upgraded = old.clone();
     migrate(&mut upgraded, 86).unwrap();
+    assert_eq!(upgraded["schema_version"], SCHEMA_VERSION);
     assert_eq!(upgraded, current);
     for (key, value) in [
         ("columns", json!(["CreatedIn"])),

@@ -17,7 +17,7 @@ legacy behavior. The generated phase IDs are deterministic per project so
 reopening an unsaved legacy file does not change identity. Strict validation
 checks phase name/identity/order bounds, lifecycle references/order, and
 explicit hosted-opening lifetimes against their wall. Generic plugin API 2 and `.osb`
-container 2 are unchanged. Current full-model native plugins require API 75/schema 95.
+container 2 are unchanged. Current full-model native plugins require API 92/schema 112.
 
 Focused evidence:
 
@@ -251,18 +251,76 @@ the link list with a diagnostic. Select a saved link and use **Review reload**
 and **Apply link** to accept a changed archive from the same source project.
 After saving the host in a different folder, review the relative locator.
 
+In **Manage → Project links**, use **Reference type** to choose **Overlay**
+or **Attachment**. Both types appear directly in the owning project.
+Attachment also propagates when another project links its owner. Overlay is
+the default for new and migrated links.
+
+Each nested locator resolves relative to the archive that owns it. A propagated
+instance combines the position, rotation, elevation, and phase mapping at
+each step. The link review lists the verified descendants and any branches
+that failed to load. A source UUID or SHA-256 mismatch requires review in the
+project that owns that link. Save the owning project after acceptance, then
+review and apply the changed archives in their parent projects outward to
+the top-level host.
+
+Each direct link tree is limited to four levels including the direct link,
+64 attempted instances, 256 MiB of archive bytes, and 512 MiB of estimated
+retained model and scene data. Cycles are rejected. A drawing or 3D view
+accepts up to 256 placements across its visible link trees. A failed child
+leaves verified parents and siblings available in plan and 3D. An incomplete
+visible tree blocks its sheet output and link-aware section solve. Hiding a
+root in a floor plan or reflected ceiling plan hides its whole tree in
+that drawing and on its sheets.
+
 The desktop attachment test exercises path entry, review, Apply, one-step
 undo, and source-byte preservation at 1280×800/100% and 1000×650/150%.
 Separate tests verify digest-checked restoration, distinct pick IDs for each
 instance, and mapped apertures in split 3D.
 
-Floor plans display linked native wall outlines and hosted door and window
-symbols as subdued read-only strokes. Each plan resolves its own mapped source
-phase. Wall apertures use physical presence in that source phase. The saved
-link translation and rotation align the geometry to the host plan, which applies
-its view range, crop, and wall and opening category visibility.
+Floor plans display linked native walls, rectangular columns, slab perimeters
+and openings, and hosted door and window symbols as subdued read-only strokes.
+Each plan resolves its own mapped source phase. Wall apertures use physical
+presence in that source phase. Column and slab outlines use the plan’s phase
+filter and remain visible when wall graphics are hidden. Slab outlines follow
+the authored rings, with overhead edges dashed on screen and paper. The saved
+link translation and rotation align the geometry to the host plan, which
+applies its view range, crop, and wall and opening category visibility.
 
-A sheet viewport uses its owning plan’s reference graphics. The sheet canvas and
+Linked straight stairs and hosted stair railings share the native plan strokes
+for treads, ascent arrows, rails, and posts. They remain visible with walls
+hidden. Their range roles include the cut through a partial tread and dashed
+overhead edges. The phase filter also hides a railing when it excludes the host
+stair.
+Linked straight ramps also preserve the native range bands, cropped outlines,
+and uphill arrows in floor plans and paper output.
+
+Linked single-plane roofs show opening edges and range boundaries without
+tessellation diagonals. Linked casework uses the placed envelope from its
+source cabinet type and instance rotation, with the crop clipping each edge
+individually. Both share the floor plan’s phase filter and appear on sheets and
+in vector PDFs. Linked curtain systems preserve their panel and mullion
+outlines with the same range, crop, and phase handling.
+
+Reflected ceiling plans also show subdued outlines of linked ceilings and
+their openings when ceiling visibility is enabled. The host ceiling range,
+crop, and phase filter apply. Room-backed ceilings resolve the source model’s
+own enclosure at the mapped phase, including verified nested room-bounding
+attachments. An unresolved enclosure omits its derived outline. Only
+propagating attachments are available for this published geometry.
+
+In **Plan settings → Project link visibility**, clear an attachment’s
+checkbox and apply to hide that instance in the saved floor plan or reflected
+ceiling plan. Each view stores its own choices. A hidden attachment still
+supplies room boundaries when Room Bounding is enabled, and its status
+remains visible under **Manage → Project links**.
+
+Physically phased sections derive read-only cuts from each link’s mapped
+source phase. **CutAndProjection** includes host and linked solids in one
+hidden-line solve using the section’s saved side, crop, and depth. See
+[project link cut references](native-sections.md#project-link-cut-references).
+
+A sheet viewport uses its owning drawing’s reference graphics. The sheet canvas and
 vector PDF share those strokes and viewport clipping. If a visible link’s source
 or mapping is unavailable, the floor plan shows a diagnostic and the sheet
 requires the source to be resolved before preview or export.
@@ -270,13 +328,21 @@ requires the source to be resolved before preview or export.
 Acceptance covers rotated and translated links, elevation offsets, clipped
 apertures, distinct phase mappings on two viewports of one sheet, and canvas
 painting at 1280×800/100% and 1000×650/150%. The tests also check source-byte
-preservation and exclusion from host picks and snaps.
+preservation and exclusion from host picks and snaps. A column-only plan
+checks rotated and translated outlines, elevation exclusion, live phase
+remapping, phase filtering, and clipping without an added crop edge. The slab
+regression checks clipped outer and opening edges and their shared paper
+output, with no extra strokes from the crop or fill.
 
 Linked plan strokes stay outside host editing, picking, and snapping. Enable
-**Room Bounding** to use linked wall centerlines for host room enclosures at the
-mapped phase. Linked source schedules, controls for linked phase graphic filters,
-other linked plan categories, nested links, and linked plugin geometry remain
-open. See [linked room boundaries](native-rooms.md#room-bounding-from-linked-walls).
+**Room Bounding** to use linked wall centerlines and room separators for host
+room enclosures at the mapped phase. Linked separators appear as dashed plan
+and paper references on the mapped level. Saved opening schedules can include
+doors and windows from verified nested attachments at the composed schedule
+phase. Nested room boundaries follow the mapped level and phase at each attachment. Linked phase graphic controls, additional linked
+plan categories, and linked plugin geometry remain open. See
+[linked room boundaries](native-rooms.md#room-bounding-from-linked-boundaries)
+and [linked opening schedules](native-hosted-openings.md#linked-openings-in-saved-schedules).
 
 ## Phase-aware opening and Room Finish schedules (schema 48)
 

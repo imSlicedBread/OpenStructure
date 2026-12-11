@@ -62,15 +62,18 @@ pub(super) fn repair_boundary(
     let command = Command::UpdateRoom { id, parameters };
     let mut staged = Editor::new()?;
     staged.document = Document::from_model(model.clone())?;
-    staged.room_link_sources = editor
-        .room_link_sources
+    staged.link_sources = editor
+        .link_sources
         .for_session(staged.document.session_id());
     staged.scene = editor.scene.clone();
     staged.pending_geometry = editor.pending_geometry.clone();
     staged
         .document
         .execute("Repair room boundary", vec![command.clone()])?;
-    preflight_linked_ceilings(staged.document.model(), id, phase)?;
+    let mut resolver = crate::project_links::LinkedCeilingResolver::default();
+    preflight_room_ceilings(staged.document.model(), id, phase, |parameters| {
+        resolver.effective_parameters_at_phase(&staged, parameters, phase)
+    })?;
     staged.regenerate()?;
     staged.native_drawing(view)?;
     editor
@@ -83,17 +86,24 @@ pub(super) fn repair_boundary(
 
 pub(super) fn preflight_linked_ceilings(candidate: &Model, id: Id, phase: Id) -> Result<()> {
     let mut resolver = os_geometry::ceilings::CeilingResolver::default();
+    preflight_room_ceilings(candidate, id, phase, |parameters| {
+        resolver.effective_parameters_at_phase(candidate, parameters, phase)
+    })
+}
+
+fn preflight_room_ceilings(
+    candidate: &Model,
+    id: Id,
+    phase: Id,
+    mut resolve: impl FnMut(&os_model::CeilingParams) -> Result<Option<os_model::CeilingParams>>,
+) -> Result<()> {
     for ceiling in candidate.ceilings.values().filter(|ceiling| {
         ceiling.parameters.boundary_room == Some(id)
             && present_in_phase(candidate, ceiling.id(), phase)
     }) {
-        let effective = resolver
-            .effective_parameters_at_phase(candidate, &ceiling.parameters, phase)?
-            .ok_or_else(|| {
-                Error::Invalid(
-                    "Linked ceiling or its openings do not fit the new room boundary".into(),
-                )
-            })?;
+        let effective = resolve(&ceiling.parameters)?.ok_or_else(|| {
+            Error::Invalid("Linked ceiling or its openings do not fit the new room boundary".into())
+        })?;
         os_geometry::ceilings::ceiling_mesh(
             &effective,
             candidate.levels[&effective.level].parameters.elevation,

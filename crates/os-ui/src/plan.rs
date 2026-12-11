@@ -9,8 +9,10 @@ use os_render::plan::{
 };
 use std::collections::BTreeMap;
 
+mod linked_section_projection;
 mod opening_sections;
 mod section_fills;
+use linked_section_projection::{FrozenSectionLink, RawSection};
 use opening_sections::SectionOpening;
 use section_fills::{SectionFills, material_surface};
 mod drafting;
@@ -40,7 +42,7 @@ pub(super) fn plan_retains_existing_join_support(filter: os_model::PhaseFilter) 
 
 fn section_phase_members(
     model: &os_model::Model,
-    building: Id,
+    building: Option<Id>,
     target: Id,
 ) -> Result<std::collections::BTreeSet<Id>> {
     ensure(
@@ -51,13 +53,15 @@ fn section_phase_members(
     if let Some(message) = diagnostics.into_iter().next() {
         return Err(os_core::Error::Invalid(message));
     }
-    ids.retain(|id| {
-        let host = model.openings.get(id).map_or(*id, |o| o.parameters.host);
-        model.levels[&model.walls[&host].parameters.level]
-            .parameters
-            .building
-            == building
-    });
+    if let Some(building) = building {
+        ids.retain(|id| {
+            let host = model.openings.get(id).map_or(*id, |o| o.parameters.host);
+            model.levels[&model.walls[&host].parameters.level]
+                .parameters
+                .building
+                == building
+        });
+    }
     for &id in model
         .floors
         .keys()
@@ -445,6 +449,28 @@ impl Editor {
             .section
             .expect("validated section definition");
         let building = model.levels[&marker_level].parameters.building;
+        let mut snapshot = self.capture_section(context, section, phase, Some(building))?;
+        if section.phase != os_model::SectionPhase::LegacyUnphased
+            && let Some(target) = phase
+        {
+            snapshot.freeze_section_links(self, target)?;
+        }
+        Ok(snapshot)
+    }
+
+    /// Native sections belong to one marker building and own view annotations.
+    /// A linked capture spans the source buildings and contains only physical geometry.
+    fn capture_section(
+        &self,
+        context: PlanContext,
+        section: os_model::SectionViewSettings,
+        phase: Option<Id>,
+        building: Option<Id>,
+    ) -> Result<PreparedSectionSnapshot> {
+        let model = self.document.model();
+        let native_view = building.map(|_| context.view_id);
+        let in_building =
+            |level: Id| building.is_none_or(|id| model.levels[&level].parameters.building == id);
         ensure(
             model.extensions.is_empty(),
             "Section incomplete: external plugin geometry has no certified section/projection adapter",
@@ -477,7 +503,7 @@ impl Editor {
         let walls = model
             .walls
             .values()
-            .filter(|wall| model.levels[&wall.parameters.level].parameters.building == building)
+            .filter(|wall| in_building(wall.parameters.level))
             .filter(|wall| included(wall.id()))
             .map(|wall| match &scope {
                 Some(ids) => {
@@ -495,14 +521,15 @@ impl Editor {
         )?;
         // An explicit saved phase enables demolition annotation. A physical-only
         // snapshot of an unphased view still serves as a geometry reference.
-        let demolition_phase =
-            phase.filter(|_| section.phase != os_model::SectionPhase::LegacyUnphased);
+        let demolition_phase = phase.filter(|_| {
+            native_view.is_some() && section.phase != os_model::SectionPhase::LegacyUnphased
+        });
         let openings = SectionOpening::capture(model, building, included, demolition_phase)?;
         let floors = model
             .floors
             .values()
             .filter(|e| included(e.id()))
-            .filter(|floor| model.levels[&floor.parameters.level].parameters.building == building)
+            .filter(|floor| in_building(floor.parameters.level))
             .map(|floor| {
                 let level = &model.levels[&floor.parameters.level];
                 let top = level.parameters.elevation + floor.parameters.top_offset;
@@ -517,26 +544,38 @@ impl Editor {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut ceiling_resolver = os_geometry::ceilings::CeilingResolver::default();
+        let mut ceiling_resolver = crate::project_links::LinkedCeilingResolver::default();
         let ceilings = model
             .ceilings
             .values()
             .filter(|e| included(e.id()))
-            .filter(|ceiling| {
-                model.levels[&ceiling.parameters.level].parameters.building == building
-            })
+            .filter(|ceiling| in_building(ceiling.parameters.level))
             .map(|ceiling| {
-                let parameters = match phase {
-                    Some(target) => ceiling_resolver.effective_parameters_at_phase(
-                        model,
+                let parameters = match (building, phase) {
+                    (None, Some(target)) => {
+                        let p = &ceiling.parameters;
+                        let underside =
+                            model.levels[&p.level].parameters.elevation + p.elevation_offset;
+                        if context.crop.is_some_and(|crop| {
+                            underside > crop.max.y || underside + p.thickness < crop.min.y
+                        }) {
+                            return Ok(None);
+                        }
+                        ceiling_resolver.effective_parameters_at_phase(self, p, target)?
+                    }
+                    (_, Some(target)) => ceiling_resolver.effective_parameters_at_phase(
+                        self,
                         &ceiling.parameters,
                         target,
                     )?,
-                    None => ceiling_resolver.effective_parameters(model, &ceiling.parameters)?,
+                    (_, None) => {
+                        ceiling_resolver.effective_parameters(self, &ceiling.parameters)?
+                    }
                 };
                 let Some(parameters) = parameters else {
                     ensure(
-                        section.mode == os_model::SectionDisplayMode::CutOnly,
+                        native_view.is_some()
+                            && section.mode == os_model::SectionDisplayMode::CutOnly,
                         format!(
                             "Section incomplete: ceiling {} has no resolved boundary",
                             ceiling.id()
@@ -556,12 +595,7 @@ impl Editor {
             .stairs
             .values()
             .filter(|e| included(e.id()))
-            .filter(|stair| {
-                model.levels[&stair.parameters.lower_level]
-                    .parameters
-                    .building
-                    == building
-            })
+            .filter(|stair| in_building(stair.parameters.lower_level))
             .map(|stair| {
                 let lower = model.levels[&stair.parameters.lower_level]
                     .parameters
@@ -576,12 +610,7 @@ impl Editor {
             .ramps
             .values()
             .filter(|e| included(e.id()))
-            .filter(|ramp| {
-                model.levels[&ramp.parameters.lower_level]
-                    .parameters
-                    .building
-                    == building
-            })
+            .filter(|ramp| in_building(ramp.parameters.lower_level))
             .map(|ramp| {
                 let lower = model.levels[&ramp.parameters.lower_level]
                     .parameters
@@ -609,9 +638,7 @@ impl Editor {
             .curtain_systems
             .values()
             .filter(|e| included(e.id()))
-            .filter(|curtain| {
-                model.levels[&curtain.parameters.level].parameters.building == building
-            })
+            .filter(|curtain| in_building(curtain.parameters.level))
             .map(|curtain| {
                 Ok((
                     curtain.id(),
@@ -628,7 +655,7 @@ impl Editor {
             .filter(|r| included(r.id()) && included(r.parameters.stair))
             .filter(|railing| {
                 let stair = &model.stairs[&railing.parameters.stair].parameters;
-                model.levels[&stair.lower_level].parameters.building == building
+                in_building(stair.lower_level)
             })
         {
             let geometry = os_geometry::railings::railing_geometry(&railing.parameters, model)?;
@@ -640,14 +667,19 @@ impl Editor {
             railing_members.insert(railing.id(), geometry.members);
         }
         Ok(PreparedSectionSnapshot {
-            text_notes: note_graphics(model, context)?,
+            links: Vec::new(),
+            text_notes: if native_view.is_some() {
+                note_graphics(model, context)?
+            } else {
+                Vec::new()
+            },
             detail_lines: model
                 .detail_lines
                 .values()
-                .filter(|l| l.parameters.view == view)
+                .filter(|l| Some(l.parameters.view) == native_view)
                 .map(|l| os_render::plan::PlanDetailLine {
                     entity: l.id(),
-                    view,
+                    view: l.parameters.view,
                     start: l.parameters.start,
                     end: l.parameters.end,
                 })
@@ -655,7 +687,7 @@ impl Editor {
             callouts: model
                 .section_callouts
                 .values()
-                .filter(|c| c.parameters.parent == view)
+                .filter(|c| Some(c.parameters.parent) == native_view)
                 .map(|c| os_render::plan::PlanCalloutGraphic {
                     entity: c.id(),
                     boundary: os_geometry::plan::PlanCrop {
@@ -674,7 +706,7 @@ impl Editor {
                 .values()
                 // A witness on excluded geometry has no position in this physical section.
                 .filter(|d| {
-                    d.parameters.view == view
+                    Some(d.parameters.view) == native_view
                         && d.parameters.references().all(|r| included(r.entity()))
                 })
                 .map(|d| elevations::dimension_graphic(model, d.id(), &d.parameters))
@@ -684,7 +716,7 @@ impl Editor {
                 .columns
                 .values()
                 .filter(|e| included(e.id()))
-                .filter(|e| model.levels[&e.parameters.level].parameters.building == building)
+                .filter(|e| in_building(e.parameters.level))
                 .map(|e| {
                     (
                         e.id(),
@@ -697,7 +729,7 @@ impl Editor {
                 .casework
                 .values()
                 .filter(|e| included(e.id()))
-                .filter(|e| model.levels[&e.parameters.level].parameters.building == building)
+                .filter(|e| in_building(e.parameters.level))
                 .map(|e| {
                     (
                         e.id(),
@@ -731,9 +763,7 @@ impl Editor {
                     .roofs
                     .values()
                     .filter(|e| included(e.id()))
-                    .filter(|roof| {
-                        model.levels[&roof.parameters.level].parameters.building == building
-                    })
+                    .filter(|roof| in_building(roof.parameters.level))
                     .map(|roof| {
                         (
                             roof.id(),
@@ -1045,7 +1075,7 @@ impl Editor {
             .filter(|v| v.parameters.level == Some(plan_level))
             .filter_map(|v| v.parameters.facade.map(|s| (v.id(), s)))
             .collect();
-        let mut ceiling_resolver = os_geometry::ceilings::CeilingResolver::default();
+        let mut ceiling_resolver = crate::project_links::LinkedCeilingResolver::default();
         // Category and instance visibility affect symbols and references, not the physical
         // apertures already resolved from the phase-filtered wall source above.
         excluded.extend(
@@ -1431,7 +1461,7 @@ impl Editor {
                         })
                         .map(|ceiling| {
                             let parameters = ceiling_resolver.effective_parameters_at_phase(
-                                model,
+                                self,
                                 &ceiling.parameters,
                                 target,
                             )?;
@@ -1461,7 +1491,7 @@ pub(crate) mod phase_tests;
 
 /// Component edges keep assembly ownership; feature numbers include hidden
 /// components so range/crop changes do not renumber visible features.
-fn curtain_plan_lines(
+pub(crate) fn curtain_plan_lines(
     entity: Id,
     parameters: &os_model::CurtainSystemParams,
     components: &[os_model::CurtainComponent],
@@ -1509,7 +1539,7 @@ fn curtain_plan_lines(
 /// Plan marks come from the checked host-derived member geometry. The rail is
 /// split at range transitions; post footprints retain their original feature
 /// slots when the range or crop hides other members.
-fn railing_plan_lines(
+pub(crate) fn railing_plan_lines(
     entity: Id,
     members: &[os_geometry::Mesh],
     context: PlanContext,
@@ -2375,6 +2405,7 @@ struct SectionFloor {
 /// Additional independent solids travel with the frozen section source, without
 /// changing the existing curtain/stair source constructors.
 pub(crate) struct PreparedSectionSnapshot {
+    links: Vec<FrozenSectionLink>,
     text_notes: Vec<os_render::plan::NoteGraphic>,
     detail_lines: Vec<os_render::plan::PlanDetailLine>,
     callouts: Vec<os_render::plan::PlanCalloutGraphic>,
@@ -2402,8 +2433,57 @@ impl std::ops::Deref for PreparedSectionSnapshot {
 }
 
 impl PreparedSectionSnapshot {
-    pub(crate) fn derive(self) -> Result<PlanDrawing> {
-        let hatch_plane = self.source.plane;
+    pub(crate) fn derive(mut self) -> Result<PlanDrawing> {
+        let links = std::mem::take(&mut self.links);
+        let notes = std::mem::take(&mut self.text_notes);
+        let details = std::mem::take(&mut self.detail_lines);
+        let callouts = std::mem::take(&mut self.callouts);
+        let dimensions = std::mem::take(&mut self.dimensions);
+        let mut colors = std::mem::take(&mut self.material_colors);
+        let mut patterns = std::mem::take(&mut self.material_patterns);
+        let plane = self.source.plane;
+        let mut raw = self.into_raw_section()?;
+        let participants = links
+            .iter()
+            .map(|link| link.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        raw.merge_links(
+            links,
+            notes
+                .iter()
+                .map(|note| note.entity)
+                .chain(details.iter().map(|line| line.entity))
+                .chain(callouts.iter().map(|callout| callout.entity))
+                .chain(dimensions.iter().map(|dimension| dimension.entity))
+                .chain([raw.context.view_id]),
+            &mut colors,
+            &mut patterns,
+        )?;
+        let drawing = raw
+            .finish()
+            .and_then(|drawing| {
+                drawing
+                    .with_material_colors(colors)
+                    .with_section_hatches(patterns, plane)
+            })
+            .map_err(|error| {
+                if participants.is_empty() {
+                    error
+                } else {
+                    os_core::Error::Invalid(format!(
+                        "Section incomplete with linked placements [{participants}]: {error}"
+                    ))
+                }
+            })?
+            .with_dimensions(dimensions)?
+            .with_detail_lines(details)?
+            .with_text_notes(notes)?
+            .with_callouts(callouts)?;
+        drawing.with_snap_segments(Vec::new())
+    }
+
+    fn into_raw_section(self) -> Result<RawSection> {
         let mut additional = Vec::new();
         for (id, p, z) in self.columns {
             additional.push((id, os_geometry::columns::column_mesh(&p, z)?));
@@ -2433,19 +2513,7 @@ impl PreparedSectionSnapshot {
                 }
             });
         self.source
-            .derive_with_components(self.railing_members, self.openings, additional, projection)
-            .and_then(|drawing| {
-                let drawing = drawing
-                    .with_material_colors(self.material_colors)
-                    .with_section_hatches(self.material_patterns, hatch_plane)?
-                    .with_dimensions(self.dimensions)?
-                    .with_detail_lines(self.detail_lines)?
-                    .with_text_notes(self.text_notes)?
-                    .with_callouts(self.callouts)?;
-                // Provider lines already contribute their checked line segments.
-                // Section-only solids need not also own a plan footprint item.
-                drawing.with_snap_segments(Vec::new())
-            })
+            .capture_components(self.railing_members, self.openings, additional, projection)
     }
 }
 
@@ -2496,16 +2564,17 @@ impl SectionSnapshot {
         self,
         railing_members: BTreeMap<Id, Vec<os_geometry::Mesh>>,
     ) -> Result<PlanDrawing> {
-        self.derive_with_components(railing_members, Vec::new(), Vec::new(), None)
+        self.capture_components(railing_members, Vec::new(), Vec::new(), None)?
+            .finish()
     }
 
-    fn derive_with_components(
+    fn capture_components(
         self,
         railing_members: BTreeMap<Id, Vec<os_geometry::Mesh>>,
         openings: Vec<SectionOpening>,
         additional: Vec<(Id, os_geometry::Mesh)>,
         projection: Option<os_geometry::elevation::FacadeVolume>,
-    ) -> Result<PlanDrawing> {
+    ) -> Result<RawSection> {
         use os_geometry::plan::PlanRole;
         use os_geometry::section::SECTION_TOLERANCE;
         use os_render::plan::PlanLine;
@@ -2903,6 +2972,36 @@ impl SectionSnapshot {
                 }
             }
         }
+        Ok(RawSection {
+            context: self.context,
+            lines,
+            fills,
+            line_surfaces,
+            demolished,
+            stair_lines,
+            ramp_lines,
+            raw_segment_count,
+            line_count,
+            foreign: Default::default(),
+        })
+    }
+}
+
+impl RawSection {
+    fn finish(self) -> Result<PlanDrawing> {
+        use os_render::plan::PlanLine;
+        let Self {
+            context,
+            mut lines,
+            fills,
+            mut line_surfaces,
+            demolished,
+            stair_lines,
+            ramp_lines,
+            mut line_count,
+            foreign,
+            ..
+        } = self;
         // Historical outlines must not subtract physical projection edges.
         let cut_lines = lines
             .iter()
@@ -2934,7 +3033,7 @@ impl SectionSnapshot {
                 });
             }
         }
-        if projection.is_some() && !demolished.is_empty() {
+        if fills.has_projection() && !demolished.is_empty() {
             opening_sections::keep_projection_foremost(
                 &mut lines,
                 &demolished,
@@ -2943,8 +3042,26 @@ impl SectionSnapshot {
                 line_count,
             )?;
         }
+        let mut references = Vec::new();
+        for id in foreign {
+            if let Some(edges) = lines.remove(&id) {
+                for edge in edges {
+                    line_surfaces.remove(&(id, edge.feature));
+                    if let Some((start, end)) =
+                        os_render::plan::clip_detail_line(context, edge.start, edge.end)?
+                    {
+                        references.push(os_render::sheet::PlanReferenceLine {
+                            start,
+                            end,
+                            role: edge.role,
+                            room_separator: false,
+                        });
+                    }
+                }
+            }
+        }
         let unavailable = lines.keys().copied().collect();
-        PlanDrawing::from_prisms(self.context, &BTreeMap::new(), unavailable)?
+        PlanDrawing::from_prisms(context, &BTreeMap::new(), unavailable)?
             .with_native_lines(lines)
             .and_then(|drawing| drawing.with_secondary_native_lines(demolished))
             .and_then(|drawing| drawing.with_stairs(stair_lines))
@@ -2952,6 +3069,7 @@ impl SectionSnapshot {
             .map(|drawing| drawing.with_line_surfaces(line_surfaces))
             .and_then(|drawing| drawing.with_section_fills(fills.finish()))
             .map(PlanDrawing::with_section_strokes)
+            .and_then(|drawing| drawing.with_section_reference_lines(references))
     }
 }
 
@@ -3715,6 +3833,7 @@ fn derive_room_graphics(
                             seed: context.basis.world_to_plane(room.seed)?,
                             boundary: Vec::new(),
                             area_m2: 0.0,
+                            perimeter_m: None,
                             polygon_area_m2: None,
                             boundary_signature: room.boundary_signature.clone(),
                             diagnostic: Some(message.clone()),
@@ -3769,6 +3888,7 @@ fn derive_room_graphics(
                         seed,
                         boundary,
                         area_m2: face.area_m2,
+                        perimeter_m: Some(face.perimeter_m),
                         polygon_area_m2: face.polygon_area_m2,
                         boundary_signature: room.boundary_signature.clone(),
                         diagnostic: None,
@@ -3781,6 +3901,7 @@ fn derive_room_graphics(
                     seed,
                     boundary: Vec::new(),
                     area_m2: 0.0,
+                    perimeter_m: None,
                     polygon_area_m2: None,
                     boundary_signature: room.boundary_signature.clone(),
                     diagnostic: Some(match diagnostic {

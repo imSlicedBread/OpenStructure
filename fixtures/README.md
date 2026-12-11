@@ -41,11 +41,76 @@ a floor plan for each level and a long section.
 
 | Home | What to inspect |
 | --- | --- |
-| [Lime Court House](lime-court-house.osb) | A two-pane rooflight brings daylight to the kitchen island beside the pergola court. The kitchen section shows the clear roof opening, raised curb and bronze glazing bar. The garden section cuts the potting counter and terracotta tray. [Portfolio board](../output/portfolio/residential/lime-court-house.jpg) |
-| [Lantern Stair House](lantern-stair-house.osb) | The roof-lit stair leads from the street porch to an upper landing library. A paired west casement lights a linen-topped oak seat. Open the bedroom-floor plan and the library section to see how the bookcase meets the seat. [Portfolio board](../output/portfolio/residential/lantern-stair-house.jpg) |
-| [Reedbank House](reedbank-house.osb) | A built-in breakfast booth beside the veranda doors frees the route to the galley. Two stools stow under the bench. The cabin plan also shows the screened outdoor writing table at the veranda’s east end. [Portfolio board](../output/portfolio/residential/reedbank-house.jpg) |
+| [Lime Court House](lime-court-house.osb) | Cedar shutters on bronze tracks screen the west bedrooms. One sash sits partly across its window while the other parks beside the glass. The court and kitchen sections show the pergola, potting bench and island rooflight. [Portfolio board](../output/portfolio/residential/lime-court-house.jpg) |
+| [Lantern Stair House](lantern-stair-house.osb) | Beyond the landing library, paired doors open the rear bedroom to an oak balcony. Its deck shelters the dining-room doors below. The garden section shows the two levels, steel posts and balcony guard. [Portfolio board](../output/portfolio/residential/lantern-stair-house.jpg) |
+| [Reedbank House](reedbank-house.osb) | A zinc canopy follows the boardwalk stair up to the raised veranda. The arrival section shows the pitch over the flight. The cabin plan locates the breakfast booth and the screened outdoor writing table. [Portfolio board](../output/portfolio/residential/reedbank-house.jpg) |
 
-![Three residential homes with details of the kitchen rooflight, landing library and breakfast booth](residential-gallery.png)
+![Three residential homes with details of the cedar bedroom shutter, oak garden balcony and covered boardwalk stair](residential-gallery.png)
+
+### Residential studies II
+
+| Home | What to inspect |
+| --- | --- |
+| [Loomlight House](loomlight-house.osb) | Beyond the glazed delivery porch, the studio has a ceramic dye trough, a slatted draining surface and an ash cutting table. **Dye trough and cutting table** shows the 1.37 m working aisle between the wet and dry benches. [Portfolio board](../output/portfolio/residential/loomlight-house.jpg) |
+| [Corbel Garden House](corbel-garden-house.osb) | A four-pane rooflight brings daylight into the bedroom passage behind the garden loggia. **Rooflight over the bedroom passage** follows the 5.20 m opening to a linen-covered window seat with shoe shelves. [Portfolio board](../output/portfolio/residential/corbel-garden-house.jpg) |
+| [Copper Kite House](copper-kite-house.osb) | The stair to the writing landing now shelters a 3.40 m kitchen pantry. **Pantry beneath the gallery stair** shows how three larch cupboards and two open shelving bays fit below the rising flight. [Portfolio board](../output/portfolio/residential/copper-kite-house.jpg) |
+
+![Loomlight House, Corbel Garden House and Copper Kite House with details of the dye studio, passage rooflight and stair pantry](residential-gallery-ii.png)
+
+### Commercial properties
+
+| Property | What to inspect |
+| --- | --- |
+| [Hearth Lane Bakehouse](hearth-lane-bakehouse.osb) | Bread goes out through a sliding hatch in the arched shopfront. In the bake room, a four-pane northlight sits above the kneading table. **Northlight and cooling trays** cuts through the roof opening and the three slatted trays beneath the worktop. [Portfolio board](../output/portfolio/commercial/hearth-lane-bakehouse.jpg) |
+| [Spoke Yard Cycles](spoke-yard-cycles.osb) | The covered wash bay leads into a workshop with a dedicated wheel-building bench beside the parts store. **Wheel bench and repair aisle** shows the lacing jig, overhead rim rail and 1.34 m aisle to the nearest repair stand. [Portfolio board](../output/portfolio/commercial/spoke-yard-cycles.jpg) |
+| [Fern Court Offices](fern-court-offices.osb) | The west meeting room opens onto a covered pin-up terrace. Separate doors from the east studio serve a materials room with flat files and a focus room with a window desk. **Materials room and focus desk** cuts through the high interior window that connects them. [Portfolio board](../output/portfolio/commercial/fern-court-offices.jpg) |
+
+![The three commercial properties with close-ups of the cooling trays, wheel-building bench and subdivided east office wing](commercial-gallery.png)
+
+### Warehouse studies
+
+| Project | What to inspect |
+| --- | --- |
+| [Quayline Transfer Shed](quayline-transfer-shed.osb) | Beyond the railed dispatch walkway, the shipping canopy drops 372 mm across its 3.10 m projection. **Shipping canopy and downpipe** cuts through the gutter sump and the downpipe where it passes through the apron beside the last post. [Portfolio board](../output/portfolio/warehouses/quayline-transfer-shed.jpg) |
+| [Pomona Cold Store](pomona-cold-store.osb) | A twin-bowl wash station and slatted drainboard face the dry grading bench beside the west window. **Wash bench and grading aisle** cuts through the second bowl, flush floor grate and 1.55 m working aisle. The receiving airlock has its own saved section. [Portfolio board](../output/portfolio/warehouses/pomona-cold-store.jpg) |
+| [Rafter Row Timber Depot](rafter-row-timber-depot.osb) | At the public end of the sorting porch, ten angled boards display fir, ash and cedar. **Timber sample porch** measures the 2.40 m entry between the screens. A display window overlooks the relocated order counter. [Portfolio board](../output/portfolio/warehouses/rafter-row-timber-depot.jpg) |
+
+![Warehouse views and close-ups of the shipping eaves, produce wash station and timber sample porch](warehouse-gallery.png)
+
+### Architectural design development
+
+Three independent concept studies developed with Codex in OpenStructure. The [fifteen-page portfolio](../output/pdf/architecture-design-development.pdf)
+gives each project an overview, a record of its first four revisions and measured details from rounds five through seven.
+The [editable revision archive](../output/portfolio/design-development/model-revisions.zip)
+contains the starting model and seven revision checkpoints for each project.
+
+| Editable study | Résumé bullet | Portfolio boards |
+| --- | --- | --- |
+| [Spindle Hall Materials Exchange](spindle-hall-exchange.osb) | Developed a phased adaptive-reuse concept for a 200 m² mill, coordinating three reopened rooflights, a materials library and separate visitor and goods entrances. | [Project](../output/portfolio/design-development/spindle-hall-exchange.jpg) · [Rounds 1–4](../output/portfolio/design-development/spindle-hall-exchange-development.jpg) · [Shelf, sash and porch connections](../output/portfolio/design-development/spindle-hall-exchange-coordination.jpg) · [Goods threshold and yard sash](../output/portfolio/design-development/spindle-hall-exchange-alignment.jpg) · [Rooflight sills](../output/portfolio/design-development/spindle-hall-exchange-water.jpg) · [Stock rack](../output/portfolio/design-development/spindle-hall-stock-rack.jpg) |
+| [Rill Court Classroom](rill-court-classroom.osb) | Modeled a courtyard classroom and traced roof runoff through a 7.55 m sloping valley, an exposed outlet and a stone inlet to a planted bed. | [Project](../output/portfolio/design-development/rill-court-classroom.jpg) · [Rounds 1–4](../output/portfolio/design-development/rill-court-classroom-development.jpg) · [Rain-chain suspension and inlet crossing](../output/portfolio/design-development/rill-court-classroom-coordination.jpg) · [Teaching hatch, return walk and valley drip](../output/portfolio/design-development/rill-court-classroom-alignment.jpg) · [Bed overflow and gauge](../output/portfolio/design-development/rill-court-classroom-water.jpg) |
+| [Juniper Walk Apartments](juniper-walk-apartments.osb) | Designed four one-bedroom homes across two levels, coordinating shared stair access, stacked kitchen and bath services, and private garden terraces and loggias. | [Project](../output/portfolio/design-development/juniper-walk-apartments.jpg) · [Rounds 1–4](../output/portfolio/design-development/juniper-walk-apartments-development.jpg) · [Guard, screen and stair connections](../output/portfolio/design-development/juniper-walk-apartments-coordination.jpg) · [Sliding hardware and entry thresholds](../output/portfolio/design-development/juniper-walk-apartments-alignment.jpg) · [Twin roof valley and kitchen bowls](../output/portfolio/design-development/juniper-walk-apartments-water.jpg) |
+
+To recreate these studies one revision at a time, use `--base <study-key> <new.osb>`,
+then use `--refine-next <previous.osb> <new.osb>` seven times. Starting any of the three
+study keys directly produces the final design. The seventh round adds the saved sections
+**Rooflight sill to north pitch**, **Bed overflow beneath the court edge** and **Garden valley outlet and rainhead**.
+
+### Architectural work samples
+
+The [six-page application portfolio](../output/pdf/architectural-work-samples.pdf) gives each
+study an overview board and a second page showing four successive design revisions.
+The plans, sections and axonometrics come from the editable models. These independent,
+Codex-assisted studies can be listed under Selected Projects on a résumé.
+
+| Study | Résumé bullet | Drawing |
+| --- | --- | --- |
+| [Fold Street Printworks](fold-street-printworks.osb) | Developed a 216 m² print workshop and gallery, coordinating covered paper receiving, a sliding inspection hatch, a six-tier drying rack and a public display of print proofs. | [Portfolio board](../output/portfolio/application-studies/fold-street-printworks.jpg) |
+| [Stillwater Listening Room](stillwater-listening-room.osb) | Coordinated audience and performer circulation in a four-row listening hall, integrating a flush listening bay beside a companion seat, a 2.70 m stage incline and a mixing position. | [Portfolio board](../output/portfolio/application-studies/stillwater-listening-room.jpg) |
+| [Cairn Loop Trailhead](cairn-loop-trailhead.osb) | Modeled a 1:20 boardwalk on six pairs of piles and detailed its connection to a map room and covered field terrace with a three-plate relief atlas. | [Portfolio board](../output/portfolio/application-studies/cairn-loop-trailhead.jpg) |
+
+The `fold-street`, `stillwater` and `cairn-loop` generator keys produce the finished
+models. To advance an earlier copy by one design round, use
+`stress_structures --refine-next <earlier.osb> <new-file.osb>`.
 
 ### Public Space Studies
 
@@ -85,9 +150,12 @@ one north rooflight and the covered upper bridge alongside their saved sections.
 To generate a fresh archive, choose an existing output directory and a new filename.
 For example, run `cargo run -p os-ui --example stress_structures -- rotunda tideline.osb`.
 The other generator choices are `northlight`, `court`, `contour`, `atlas`, `oculus`,
-`mews`, `kiln`, `strata`, `lime-court`, `lantern-stair` and `reedbank`.
+`mews`, `kiln`, `strata`, `lime-court`, `lantern-stair`, `reedbank`, `loomlight`,
+`corbel-garden`, `copper-kite`, `hearth-lane`, `spoke-yard`, `fern-court`,
+`quayline`, `pomona`, `rafter-row`, `fold-street`, `stillwater`, `cairn-loop`,
+`spindle-hall`, `rill-court` and `juniper-walk`.
 The generator verifies the meshes, undo/redo, native save/reopen and floor-plan
 and section output before publishing the file.
 
-To refine an earlier residential home or original-trio study while keeping its
+To refine an earlier version of a warehouse, commercial property, residential study or original-trio study while keeping its
 entity and view IDs, run `cargo run -p os-ui --example stress_structures -- --refine old-study.osb new-study.osb`.

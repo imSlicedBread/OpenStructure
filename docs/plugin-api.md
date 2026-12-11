@@ -1,10 +1,52 @@
-# Plugin protocols, native Model API 75 and generic API 2
+# Plugin protocols, native Model API 92 and generic API 2
 
-Native API 75 requires schema 95 and transports explicit linked room level
-mappings. Native API 74 introduced room-bounding link settings and qualified
-room boundary signatures. Native API 73 introduced project links in schema 93.
-Full-model guests for earlier native APIs require rebuilding and reinstalling. Generic API 2 remains compatible, including the independent Wall
-example.
+Native API 92 requires schema 112 and transports saved conditional schedule formatting.
+
+Native API 91 requires schema 111 and transports saved schedule column headings, alignment and precision.
+
+Native API 90 requires schema 110 and transports saved schedule column formatting.
+
+Native API 89 requires schema 109 and transports collapsed schedule presentation, mixed-value settings, and Count columns.
+
+Native API 88 requires schema 108 and transports the saved grouped itemization setting.
+
+Native API 87 requires schema 107 and transports saved schedule group formatting.
+
+Native API 86 requires schema 106 and transports up to four saved schedule grouping keys and directions.
+
+Native API 85 requires schema 105 and transports saved row and group sort directions.
+
+Native API 84 requires schema 104 and transports saved Room Finish grouping keys.
+
+Native API 83 requires schema 103 and transports saved Room Finish filters.
+
+Native API 82 requires schema 102 and transports the Room Finish perimeter
+column and sort.
+
+Native API 81 requires schema 101 and transports the per-wall Room Bounding
+setting. Generic API 2 retains its existing Wall fields.
+
+Native API 80 requires schema 100 and transports nested linked room
+boundary identities.
+
+Native API 79 requires schema 99 and transports per-schedule visibility
+exclusions for direct and nested project links.
+
+Native API 78 requires schema 98 and transports the per-instance Attachment
+reference type for saved project links. The default is Overlay.
+
+Native API 77 requires schema 97 and transports saved per-plan project link
+visibility.
+
+Native API 76 requires schema 96 and transports linked opening schedule
+scope and the Source column. Native API 75 introduced explicit linked room
+level mappings. Native API 74 introduced room-bounding link settings and
+qualified room boundary signatures. Native API 73 introduced project links
+in schema 93.
+
+Full-model guests for earlier native APIs require rebuilding and
+reinstalling. Generic API 2 remains compatible, including the independent
+Wall example.
 
 Native API 72 introduced saved phase label presets for door and window tags
 in schema 92.

@@ -487,7 +487,12 @@ pub(super) fn check_shared_edit(e: &mut Editor) -> Result<()> {
     )
 }
 
-fn apply_phase(a: &mut Assembly, first: usize, created_in: Id, demolished_in: Option<Id>) {
+pub(super) fn apply_phase(
+    a: &mut Assembly,
+    first: usize,
+    created_in: Id,
+    demolished_in: Option<Id>,
+) {
     let ids: Vec<_> = a.commands[first..]
         .iter()
         .filter_map(|command| match command {
@@ -497,6 +502,7 @@ fn apply_phase(a: &mut Assembly, first: usize, created_in: Id, demolished_in: Op
             Command::AddRoof(e) => Some(e.id()),
             Command::AddFloor(e) => Some(e.id()),
             Command::AddCasework(e) => Some(e.id()),
+            Command::AddRoom(e) => Some(e.id()),
             _ => None,
         })
         .collect();

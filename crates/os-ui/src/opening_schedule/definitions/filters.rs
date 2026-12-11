@@ -1,7 +1,7 @@
 use crate::egui;
 use os_model::{
-    MAX_SCHEDULE_FILTERS, Model, ScheduleFilter, ScheduleNumericField, ScheduleNumericOperator,
-    ScheduleParams, ScheduleTextField, ScheduleTextOperator,
+    MAX_SCHEDULE_FILTERS, Model, ScheduleCategory, ScheduleFilter, ScheduleNumericField,
+    ScheduleNumericOperator, ScheduleParams, ScheduleTextField, ScheduleTextOperator,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,7 +25,12 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, choic
 pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams, model: &Model) {
     ui.label("Filters · all rules must match (AND); no rules includes all category rows.");
     ui.label("Text ignores case using Rust lowercase; no accent or Unicode normalization.");
-    ui.label("Numbers compare full precision in metres, before cell rounding.");
+    if parameters.category == ScheduleCategory::RoomFinish {
+        ui.label("Area in m² and perimeter in m compare before rounding. Unresolved rooms have no measurement.");
+    } else {
+        ui.label("Numbers compare full precision in metres, before cell rounding.");
+    }
+    let category = parameters.category;
     let mut remove = None;
     let mut move_up = None;
     // Bound the editor height so Save/Cancel remain accessible with many rules.
@@ -37,140 +42,7 @@ pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams, model
                 ui.push_id(("filter", index), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{}.", index + 1));
-                        let mut kind = match filter {
-                            ScheduleFilter::Text { .. } => FilterKind::Text,
-                            ScheduleFilter::Numeric { .. } => FilterKind::Number,
-                            ScheduleFilter::CreatedIn { .. } => FilterKind::CreatedIn,
-                            ScheduleFilter::DemolishedIn { .. } => FilterKind::DemolishedIn,
-                        };
-                        let previous = kind;
-                        choice(
-                            ui,
-                            "kind",
-                            &mut kind,
-                            &[
-                                (FilterKind::Text, "Text"),
-                                (FilterKind::Number, "Number"),
-                                (FilterKind::CreatedIn, "Created in"),
-                                (FilterKind::DemolishedIn, "Demolished in"),
-                            ],
-                        );
-                        if kind != previous {
-                            *filter = match kind {
-                                FilterKind::Number => ScheduleFilter::Numeric {
-                                    field: ScheduleNumericField::Width,
-                                    operator: ScheduleNumericOperator::GreaterOrEqual,
-                                    value: 0.0,
-                                },
-                                FilterKind::CreatedIn => ScheduleFilter::CreatedIn {
-                                    phase: model
-                                        .existing_phase()
-                                        .expect("validated model has phases"),
-                                },
-                                FilterKind::DemolishedIn => {
-                                    ScheduleFilter::DemolishedIn { phase: None }
-                                }
-                                FilterKind::Text => ScheduleFilter::Text {
-                                    field: ScheduleTextField::Name,
-                                    operator: ScheduleTextOperator::Contains,
-                                    value: String::new(),
-                                },
-                            };
-                        }
-                        match filter {
-                            ScheduleFilter::CreatedIn { phase } => {
-                                let mut selected = Some(*phase);
-                                phase_choice(ui, &mut selected, model, false);
-                                if let Some(id) = selected {
-                                    *phase = id;
-                                }
-                            }
-                            ScheduleFilter::DemolishedIn { phase } => {
-                                phase_choice(ui, phase, model, true);
-                            }
-                            ScheduleFilter::Text {
-                                field,
-                                operator,
-                                value,
-                            } => {
-                                choice(
-                                    ui,
-                                    "field",
-                                    field,
-                                    &[
-                                        (ScheduleTextField::Name, "Name"),
-                                        (ScheduleTextField::Mark, "Mark"),
-                                        (ScheduleTextField::Type, "Type"),
-                                        (ScheduleTextField::Level, "Level"),
-                                        (ScheduleTextField::Host, "Host"),
-                                    ],
-                                );
-                                choice(
-                                    ui,
-                                    "operator",
-                                    operator,
-                                    &[
-                                        (ScheduleTextOperator::Equals, "Equals"),
-                                        (ScheduleTextOperator::NotEquals, "Not equals"),
-                                        (ScheduleTextOperator::Contains, "Contains"),
-                                        (ScheduleTextOperator::StartsWith, "Starts with"),
-                                    ],
-                                );
-                                let hint = if *field == ScheduleTextField::Mark
-                                    && matches!(
-                                        operator,
-                                        ScheduleTextOperator::Equals
-                                            | ScheduleTextOperator::NotEquals
-                                    ) {
-                                    "Blank means unmarked"
-                                } else {
-                                    "Filter text"
-                                };
-                                ui.add(
-                                    egui::TextEdit::singleline(value)
-                                        .desired_width(140.0)
-                                        .hint_text(hint),
-                                );
-                            }
-                            ScheduleFilter::Numeric {
-                                field,
-                                operator,
-                                value,
-                            } => {
-                                choice(
-                                    ui,
-                                    "field",
-                                    field,
-                                    &[
-                                        (ScheduleNumericField::Width, "Width"),
-                                        (ScheduleNumericField::Height, "Height"),
-                                        (ScheduleNumericField::Sill, "Sill"),
-                                    ],
-                                );
-                                choice(
-                                    ui,
-                                    "operator",
-                                    operator,
-                                    &[
-                                        (ScheduleNumericOperator::Equals, "Equals"),
-                                        (ScheduleNumericOperator::NotEquals, "Not equals"),
-                                        (ScheduleNumericOperator::Less, "Less"),
-                                        (ScheduleNumericOperator::LessOrEqual, "Less or equal"),
-                                        (ScheduleNumericOperator::Greater, "Greater"),
-                                        (
-                                            ScheduleNumericOperator::GreaterOrEqual,
-                                            "Greater or equal",
-                                        ),
-                                    ],
-                                );
-                                ui.add(
-                                    egui::DragValue::new(value)
-                                        .speed(0.01)
-                                        .max_decimals(15)
-                                        .suffix(" m"),
-                                );
-                            }
-                        }
+                        edit_condition(ui, filter, category, model);
                         if ui
                             .add_enabled(index > 0, egui::Button::new(format!("↑ {}", index + 1)))
                             .on_hover_text("Move filter up")
@@ -202,6 +74,135 @@ pub(super) fn controls(ui: &mut egui::Ui, parameters: &mut ScheduleParams, model
             operator: ScheduleTextOperator::Contains,
             value: String::new(),
         });
+    }
+}
+
+pub(super) fn edit_condition(
+    ui: &mut egui::Ui,
+    filter: &mut ScheduleFilter,
+    category: ScheduleCategory,
+    model: &Model,
+) {
+    let (text_fields, numeric_fields) = if category == ScheduleCategory::RoomFinish {
+        (
+            &ScheduleTextField::ROOM[..],
+            &ScheduleNumericField::ROOM[..],
+        )
+    } else {
+        (
+            &ScheduleTextField::OPENING[..],
+            &ScheduleNumericField::OPENING[..],
+        )
+    };
+    let mut kind = match filter {
+        ScheduleFilter::Text { .. } => FilterKind::Text,
+        ScheduleFilter::Numeric { .. } => FilterKind::Number,
+        ScheduleFilter::CreatedIn { .. } => FilterKind::CreatedIn,
+        ScheduleFilter::DemolishedIn { .. } => FilterKind::DemolishedIn,
+    };
+    let previous = kind;
+    choice(
+        ui,
+        "kind",
+        &mut kind,
+        &[
+            (FilterKind::Text, "Text"),
+            (FilterKind::Number, "Number"),
+            (FilterKind::CreatedIn, "Created in"),
+            (FilterKind::DemolishedIn, "Demolished in"),
+        ],
+    );
+    if kind != previous {
+        *filter = match kind {
+            FilterKind::Number => ScheduleFilter::Numeric {
+                field: numeric_fields[0].0,
+                operator: ScheduleNumericOperator::GreaterOrEqual,
+                value: 0.0,
+            },
+            FilterKind::CreatedIn => ScheduleFilter::CreatedIn {
+                phase: model.existing_phase().expect("validated model has phases"),
+            },
+            FilterKind::DemolishedIn => ScheduleFilter::DemolishedIn { phase: None },
+            FilterKind::Text => ScheduleFilter::Text {
+                field: ScheduleTextField::Name,
+                operator: ScheduleTextOperator::Contains,
+                value: String::new(),
+            },
+        };
+    }
+    match filter {
+        ScheduleFilter::CreatedIn { phase } => {
+            let mut selected = Some(*phase);
+            phase_choice(ui, &mut selected, model, false);
+            if let Some(id) = selected {
+                *phase = id;
+            }
+        }
+        ScheduleFilter::DemolishedIn { phase } => {
+            phase_choice(ui, phase, model, true);
+        }
+        ScheduleFilter::Text {
+            field,
+            operator,
+            value,
+        } => {
+            choice(ui, "field", field, text_fields);
+            choice(
+                ui,
+                "operator",
+                operator,
+                &[
+                    (ScheduleTextOperator::Equals, "Equals"),
+                    (ScheduleTextOperator::NotEquals, "Not equals"),
+                    (ScheduleTextOperator::Contains, "Contains"),
+                    (ScheduleTextOperator::StartsWith, "Starts with"),
+                ],
+            );
+            let hint = if field.allows_blank(*operator) {
+                if *field == ScheduleTextField::Mark {
+                    "Blank means unmarked"
+                } else {
+                    "Blank means no finish"
+                }
+            } else {
+                "Filter text"
+            };
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .desired_width(140.0)
+                    .hint_text(hint),
+            );
+        }
+        ScheduleFilter::Numeric {
+            field,
+            operator,
+            value,
+        } => {
+            choice(ui, "field", field, numeric_fields);
+            choice(
+                ui,
+                "operator",
+                operator,
+                &[
+                    (ScheduleNumericOperator::Equals, "Equals"),
+                    (ScheduleNumericOperator::NotEquals, "Not equals"),
+                    (ScheduleNumericOperator::Less, "Less"),
+                    (ScheduleNumericOperator::LessOrEqual, "Less or equal"),
+                    (ScheduleNumericOperator::Greater, "Greater"),
+                    (ScheduleNumericOperator::GreaterOrEqual, "Greater or equal"),
+                ],
+            );
+            ui.add(
+                egui::DragValue::new(value)
+                    .speed(0.01)
+                    .max_decimals(15)
+                    .suffix(if *field == ScheduleNumericField::Area {
+                        " m²"
+                    } else {
+                        " m"
+                    }),
+            );
+        }
     }
 }
 

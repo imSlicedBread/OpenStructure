@@ -18,7 +18,7 @@ pub(super) struct SectionOpening {
 impl SectionOpening {
     pub(super) fn capture(
         model: &Model,
-        building: Id,
+        building: Option<Id>,
         included: impl Fn(Id) -> bool,
         demolition_phase: Option<Id>,
     ) -> Result<Vec<Self>> {
@@ -38,7 +38,7 @@ impl SectionOpening {
             }
             let host = model.resolve_wall(opening.parameters.host)?.parameters;
             let level = &model.levels[&host.level].parameters;
-            if level.building != building {
+            if building.is_some_and(|id| level.building != id) {
                 continue;
             }
             let parameters = model.resolve_opening(&opening.parameters)?;

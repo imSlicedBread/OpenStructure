@@ -14,6 +14,7 @@ pub(super) struct Draft {
     session: Id,
     revision: u64,
     providers: Vec<(String, Id)>,
+    room_link_stamp: Option<Id>,
     pub id: Id,
     pub original: Option<CeilingParams>,
     pub parameters: CeilingParams,
@@ -30,6 +31,12 @@ impl Draft {
         active != Some(self.context.view_id)
             || editor.document.session_id() != self.session
             || editor.document.revision() != self.revision
+            || ((self.parameters.boundary_room.is_some()
+                || self
+                    .original
+                    .as_ref()
+                    .is_some_and(|p| p.boundary_room.is_some()))
+                && editor.room_link_stamp() != self.room_link_stamp)
             || editor.native_plan_context(self.context.view_id).ok() != Some(self.context)
             || super::plan_provider_signature(editor) != self.providers
             || self.original.as_ref().is_some_and(|original| {
@@ -91,21 +98,24 @@ impl DesktopApp {
                     .diagnostic
                     .unwrap_or_else(|| "Selected room has no resolved boundary".into()),
             )?;
-            let boundary = graphic
-                .boundary
-                .iter()
-                .map(|point| context.basis.plane_to_world(*point))
-                .collect::<Result<Vec<_>>>()?;
-            let parameters = CeilingParams {
+            let mut parameters = CeilingParams {
                 name: format!("Ceiling · {}", room.name),
                 level,
                 material: room.ceiling_material,
                 boundary_room: Some(room_id),
-                boundary,
+                boundary: Vec::new(),
                 holes: Vec::new(),
                 thickness: 0.12,
                 elevation_offset: 2.55,
             };
+            let target = plan_target_phase(self.editor.document.model(), view)?;
+            parameters.boundary = crate::project_links::LinkedCeilingResolver::default()
+                .resolved_room_boundary_at_phase(&self.editor, &parameters, target)?
+                .ok_or_else(|| {
+                    Error::Invalid(
+                        "Selected room has no resolved boundary at this plan phase".into(),
+                    )
+                })?;
             parameters.validate_in(self.editor.document.model())?;
             let elevation = self.editor.document.model().levels[&level]
                 .parameters
@@ -183,6 +193,7 @@ impl DesktopApp {
             session: self.editor.document.session_id(),
             revision: self.editor.document.revision(),
             providers: super::plan_provider_signature(&self.editor),
+            room_link_stamp: self.editor.room_link_stamp(),
             id: Id::new(),
             original: None,
             parameters,
@@ -273,14 +284,10 @@ impl DesktopApp {
             if parameters.boundary_room.is_some() {
                 let target =
                     plan_target_phase(self.editor.document.model(), draft.context.view_id)?;
-                let mut resolver = os_geometry::ceilings::CeilingResolver::default();
+                let mut resolver = crate::project_links::LinkedCeilingResolver::default();
                 os_core::ensure(
                     resolver
-                        .effective_parameters_at_phase(
-                            self.editor.document.model(),
-                            &parameters,
-                            target,
-                        )?
+                        .effective_parameters_at_phase(&self.editor, &parameters, target)?
                         .is_some(),
                     "ceiling loop does not fit the resolved room boundary at this plan phase",
                 )?;
@@ -313,7 +320,7 @@ impl DesktopApp {
             )?;
             let target = plan_target_phase(self.editor.document.model(), draft.context.view_id)?;
             validate_for_apply(
-                self.editor.document.model(),
+                &self.editor,
                 &draft.parameters,
                 draft.original.as_ref(),
                 target,
@@ -351,14 +358,10 @@ impl DesktopApp {
         else {
             return;
         };
-        let mut resolver = os_geometry::ceilings::CeilingResolver::default();
+        let mut resolver = crate::project_links::LinkedCeilingResolver::default();
         let boundary = plan_target_phase(self.editor.document.model(), view)
             .and_then(|target| {
-                resolver.resolved_room_boundary_at_phase(
-                    self.editor.document.model(),
-                    &parameters,
-                    target,
-                )
+                resolver.resolved_room_boundary_at_phase(&self.editor, &parameters, target)
             })
             .ok()
             .flatten()
@@ -410,6 +413,7 @@ impl DesktopApp {
                 session: self.editor.document.session_id(),
                 revision: self.editor.document.revision(),
                 providers: super::plan_provider_signature(&self.editor),
+                room_link_stamp: self.editor.room_link_stamp(),
                 id: ceiling.id(),
                 original: Some(ceiling.parameters.clone()),
                 parameters: ceiling.parameters,
@@ -439,14 +443,14 @@ impl DesktopApp {
                         .rooms
                         .get(&room_id)
                         .map(|room| room.parameters.name.as_str());
-                    let mut resolver = os_geometry::ceilings::CeilingResolver::default();
+                    let mut resolver = crate::project_links::LinkedCeilingResolver::default();
                     let resolved = plan_target_phase(
                         self.editor.document.model(),
                         draft.context.view_id,
                     )
                     .and_then(|target| {
                         resolver.effective_parameters_at_phase(
-                            self.editor.document.model(),
+                            &self.editor,
                             &draft.parameters,
                             target,
                         )
@@ -567,7 +571,7 @@ impl DesktopApp {
                 )
                 .and_then(|target| {
                     validate_for_apply(
-                        self.editor.document.model(),
+                        &self.editor,
                         &draft.parameters,
                         draft.original.as_ref(),
                         target,
@@ -617,12 +621,12 @@ impl DesktopApp {
 }
 
 fn validate_for_apply(
-    model: &os_model::Model,
+    editor: &Editor,
     parameters: &CeilingParams,
     original: Option<&CeilingParams>,
     target: Id,
 ) -> os_core::Result<()> {
-    parameters.validate_in(model)?;
+    parameters.validate_in(editor.document.model())?;
     let linked_geometry_changed = parameters.boundary_room.is_some()
         && original.is_none_or(|original| {
             original.boundary_room != parameters.boundary_room
@@ -631,8 +635,8 @@ fn validate_for_apply(
         });
     if linked_geometry_changed {
         os_core::ensure(
-            os_geometry::ceilings::CeilingResolver::default()
-                .effective_parameters_at_phase(model, parameters, target)?
+            crate::project_links::LinkedCeilingResolver::default()
+                .effective_parameters_at_phase(editor, parameters, target)?
                 .is_some(),
             "ceiling openings must fit the room boundary at this plan phase; fix the source room or detach the boundary",
         )?;

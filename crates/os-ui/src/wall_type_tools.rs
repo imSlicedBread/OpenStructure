@@ -295,6 +295,7 @@ impl DesktopApp {
             });
         }
         self.wall_batch_height_controls(ui, key);
+        self.wall_room_bounding_properties(ui);
         true
     }
 

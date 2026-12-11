@@ -141,6 +141,13 @@ pub(crate) fn validate(model: &Model) -> Result<()> {
         model.project_links.len() <= MAX_PROJECT_LINKS,
         "project link limit exceeded",
     )?;
+    ensure(
+        model
+            .project_link_attachments
+            .iter()
+            .all(|id| model.project_links.contains_key(id)),
+        "attachment must reference an existing project link instance",
+    )?;
     for link in model.project_links.values() {
         link.parameters.validate(model)?;
     }

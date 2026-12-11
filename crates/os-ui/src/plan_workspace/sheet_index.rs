@@ -91,7 +91,10 @@ fn index_pdf(model: &Model, set: Option<Id>, query: &str) -> Result<Vec<u8>> {
             .and_then(|id| model.sheet_sets.get(&id))
             .map_or_else(|| "Project sheets".into(), |set| set.name.clone()),
         columns: vec!["Sheet number".into(), "Sheet name".into()],
+        column_alignments: Vec::new(),
         rows: Vec::new(),
+        spanning_rows: Default::default(),
+        cell_backgrounds: Default::default(),
         footer: Vec::new(),
     };
     let rect = PaperRect {

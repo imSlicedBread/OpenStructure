@@ -466,6 +466,7 @@ fn partition_through_arc_uses_chord_areas_for_partial_runs() {
     for face in &split.faces {
         assert_eq!(face.polygon_area_m2, None);
         assert!((face.area_m2 - full * 0.5).abs() < 1e-6);
+        assert!((face.perimeter_m - (std::f64::consts::PI + 4.)).abs() < 2e-6);
     }
 }
 

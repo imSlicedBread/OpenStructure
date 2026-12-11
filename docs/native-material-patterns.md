@@ -3,7 +3,7 @@
 Schema 69→70 adds project-owned `MaterialPattern` definitions and an optional
 pattern reference on each material. Existing materials migrate to no pattern
 and retain solid cut fills. This increment introduced native API 51 / model
-schema 70; current providers require API 55 / schema 74. Generic plugin API 2
+schema 70; current native full-model providers require API 92 / schema 112. Generic plugin API 2
 and container 2 are unchanged. See
 [`file-format.md`](file-format.md) and [`plugin-api.md`](plugin-api.md).
 
@@ -31,6 +31,13 @@ drawing rather than returning partial output. Projected surfaces are not
 hatch-filled. Canvas, sheet and vector PDF share the same model-space line
 segments; zoom and viewport scale do not change hatch spacing. Hatch strokes
 currently use a fixed black 0.10 mm line weight.
+
+In phased sections, linked native cuts carry their source material colors and
+pattern assignments in both display modes. Each attachment places the source
+XYZ pattern origin in the host section frame. Angle and spacing retain their
+section-plane meaning. Linked sources that share a material UUID keep
+independent appearance assignments, and opaque host cuts mask coincident
+linked hatches. The canvas, sheet, and vector PDF share these checked vectors.
 
 Opening type package v7 carries exactly the material patterns referenced by its
 door/window material snapshots and remaps them on import. Package v6 and earlier

@@ -77,6 +77,8 @@ pub struct RoomFace {
     /// Counterclockwise, without repeating the first vertex.
     pub boundary: Vec<Point2>,
     pub area_m2: f64,
+    /// Length of the closed centerline boundary, measured along source arcs.
+    pub perimeter_m: f64,
     /// Original chord-polygon area when area_m2 uses complete analytic paths.
     pub polygon_area_m2: Option<f64>,
 }
@@ -196,6 +198,19 @@ fn cycle_key(mut sides: Vec<(Id, bool)>) -> FaceKey {
 
 /// Integrate complete source paths in walk order. At each change of logical
 /// side both exact endpoints must snap to the vertex actually used by the walk.
+fn boundary_perimeter(ring: &[Point2], sides: &[(Id, bool)], arcs: &BTreeMap<Id, WallPath>) -> f64 {
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .zip(sides)
+        .map(|((&a, &b), (id, _))| {
+            arcs.get(id).map_or_else(
+                || a.distance(b),
+                |arc| (arc.project(a) - arc.project(b)).abs(),
+            )
+        })
+        .sum()
+}
+
 fn complete_path_area(
     ring: &[Point2],
     sides: &[(Id, bool)],
@@ -501,6 +516,7 @@ fn derive_paths(
                 } else {
                     complete_path_area(&ring, &sides, &paths)
                 };
+                let perimeter_m = boundary_perimeter(&ring, &sides, &arcs);
                 let key = cycle_key(sides);
                 if !arcs.is_empty() {
                     check_curved_face(&key, ring.len())?;
@@ -515,6 +531,7 @@ fn derive_paths(
                     key,
                     boundary: ring,
                     area_m2: analytic_area.unwrap_or(area_m2),
+                    perimeter_m,
                     polygon_area_m2: analytic_area.map(|_| area_m2),
                 });
             }

@@ -122,7 +122,7 @@ fn opening_lifecycle_columns_sorts_and_filters_are_opt_in_and_category_checked()
         ] {
             let mut p = default.clone();
             p.filters.push(filter);
-            assert_eq!(p.validate().is_ok(), opening);
+            p.validate().unwrap();
         }
     }
     for kind in ["created_in", "demolished_in"] {
@@ -151,15 +151,14 @@ fn room_finish_phases_preserve_wire_shape_and_reporting_limits() {
         );
         let mut grouped = params.clone();
         grouped.group_by.push(ScheduleGroupField::Level);
-        assert!(grouped.validate().is_err());
-        let mut filtered = params.clone();
-        filtered.filters.push(ScheduleFilter::Text {
+        grouped.validate().unwrap();
+        grouped.filters.push(ScheduleFilter::Text {
             field: ScheduleTextField::Name,
             operator: ScheduleTextOperator::Contains,
             value: "Office".into(),
         });
-        assert!(filtered.validate().is_err());
-        let schedule = Schedule::new("core.schedule", params);
+        grouped.validate().unwrap();
+        let schedule = Schedule::new("core.schedule", grouped);
         model.schedules.clear();
         model.schedules.insert(schedule.id(), schedule);
         model.validate().unwrap();

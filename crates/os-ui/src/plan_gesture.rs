@@ -67,6 +67,7 @@ pub struct WallGesture {
     pub angle_degrees: String,
     pub(crate) arc: bool,
     pub(crate) arc_bulge: Option<Point2>,
+    pub(crate) new_wall_room_bounding: bool,
 }
 impl WallGesture {
     /// Internal exact-input adapter for a native batch translation. The synthetic
@@ -125,6 +126,7 @@ impl WallGesture {
             angle_degrees: String::new(),
             arc: false,
             arc_bulge: None,
+            new_wall_room_bounding: true,
         })
     }
     /// Explicit independent Wall adapter. It uses the existing API-2 metre-field
@@ -804,7 +806,8 @@ impl WallGesture {
             let model = editor.document.model();
             let assignment = model.wall_type_assignments.get(&source).copied();
             let curved = !parameters.path.is_straight();
-            if curved || assignment.is_some() {
+            let room_bounding = model.wall_is_room_bounding(source);
+            if curved || assignment.is_some() || !room_bounding {
                 let wall = os_model::Wall::new(os_walls::WALL_TYPE, parameters);
                 let id = wall.id();
                 if curved {
@@ -816,6 +819,9 @@ impl WallGesture {
                     os_geometry::walls::NativeWall::from_model(&candidate, id)?.mesh()?;
                 }
                 let mut commands = vec![os_document::Command::AddWall(wall)];
+                if !room_bounding {
+                    commands.push(os_document::Command::SetWallRoomBounding { id, enabled: false });
+                }
                 if let Some(assignment) = assignment {
                     commands.push(os_document::Command::AssignWallType {
                         wall: id,
@@ -847,10 +853,13 @@ impl WallGesture {
             )?;
         }
         let (label, request) = match self.edit {
-            None => (
-                "Draw wall in plan",
-                os_plugin_api::Request::CreateWall(parameters),
-            ),
+            None => {
+                return editor.create_wall_with_room_bounding(
+                    "Draw wall in plan",
+                    parameters,
+                    self.new_wall_room_bounding,
+                );
+            }
             Some((_, WallEdit::OffsetCopy)) => (
                 "Offset wall in plan",
                 os_plugin_api::Request::CreateWall(parameters),

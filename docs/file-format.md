@@ -1,4 +1,91 @@
-# Native .osb format, container 2 / model schema 95
+# Native .osb format, container 2 / model schema 112
+
+Schema 112 adds optional ordered schedule `conditional_formatting` rules and
+`conditional_format_on_sheets`. Rules reference a selected target column,
+reuse the schedule filter condition types, and store an RGB background.
+Older archives retain their original appearance. Native full-model transport
+uses API 92.
+
+Schema 111 adds optional column headings, horizontal alignment and precision
+to saved column formatting. Existing columns retain their headings, left
+alignment and default precision. Native full-model transport uses API 91.
+
+Schema 110 adds optional `column_formatting` to saved schedules. Entries
+reference selected instance columns and store a mixed-value override and
+an optional calculation. Calculations are valid for measured columns. Older
+archives retain their schedule-wide mixed-value display. Native full-model
+transport uses API 90.
+
+Schema 109 adds optional `collapse_groups`, `mixed_values` and a selectable
+`Count` column. A collapsed presentation retains the selected columns and
+shows one data row per group. Existing archives retain their presentation
+and columns. Native full-model transport uses API 89.
+
+Schema 108 adds optional `itemize_groups` to saved schedule definitions. A
+grouped schedule can retain its instance columns and display group headers,
+subtotals and spacing around its instance rows. Older archives keep their
+saved summary presentation. Native full-model transport uses API 88.
+
+Schema 107 adds optional `group_formatting` and `hide_grand_total` fields.
+Formatting is indexed by the four group positions. Each entry can enable a
+header or blank row or hide its enclosing subtotal. Older archives keep their
+previous grouping output. Native full-model transport uses API 87.
+
+Schema 106 accepts up to four ordered grouping keys in saved schedules and
+expands `group_descending` to four Boolean positions. Schema 105 directions
+retain their first two positions and new positions default to ascending.
+Native full-model transport uses API 86.
+
+Schema 105 adds optional `sort_descending` and `group_descending` settings to
+saved schedules. The latter is a pair of Boolean values indexed by the saved
+group keys. Older archives default to ascending, and a position without a group
+key must remain ascending. Native full-model transport uses API 85.
+
+Schema 104 permits up to two ordered grouping keys in Room Finish schedules.
+The existing `group_by` array stores the keys, and legacy Room Finish definitions
+retain an empty array. Summary rows and measurements are derived at read time.
+Native full-model transport uses API 84.
+
+Schema 103 permits saved room finish filters for text, area, perimeter, and
+lifecycle phases. Earlier room schedules keep their empty filter lists.
+Native full-model transport uses API 83.
+
+Schema 102 adds the optional Perimeter column and sort to Room Finish
+schedules. Perimeter is derived from the current enclosure. Saved schedules
+retain their selected columns and sort when upgraded. Native full-model
+transport uses API 82.
+
+Schema 101 stores wall instances excluded from room topology in the
+sparse `non_room_bounding_walls` set. Each UUID must identify a saved wall.
+Older walls migrate as room-bounding. Native full-model transport uses API 81.
+
+Schema 100 adds nested link identities to room boundary signatures. Each
+nested side stores the root-to-leaf placement UUIDs and the source project
+and boundary UUIDs. Native full-model transport uses API 80.
+
+Schema 99 stores a set of excluded placement UUID paths on opening schedules.
+The root must be a link owned by the document. Paths can address a direct
+link, a nested placement, or an unavailable child at the link depth limit.
+Detaching a root removes its exclusions. Older files migrate with an empty
+exclusion set. Native full-model transport uses API 79.
+
+Schema 98 stores the UUIDs of project links set to Attachment in a sparse
+`project_link_attachments` set. Every entry must reference a saved project
+link. An absent entry means Overlay. Older projects migrate to Overlay and
+cannot declare the new field under an earlier schema. Native full-model
+transport requires API 78. Container 2 and generic API 2 retain their formats.
+
+Schema 97 stores hidden project link instances per floor plan or reflected
+ceiling plan. Each assignment pairs a saved view UUID with attachment UUIDs.
+Older projects migrate with their attachments visible in every plan. Native
+full-model transport requires API 77, with generic API 2 and container 2.
+
+Schema 96 adds opt-in linked-opening scope and an optional Source column to
+saved Door, Window, and All schedules. Older schedules retain their saved
+columns and host-only scope. False is omitted from the saved format. Files
+declared under an earlier schema reject an authored linked scope or Source
+column. Native full-model transport requires API 76. Container 2 and generic
+API 2 keep their formats.
 
 Schema 95 adds per-link room level mapping. An absent host-level entry uses
 automatic elevation alignment. A source level UUID selects that level for

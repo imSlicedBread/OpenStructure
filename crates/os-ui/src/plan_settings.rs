@@ -33,6 +33,7 @@ pub(super) struct PlanDraft {
     annotation_crop: bool,
     annotation_values: [String; 4],
     visibility: PlanVisibility,
+    hidden_project_links: BTreeSet<Id>,
     target_phase: Option<Id>,
     phase_filter: os_model::PhaseFilter,
     graphics: graphics::GraphicsDraft,
@@ -88,6 +89,13 @@ impl PlanDraft {
                 [c.min.x, c.min.y, c.max.x, c.max.y].map(|v| v.to_string())
             },
             visibility: s.visibility,
+            hidden_project_links: editor
+                .document
+                .model()
+                .plan_hidden_project_links
+                .get(&id)
+                .cloned()
+                .unwrap_or_default(),
             target_phase: s.target_phase,
             phase_filter: s.phase_filter,
             graphics: graphics::GraphicsDraft::begin(editor.document.model(), id),
@@ -179,6 +187,19 @@ impl PlanDraft {
         if let Some(command) = self.rules.command(editor.document.model(), self.view) {
             commands.push(command);
         }
+        let saved = editor
+            .document
+            .model()
+            .plan_hidden_project_links
+            .get(&self.view);
+        if saved.map_or(!self.hidden_project_links.is_empty(), |hidden| {
+            hidden != &self.hidden_project_links
+        }) {
+            commands.push(Command::SetPlanHiddenProjectLinks {
+                view: self.view,
+                hidden: self.hidden_project_links.clone(),
+            });
+        }
         commands.push(Command::UpdateView {
             id: self.view,
             parameters,
@@ -211,8 +232,34 @@ impl DesktopApp {
                 _ => "Floor plan settings",
             });
             ui.label("Apply changes as one undoable edit. Cancel keeps the saved settings.");
+            let links = &self.editor.document.model().project_links;
+            let height_before_links = ui.min_size().y;
+            if !links.is_empty() {
+                ui.collapsing("Project link visibility", |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("plan_project_link_visibility")
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            for (id, link) in links {
+                                let p = &link.parameters;
+                                let [x, y, z] = p.translation;
+                                let mut visible = !draft.hidden_project_links.contains(id);
+                                let label = format!("{} ({x:.2}, {y:.2}, {z:.2} m)", p.relative_path);
+                                let response = ui.push_id(id, |ui| ui.checkbox(&mut visible, label)).inner;
+                                if response.on_hover_text(format!("Instance {id}")).changed() {
+                                    if visible {
+                                        draft.hidden_project_links.remove(id);
+                                    } else {
+                                        draft.hidden_project_links.insert(*id);
+                                    }
+                                }
+                            }
+                        });
+                });
+            }
+            let link_controls_height = (ui.min_size().y - height_before_links).max(0.0);
             egui::ScrollArea::vertical().id_salt("plan_settings_scroll")
-                .max_height((ctx.content_rect().height()-230.0).max(120.0)).show(ui, |ui| {
+                .max_height((ctx.content_rect().height()-230.0-link_controls_height).max(120.0)).show(ui, |ui| {
                 egui::Grid::new("plan_settings_fields").num_columns(2).show(ui, |ui| {
                     ui.label("Plan name");
                     ui.add(egui::TextEdit::singleline(&mut draft.name).char_limit(256).desired_width(220.0)); ui.end_row();
@@ -323,6 +370,61 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_link_visibility_drafts_apply_only_to_the_active_plan() {
+        let mut editor = Editor::new().unwrap();
+        let level = *editor.document.model().levels.keys().next().unwrap();
+        let floor = editor.create_floor_plan("Floor", level).unwrap();
+        let rcp = editor
+            .create_reflected_ceiling_plan("Ceilings", level)
+            .unwrap();
+        let link = os_model::ProjectLink::new(
+            "core.project_link",
+            os_model::ProjectLinkParams {
+                relative_path: "attached.osb".into(),
+                source_project: Id::new(),
+                source_sha256: "a".repeat(64),
+                phase_map: Default::default(),
+                translation: [0.; 3],
+                yaw: 0.,
+                room_bounding: true,
+                room_level_map: Default::default(),
+            },
+        );
+        let link_id = link.id();
+        editor
+            .command("Attach", Command::AddProjectLink(link))
+            .unwrap();
+        let mut draft = PlanDraft::begin(&editor, rcp).unwrap();
+        draft.hidden_project_links.insert(link_id);
+        assert!(editor.document.model().plan_hidden_project_links.is_empty());
+        assert!(draft.apply(&mut editor, Some(floor)).is_err());
+        let history = editor.document.history_stats().undo_entries;
+        draft.apply(&mut editor, Some(rcp)).unwrap();
+        assert_eq!(editor.document.history_stats().undo_entries, history + 1);
+        assert!(
+            PlanDraft::begin(&editor, floor)
+                .unwrap()
+                .hidden_project_links
+                .is_empty()
+        );
+        let mut reopen = PlanDraft::begin(&editor, rcp).unwrap();
+        assert_eq!(reopen.hidden_project_links, [link_id].into_iter().collect());
+        reopen.hidden_project_links.clear();
+        reopen.apply(&mut editor, Some(rcp)).unwrap();
+        assert!(editor.document.model().plan_hidden_project_links.is_empty());
+        editor.undo().unwrap();
+        assert_eq!(
+            editor.document.model().plan_hidden_project_links[&rcp],
+            [link_id].into_iter().collect()
+        );
+        assert!(
+            editor.document.model().project_links[&link_id]
+                .parameters
+                .room_bounding
+        );
+    }
+
     #[test]
     fn annotation_crop_staged_settings_validate_atomically_and_disable() {
         let mut editor = Editor::new().unwrap();

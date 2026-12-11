@@ -30,6 +30,11 @@ section contours, and sheet/vector-PDF graphics derive from the native ramp.
 Level, material, or ramp edits regenerate dependent views and the 3D scene;
 preview never mutates the live scene.
 
+Read-only project links show straight-run ramp outlines and uphill arrows in
+floor plans, sheets, and vector PDFs. The host range and crop apply after link
+placement, and the host phase filter uses the mapped source phase. Linked ramp
+strokes stay outside host picking and snapping.
+
 ## Persistence, exchange, and limits
 
 Schema 60→61 adds the required `ramps` map. Migration rejects an ambiguous
@@ -63,3 +68,6 @@ feature parity or physical-print/production visual qualification.
   1000×650 / 150%.
 - `crates/os-ifc/tests/exchange.rs`: straight flight round-trip and rejection
   of invalid geometry or level references.
+
+- `crates/os-ui/src/plan_workspace/linked_plan_tests.rs`: linked range bands,
+  arrow, phase remapping, canvas and paper output, and source preservation.

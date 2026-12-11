@@ -2,6 +2,8 @@
 use super::*;
 use crate::project_links::RoomInputs;
 use os_geometry::rooms::{SeedDiagnostic, derive_qualified_path_faces};
+use os_model::ScheduleGroupField;
+use std::cmp::Ordering;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -13,6 +15,7 @@ pub(super) struct RoomRow {
     parameters: os_model::RoomParams,
     finishes: [String; 3],
     pub area: Option<f64>,
+    pub perimeter: Option<f64>,
     pub status: String,
 }
 
@@ -27,6 +30,7 @@ pub(super) fn rows_with_sources(
     editor: Option<&crate::Editor>,
 ) -> Result<Vec<RoomRow>> {
     definition.validate()?;
+    definition.validate_phase_filters(model)?;
     os_core::ensure(
         definition.category == ScheduleCategory::RoomFinish,
         "expected room finish schedule",
@@ -68,7 +72,7 @@ pub(super) fn rows_with_sources(
                 .key(&p.boundary_signature)
                 .ok_or(SeedDiagnostic::FaceChanged)
                 .and_then(|key| faces.faces.resolve_seed(p.seed, &key))
-                .map(|face| face.area_m2)
+                .map(|face| (face.area_m2, face.perimeter_m))
                 .map_err(|error| {
                     match error {
                         SeedDiagnostic::InvalidSeed => "Room seed is invalid",
@@ -80,15 +84,15 @@ pub(super) fn rows_with_sources(
                     .to_owned()
                 }),
         };
-        let (area, status) = match resolved {
-            Ok(area) => (Some(area), "Enclosed".into()),
-            Err(message) => (None, message),
+        let (area, perimeter, status) = match resolved {
+            Ok((area, perimeter)) => (Some(area), Some(perimeter), "Enclosed".into()),
+            Err(message) => (None, None, message),
         };
         let level = model
             .levels
             .get(&p.level)
             .ok_or_else(|| Error::Invalid("Room level is missing".into()))?;
-        result.push(RoomRow {
+        let row = RoomRow {
             id: room.id(),
             level: p.level,
             level_name: level.parameters.name.clone(),
@@ -110,25 +114,38 @@ pub(super) fn rows_with_sources(
                 }
             }),
             area,
+            perimeter,
             status,
-        });
-    }
-    result.sort_by(|a, b| {
-        match definition.sort {
-            ScheduleSort::LevelNumber => {
-                (&a.level_name, &a.parameters.number).cmp(&(&b.level_name, &b.parameters.number))
-            }
-            ScheduleSort::Number => a.parameters.number.cmp(&b.parameters.number),
-            ScheduleSort::Name => a.parameters.name.cmp(&b.parameters.name),
-            ScheduleSort::Area => match (a.area, b.area) {
-                (Some(a), Some(b)) => a.total_cmp(&b),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                _ => std::cmp::Ordering::Equal,
-            },
-            _ => unreachable!("validated room sort"),
+        };
+        if definition
+            .filters
+            .iter()
+            .all(|filter| row.matches(model, filter))
+        {
+            result.push(row);
         }
-        .then(a.id.cmp(&b.id))
+    }
+    let descending = definition.sort_descending;
+    result.sort_by(|a, b| {
+        let order = match definition.sort {
+            ScheduleSort::Area => {
+                compare_optional(a.area, b.area, descending, |a, b| a.total_cmp(&b))
+            }
+            ScheduleSort::Perimeter => {
+                compare_optional(a.perimeter, b.perimeter, descending, |a, b| a.total_cmp(&b))
+            }
+            sort => in_direction(
+                match sort {
+                    ScheduleSort::LevelNumber => (&a.level_name, &a.parameters.number)
+                        .cmp(&(&b.level_name, &b.parameters.number)),
+                    ScheduleSort::Number => a.parameters.number.cmp(&b.parameters.number),
+                    ScheduleSort::Name => a.parameters.name.cmp(&b.parameters.name),
+                    _ => unreachable!("validated room sort"),
+                },
+                descending,
+            ),
+        };
+        order.then(a.id.cmp(&b.id))
     });
     Ok(result)
 }
@@ -146,8 +163,88 @@ fn previous_phase(model: &Model, target: Id) -> Result<Id> {
 }
 
 impl RoomRow {
+    pub(super) fn matches(&self, model: &Model, filter: &ScheduleFilter) -> bool {
+        match filter {
+            ScheduleFilter::CreatedIn { phase } => model
+                .element_lifecycle(self.id)
+                .is_some_and(|lifecycle| lifecycle.created_in == *phase),
+            ScheduleFilter::DemolishedIn { phase } => model
+                .element_lifecycle(self.id)
+                .is_some_and(|lifecycle| lifecycle.demolished_in == *phase),
+            ScheduleFilter::Text {
+                field,
+                operator,
+                value,
+            } => {
+                let text = match field {
+                    ScheduleTextField::Name => &self.parameters.name,
+                    ScheduleTextField::Number => &self.parameters.number,
+                    ScheduleTextField::Level => &self.level_name,
+                    ScheduleTextField::FloorFinish => &self.finishes[0],
+                    ScheduleTextField::WallFinish => &self.finishes[1],
+                    ScheduleTextField::CeilingFinish => &self.finishes[2],
+                    ScheduleTextField::EnclosureStatus => &self.status,
+                    _ => unreachable!("validated room text filter"),
+                };
+                operator.matches(text, value)
+            }
+            ScheduleFilter::Numeric {
+                field,
+                operator,
+                value,
+            } => {
+                let measured = match field {
+                    ScheduleNumericField::Area => self.area,
+                    ScheduleNumericField::Perimeter => self.perimeter,
+                    _ => unreachable!("validated room number filter"),
+                };
+                measured.is_some_and(|actual| operator.matches(actual, *value))
+            }
+        }
+    }
+    pub(super) fn measurement(&self, column: ScheduleColumn) -> Option<f64> {
+        match column {
+            ScheduleColumn::Area => self.area,
+            ScheduleColumn::Perimeter => self.perimeter,
+            _ => None,
+        }
+    }
+
+    pub(super) fn same_value(&self, other: &Self, column: ScheduleColumn) -> bool {
+        let a = &self.parameters;
+        let b = &other.parameters;
+        match column {
+            ScheduleColumn::Level => self.level == other.level,
+            ScheduleColumn::Number => a.number == b.number,
+            ScheduleColumn::Name => a.name == b.name,
+            ScheduleColumn::FloorFinish => {
+                (a.floor_material, &a.floor_finish) == (b.floor_material, &b.floor_finish)
+            }
+            ScheduleColumn::WallFinish => {
+                (a.wall_material, &a.wall_finish) == (b.wall_material, &b.wall_finish)
+            }
+            ScheduleColumn::CeilingFinish => {
+                (a.ceiling_material, &a.ceiling_finish) == (b.ceiling_material, &b.ceiling_finish)
+            }
+            ScheduleColumn::Area => self.area == other.area,
+            ScheduleColumn::Perimeter => self.perimeter == other.perimeter,
+            ScheduleColumn::EnclosureStatus => self.status == other.status,
+            _ => unreachable!("validated room column"),
+        }
+    }
+
+    pub(super) fn display_cell(
+        &self,
+        column: ScheduleColumn,
+        definition: &ScheduleParams,
+    ) -> String {
+        display::measurement(Some(definition), column, self.measurement(column))
+            .unwrap_or_else(|| self.cell(column))
+    }
+
     pub(super) fn cell(&self, column: ScheduleColumn) -> String {
         match column {
+            ScheduleColumn::Count => "1".into(),
             ScheduleColumn::Level => self.level_name.clone(),
             ScheduleColumn::Number => self.parameters.number.clone(),
             ScheduleColumn::Name => self.parameters.name.clone(),
@@ -155,14 +252,166 @@ impl RoomRow {
             ScheduleColumn::WallFinish => self.finishes[1].clone(),
             ScheduleColumn::CeilingFinish => self.finishes[2].clone(),
             ScheduleColumn::Area => self.area.map(|v| format!("{v:.2}")).unwrap_or_default(),
+            ScheduleColumn::Perimeter => self
+                .perimeter
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_default(),
             ScheduleColumn::EnclosureStatus => self.status.clone(),
             _ => unreachable!("validated room column"),
         }
     }
 }
 
-pub(super) fn area_summary(rows: &[RoomRow], columns: &[ScheduleColumn]) -> Vec<String> {
-    if !columns.contains(&ScheduleColumn::Area) {
+fn finish_key(row: &RoomRow, field: ScheduleGroupField) -> (usize, Option<Id>, Option<&str>) {
+    let p = &row.parameters;
+    match field {
+        ScheduleGroupField::FloorFinish => (0, p.floor_material, p.floor_finish.as_deref()),
+        ScheduleGroupField::WallFinish => (1, p.wall_material, p.wall_finish.as_deref()),
+        ScheduleGroupField::CeilingFinish => (2, p.ceiling_material, p.ceiling_finish.as_deref()),
+        _ => unreachable!("validated finish group key"),
+    }
+}
+
+fn compare_group(a: &RoomRow, b: &RoomRow, field: ScheduleGroupField) -> Ordering {
+    match field {
+        ScheduleGroupField::Level => (&a.level_name, a.level).cmp(&(&b.level_name, b.level)),
+        ScheduleGroupField::Name => a.parameters.name.cmp(&b.parameters.name),
+        ScheduleGroupField::EnclosureStatus => a.status.cmp(&b.status),
+        _ => {
+            let (index, a_material, a_code) = finish_key(a, field);
+            let (_, b_material, b_code) = finish_key(b, field);
+            (&a.finishes[index], a_material, a_code).cmp(&(&b.finishes[index], b_material, b_code))
+        }
+    }
+}
+
+fn group_label(row: &RoomRow, field: ScheduleGroupField) -> String {
+    match field {
+        ScheduleGroupField::Level => format!("{} [{}]", row.level_name, row.level),
+        ScheduleGroupField::Name => row.parameters.name.clone(),
+        ScheduleGroupField::EnclosureStatus => row.status.clone(),
+        _ => {
+            let (index, material, code) = finish_key(row, field);
+            if row.finishes[index].is_empty() {
+                "(No finish)".into()
+            } else if let Some(id) = material {
+                match code {
+                    Some(code) => format!("{} [material {id}, code {code}]", row.finishes[index]),
+                    None => format!("{} [material {id}]", row.finishes[index]),
+                }
+            } else {
+                format!("{} [code]", row.finishes[index])
+            }
+        }
+    }
+}
+
+fn group_total(members: &[&RoomRow], measurement: fn(&RoomRow) -> Option<f64>) -> String {
+    members
+        .iter()
+        .filter_map(|room| measurement(room))
+        .reduce(|sum, value| sum + value)
+        .map(|total| format!("{total:.2}"))
+        .unwrap_or_default()
+}
+
+pub(super) fn ordered_by_group<'a>(
+    rows: &'a [RoomRow],
+    definition: &ScheduleParams,
+) -> Vec<&'a RoomRow> {
+    grouping::ordered_by(
+        rows,
+        &definition.group_by,
+        definition.group_descending,
+        compare_group,
+    )
+}
+
+pub(super) fn itemized<'a>(
+    rows: &'a [RoomRow],
+    definition: &ScheduleParams,
+) -> Vec<grouping::ItemizedRow<'a, RoomRow>> {
+    grouping::itemize(group_report(
+        &ordered_by_group(rows, definition),
+        definition,
+    ))
+}
+
+pub(super) fn group_report<'a, 'r>(
+    sorted: &'a [&'r RoomRow],
+    definition: &ScheduleParams,
+) -> Vec<grouping::GroupReportRow<'a, 'r, RoomRow>> {
+    grouping::group_report(
+        sorted,
+        definition,
+        compare_group,
+        |row, key| format!("{}: {}", key.label(), group_label(row, key)),
+        |members, title| {
+            let mut line = format!("{title} · Count: {}", members.len());
+            for (column, label, unit) in [
+                (ScheduleColumn::Area, "Area", "m²"),
+                (ScheduleColumn::Perimeter, "Perimeter", "m"),
+            ] {
+                if definition.columns.contains(&column)
+                    && (!definition.collapse_groups
+                        || definition.calculation(column) == os_model::ScheduleCalculation::None)
+                    && let Some(value) = calculations::value(
+                        members,
+                        column,
+                        os_model::ScheduleCalculation::Total,
+                        RoomRow::measurement,
+                        definition.column_precision(column),
+                    )
+                {
+                    line.push_str(&format!(" · {label}: {value} {unit}"));
+                }
+            }
+            calculations::append_totals(&mut line, members, definition, RoomRow::measurement);
+            line
+        },
+    )
+}
+
+pub(super) fn grouped_table(
+    rows: &[RoomRow],
+    definition: &ScheduleParams,
+) -> os_render::sheet::PaperTable {
+    let keys = &definition.group_by;
+    let sorted = ordered_by_group(rows, definition);
+    let mut columns = grouping::summary_columns(keys);
+    columns.extend(["Area (m²)".into(), "Perimeter (m)".into()]);
+    os_render::sheet::PaperTable {
+        heading: definition.name.clone(),
+        columns,
+        column_alignments: Vec::new(),
+        rows: grouping::summary_rows_by(
+            &sorted,
+            definition,
+            compare_group,
+            group_label,
+            "Grand total",
+        )
+        .into_iter()
+        .map(|mut group| {
+            if let Some(members) = group.members {
+                group.cells.push(group_total(members, |room| room.area));
+                group
+                    .cells
+                    .push(group_total(members, |room| room.perimeter));
+            } else {
+                group.cells.extend([String::new(), String::new()]);
+            }
+            group.cells
+        })
+        .collect(),
+        spanning_rows: Default::default(),
+        cell_backgrounds: Default::default(),
+        footer: vec![],
+    }
+}
+
+pub(super) fn area_summary(rows: &[RoomRow], definition: &ScheduleParams) -> Vec<String> {
+    if !definition.columns.contains(&ScheduleColumn::Area) {
         return vec![];
     }
     let (area, count) = rows
@@ -171,7 +420,10 @@ pub(super) fn area_summary(rows: &[RoomRow], columns: &[ScheduleColumn]) -> Vec<
         .fold((0.0, 0), |(sum, count), area| (sum + area, count + 1));
     let mut summary = Vec::new();
     if count > 0 {
-        summary.push(format!("Area subtotal: {area:.2} m²"));
+        let precision = definition
+            .column_precision(ScheduleColumn::Area)
+            .unwrap_or(2);
+        summary.push(format!("Area subtotal: {area:.precision$} m²"));
     }
     let unresolved = rows.len() - count;
     if unresolved > 0 {
@@ -209,8 +461,37 @@ impl DesktopApp {
                 if rows.is_empty() {
                     ui.label("No rooms.");
                 }
-                for line in area_summary(&rows, &definition.columns) {
-                    ui.label(line);
+                if definition.collapse_groups {
+                    let sorted = ordered_by_group(&rows, definition);
+                    let selected = egui::ScrollArea::both()
+                        .show(ui, |ui| {
+                            collapsed::show(
+                                ui,
+                                definition,
+                                collapsed::rooms(&sorted, definition),
+                                |ui, members| {
+                                    ui.button("Select rooms")
+                                        .clicked()
+                                        .then(|| members.iter().map(|room| room.id).collect())
+                                },
+                                |room, filter| room.matches(self.editor.document.model(), filter),
+                                RoomRow::measurement,
+                            )
+                        })
+                        .inner;
+                    if let Some(ids) = selected {
+                        if ids.len() == 1 {
+                            self.select_schedule_room(*ids.first().unwrap());
+                        } else {
+                            self.set_selection_set(ids);
+                        }
+                    }
+                    return;
+                }
+                if definition.group_by.is_empty() {
+                    for line in area_summary(&rows, definition) {
+                        ui.label(line);
+                    }
                 }
                 if rows.iter().any(|r| {
                     Some(r.id) == self.selected
@@ -220,29 +501,74 @@ impl DesktopApp {
                 }
                 let mut selected = None;
                 egui::ScrollArea::both().show(ui, |ui| {
+                    if !definition.group_by.is_empty() && !definition.itemize_groups {
+                        let table = grouped_table(&rows, definition);
+                        ui.heading("Grouped room totals");
+                        ui.label(
+                            "Area and perimeter totals include rooms with resolved measurements.",
+                        );
+                        egui::Grid::new("room_group_summary")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for column in table.columns {
+                                    ui.strong(column);
+                                }
+                                ui.end_row();
+                                for row in table.rows {
+                                    for cell in row {
+                                        ui.label(cell);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        ui.separator();
+                        ui.heading("Room instances");
+                    }
                     egui::Grid::new("room_finish_schedule")
                         .striped(true)
                         .show(ui, |ui| {
-                            for column in &definition.columns {
-                                ui.strong(if *column == ScheduleColumn::Name {
-                                    "Name"
-                                } else {
-                                    column.label()
+                            for &column in &definition.columns {
+                                display::cell(ui, Some(definition), column, |ui| {
+                                    ui.strong(display::heading(Some(definition), column));
                                 });
                             }
                             ui.end_row();
-                            for row in rows {
+                            let lines = if definition.itemize_groups {
+                                itemized(&rows, definition)
+                            } else {
+                                rows.iter().map(grouping::ItemizedRow::Instance).collect()
+                            };
+                            for line in lines {
+                                let row = match line {
+                                    grouping::ItemizedRow::Instance(row) => row,
+                                    grouping::ItemizedRow::Band(text) => {
+                                        grouping::draw_band(ui, &text, definition.columns.len());
+                                        continue;
+                                    }
+                                };
                                 ui.push_id(row.id, |ui| {
-                                    for column in &definition.columns {
-                                        if ui
-                                            .selectable_label(
-                                                self.selected == Some(row.id),
-                                                row.cell(*column),
-                                            )
-                                            .clicked()
-                                        {
-                                            selected = Some(row.id);
-                                        }
+                                    for &column in &definition.columns {
+                                        let fill =
+                                            conditional::color(definition, column, |filter| {
+                                                row.matches(self.editor.document.model(), filter)
+                                            });
+                                        display::highlighted_cell(
+                                            ui,
+                                            Some(definition),
+                                            column,
+                                            fill,
+                                            |ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        self.selected == Some(row.id),
+                                                        row.display_cell(column, definition),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    selected = Some(row.id);
+                                                }
+                                            },
+                                        );
                                     }
                                     ui.end_row();
                                 });

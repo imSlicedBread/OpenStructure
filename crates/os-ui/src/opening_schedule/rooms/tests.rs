@@ -73,6 +73,46 @@ pub(crate) fn fixture() -> (DesktopApp, Id, Id, Id, Id) {
 }
 
 #[test]
+fn room_finish_grouping_uses_material_identity_and_unrounded_totals() {
+    use os_model::{Material, MaterialParams, ScheduleGroupField::FloorFinish};
+
+    let (app, _, schedule, _, _) = fixture();
+    let mut model = app.editor.document.model().clone();
+    let mut definition = model.schedules[&schedule].parameters.clone();
+    definition.group_by = vec![FloorFinish];
+    let ids: Vec<_> = model.rooms.keys().copied().collect();
+    for room in ids {
+        let material = Material::new(
+            "core.material",
+            MaterialParams {
+                name: "Tile".into(),
+                density_kg_m3: 2000.0,
+                color: [128; 3],
+                cut_pattern: None,
+            },
+        );
+        let p = &mut model.rooms.get_mut(&room).unwrap().parameters;
+        p.floor_material = Some(material.id());
+        p.floor_finish = Some("F-01".into());
+        model.materials.insert(material.id(), material);
+    }
+    let mut rows = rows(&model, &definition).unwrap();
+    for row in &mut rows {
+        row.area = Some(1.234);
+        row.perimeter = Some(2.344);
+    }
+    let table = grouped_table(&rows, &definition);
+    assert_eq!(table.rows.len(), 3);
+    assert_ne!(table.rows[0][1], table.rows[1][1]);
+    for group in &table.rows[..2] {
+        assert_eq!(group[0], "Group");
+        assert!(group[1].starts_with("Tile · F-01"));
+        assert_eq!(group[2..], ["1", "1.23", "2.34"]);
+    }
+    assert_eq!(table.rows[2], ["Grand total", "", "2", "2.47", "4.69"]);
+}
+
+#[test]
 fn room_area_subtotal_counts_only_resolved_schedule_rows() {
     let (mut app, first, schedule, _, _) = fixture();
     let definition = app.editor.document.model().schedules[&schedule]
@@ -190,7 +230,26 @@ fn phased_room_finish_rows_use_target_topology_and_demolished_rooms_previous_are
     .unwrap();
     assert_eq!(demolished.len(), 2);
     assert!(demolished.iter().all(|row| row.area == Some(12.0)));
+    assert!(demolished.iter().all(|row| row.perimeter == Some(14.0)));
     assert!(demolished.iter().all(|row| row.id != replacement));
+
+    let mut demolition_metrics = definition(PhaseFilter::ShowAll);
+    demolition_metrics.filters = vec![
+        os_model::ScheduleFilter::DemolishedIn {
+            phase: Some(target),
+        },
+        os_model::ScheduleFilter::Numeric {
+            field: os_model::ScheduleNumericField::Perimeter,
+            operator: os_model::ScheduleNumericOperator::Equals,
+            value: 14.,
+        },
+    ];
+    assert_eq!(
+        rows(app.editor.document.model(), &demolition_metrics)
+            .unwrap()
+            .len(),
+        2
+    );
 
     let new_rooms = rows(
         app.editor.document.model(),
@@ -447,6 +506,11 @@ fn room_finish_rows_live_area_order_unresolved_identity_and_history() {
     let by_area = rows(app.editor.document.model(), &sorted).unwrap();
     assert_eq!(by_area[0].area, Some(9.));
     assert_eq!(by_area[1].id, room);
+    sorted.sort = ScheduleSort::Perimeter;
+    let by_perimeter = rows(app.editor.document.model(), &sorted).unwrap();
+    assert_eq!(by_perimeter[0].perimeter, Some(12.));
+    assert_eq!(by_perimeter[1].perimeter, Some(16.));
+    assert_eq!(by_perimeter[1].id, room);
     app.editor
         .command(
             "Break enclosure",
@@ -457,6 +521,7 @@ fn room_finish_rows_live_area_order_unresolved_identity_and_history() {
     assert_eq!(broken[0].id, room);
     assert_eq!(broken[0].area, None);
     assert_eq!(broken[0].cell(ScheduleColumn::Area), "");
+    assert_eq!(broken[0].cell(ScheduleColumn::Perimeter), "");
     assert!(broken[0].status.contains("enclosure changed"));
     assert_eq!(broken[0].cell(ScheduleColumn::FloorFinish), "F1");
     assert_eq!(broken[0].cell(ScheduleColumn::WallFinish), "W1");
@@ -664,4 +729,90 @@ fn room_finish_schedule_ui_selection_properties_history_and_stale_drafts_at_both
         app.apply_room_properties();
         assert_eq!(app.editor.document.model(), &moved);
     }
+}
+
+#[test]
+fn room_schedule_filters_use_live_measurements_and_finish_values() {
+    use os_model::{
+        ScheduleFilter, ScheduleNumericField as Field, ScheduleNumericOperator as Op,
+        ScheduleTextField as Text, ScheduleTextOperator,
+    };
+    let (mut app, first, _, _, partition) = fixture();
+    app.select(Some(first));
+    app.room_finish_draft = ["Vinyl".into(), String::new(), String::new()];
+    app.apply_room_properties();
+    move_partition(&mut app, partition);
+
+    let mut definition = ScheduleParams::new("Finish and size", ScheduleCategory::RoomFinish);
+    definition.filters = vec![
+        ScheduleFilter::Text {
+            field: Text::FloorFinish,
+            operator: ScheduleTextOperator::Equals,
+            value: "VINYL".into(),
+        },
+        ScheduleFilter::Numeric {
+            field: Field::Area,
+            operator: Op::Greater,
+            value: 14.999_999,
+        },
+        ScheduleFilter::Numeric {
+            field: Field::Perimeter,
+            operator: Op::Less,
+            value: 16.000_001,
+        },
+    ];
+    let matched = rows(app.editor.document.model(), &definition).unwrap();
+    assert_eq!(
+        matched.iter().map(|room| room.id).collect::<Vec<_>>(),
+        [first]
+    );
+
+    definition.filters[0] = ScheduleFilter::Text {
+        field: Text::FloorFinish,
+        operator: ScheduleTextOperator::Equals,
+        value: String::new(),
+    };
+    let matched = rows(app.editor.document.model(), &definition).unwrap();
+    assert!(matched.is_empty());
+    definition.filters.truncate(1);
+    assert_eq!(
+        rows(app.editor.document.model(), &definition)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    app.editor
+        .command(
+            "Break enclosure",
+            Command::RemoveRoomSeparationLine(partition),
+        )
+        .unwrap();
+    definition.filters = vec![ScheduleFilter::Numeric {
+        field: Field::Perimeter,
+        operator: Op::NotEquals,
+        value: 0.,
+    }];
+    assert!(
+        rows(app.editor.document.model(), &definition)
+            .unwrap()
+            .is_empty()
+    );
+    definition.filters = vec![ScheduleFilter::Text {
+        field: Text::EnclosureStatus,
+        operator: ScheduleTextOperator::NotEquals,
+        value: "Enclosed".into(),
+    }];
+    assert_eq!(
+        rows(app.editor.document.model(), &definition)
+            .unwrap()
+            .len(),
+        2
+    );
+    app.editor.undo().unwrap();
+    assert!(
+        rows(app.editor.document.model(), &definition)
+            .unwrap()
+            .is_empty()
+    );
 }

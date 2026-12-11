@@ -49,6 +49,8 @@ fn project_links_dialog_attaches_reviewed_sibling_source_at_both_dpis() {
         h.click("Exclude this host level");
         h.click("Exclude this host level");
         h.click(&source_label);
+        h.click("Overlay");
+        h.click("Attachment");
         assert_eq!(h.app.editor.document.model(), &original);
         assert_eq!(h.app.editor.document.history_stats(), history);
         let apply = h
@@ -61,6 +63,7 @@ fn project_links_dialog_attaches_reviewed_sibling_source_at_both_dpis() {
         assert_eq!(model.project_links.len(), 1);
         assert_eq!(link.parameters.relative_path, "../source.osb");
         assert!(link.parameters.room_bounding);
+        assert!(model.project_link_attachments.contains(&instance));
         assert_eq!(
             link.parameters.room_level_map.get(&host_level),
             Some(&Some(source_level))
@@ -91,5 +94,97 @@ fn project_links_dialog_attaches_reviewed_sibling_source_at_both_dpis() {
         h.frame(vec![]);
         assert_eq!(h.app.editor.document.model(), &original);
         assert!(h.app.links.layer.is_none());
+    }
+}
+
+#[test]
+fn plan_project_link_visibility_controls_stage_and_apply_at_both_dpis() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let mut h = Harness::at_size(size, scale);
+        let view = h
+            .app
+            .editor
+            .create_floor_plan("Linked reference plan", h.app.active_level)
+            .unwrap();
+        h.app.focus_plan(Some(view));
+        let link = os_model::ProjectLink::new(
+            "core.project_link",
+            os_model::ProjectLinkParams {
+                relative_path: "architectural.osb".into(),
+                source_project: Id::new(),
+                source_sha256: "a".repeat(64),
+                phase_map: Default::default(),
+                translation: [0.; 3],
+                yaw: 0.,
+                room_bounding: true,
+                room_level_map: Default::default(),
+            },
+        );
+        let link_id = link.id();
+        h.app
+            .editor
+            .command("Attach source", Command::AddProjectLink(link))
+            .unwrap();
+        let history = h.app.editor.document.history_stats();
+        let label = "architectural.osb (0.00, 0.00, 0.00 m)";
+        let toggle_visibility = |h: &mut Harness| {
+            h.settle_plan();
+            h.click("Plan settings");
+            for _ in 0..12 {
+                if h.visible_text_rect("Project link visibility").is_some() {
+                    break;
+                }
+                h.frame(vec![]);
+            }
+            assert!(
+                h.visible_text_rect("Project link visibility").is_some(),
+                "visibility header at scale {scale}, draft open: {}",
+                h.app.plan_draft.is_some()
+            );
+            if h.visible_text_rect(label).is_none() {
+                h.click("Project link visibility");
+            }
+            for _ in 0..12 {
+                if h.visible_text_rect(label).is_some() {
+                    break;
+                }
+                h.frame(vec![]);
+            }
+            h.click(label);
+        };
+        toggle_visibility(&mut h);
+        assert!(
+            h.app
+                .editor
+                .document
+                .model()
+                .plan_hidden_project_links
+                .is_empty()
+        );
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        h.click("Cancel plan settings");
+        assert!(h.app.plan_draft.is_none(), "Cancel at scale {scale}");
+        assert!(
+            h.app
+                .editor
+                .document
+                .model()
+                .plan_hidden_project_links
+                .is_empty()
+        );
+
+        toggle_visibility(&mut h);
+        h.click("Apply plan settings");
+        assert_eq!(
+            h.app.editor.document.model().plan_hidden_project_links[&view],
+            [link_id].into_iter().collect()
+        );
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
     }
 }

@@ -3,7 +3,7 @@ use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: u32 = 95;
+pub const SCHEMA_VERSION: u32 = 112;
 mod project_links;
 pub use project_links::*;
 mod project_link_mapping;
@@ -44,8 +44,10 @@ mod plan_graphics;
 mod plan_graphics_rules;
 pub use plan_graphics_rules::*;
 mod plan_hidden_openings;
+mod plan_hidden_project_links;
 pub use plan_element_graphics::*;
 pub use plan_graphics::*;
+pub use plan_hidden_project_links::deserialize_project_link_set as deserialize_hidden_link_set;
 mod columns;
 pub use columns::*;
 mod casework;
@@ -449,6 +451,13 @@ pub type View = Entity<ViewParams>;
 pub struct Model {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_links: BTreeMap<Id, ProjectLink>,
+    /// Attachment instances propagate when this model is linked. All other instances are overlays.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeSet::is_empty",
+        deserialize_with = "plan_hidden_project_links::deserialize_project_link_set"
+    )]
+    pub project_link_attachments: BTreeSet<Id>,
     pub group_definitions: BTreeMap<Id, GroupDefinition>,
     pub group_instances: BTreeMap<Id, GroupInstance>,
     pub text_notes: BTreeMap<Id, TextNote>,
@@ -460,6 +469,12 @@ pub struct Model {
     pub buildings: BTreeMap<Id, Building>,
     pub levels: BTreeMap<Id, Level>,
     pub walls: BTreeMap<Id, Wall>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeSet::is_empty",
+        deserialize_with = "rooms::deserialize_non_bounding_walls"
+    )]
+    pub non_room_bounding_walls: BTreeSet<Id>,
     pub wall_types: BTreeMap<Id, WallType>,
     pub wall_type_assignments: BTreeMap<Id, WallTypeAssignment>,
     pub wall_joins: BTreeMap<Id, WallJoin>,
@@ -505,6 +520,12 @@ pub struct Model {
     pub plan_graphics_rules: BTreeMap<Id, Vec<PlanGraphicsRule>>,
     #[serde(deserialize_with = "plan_hidden_openings::deserialize")]
     pub plan_hidden_openings: BTreeMap<Id, BTreeSet<Id>>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "plan_hidden_project_links::deserialize"
+    )]
+    pub plan_hidden_project_links: BTreeMap<Id, BTreeSet<Id>>,
     pub sheets: BTreeMap<Id, Sheet>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sheet_sets: BTreeMap<Id, SheetSet>,
@@ -546,6 +567,7 @@ impl Model {
         Self {
             schema_version: SCHEMA_VERSION,
             project_links: BTreeMap::new(),
+            project_link_attachments: BTreeSet::new(),
             group_definitions: BTreeMap::new(),
             group_instances: BTreeMap::new(),
             text_notes: BTreeMap::new(),
@@ -556,6 +578,7 @@ impl Model {
             buildings: BTreeMap::from([(building.id(), building)]),
             levels: BTreeMap::from([(level.id(), level)]),
             walls: BTreeMap::new(),
+            non_room_bounding_walls: BTreeSet::new(),
             wall_types: BTreeMap::new(),
             wall_type_assignments: BTreeMap::new(),
             wall_joins: BTreeMap::new(),
@@ -598,6 +621,7 @@ impl Model {
             plan_element_graphics_overrides: BTreeMap::new(),
             plan_graphics_rules: BTreeMap::new(),
             plan_hidden_openings: BTreeMap::new(),
+            plan_hidden_project_links: BTreeMap::new(),
             sheets: BTreeMap::new(),
             sheet_sets: BTreeMap::new(),
             drawing_issues: BTreeMap::new(),
@@ -648,6 +672,7 @@ impl Model {
         check_map!(casework, "core.casework");
         check_map!(grids, "core.grid");
         check_map!(walls, "org.openstructure.walls.wall");
+        rooms::validate_non_bounding_walls(self)?;
         check_map!(wall_types, "core.wall_type");
         ensure(
             self.wall_types.len() <= MAX_WALL_TYPES,
@@ -729,6 +754,7 @@ impl Model {
         self.validate_plan_element_graphics()?;
         self.validate_plan_graphics_rules()?;
         self.validate_plan_hidden_openings()?;
+        self.validate_plan_hidden_project_links()?;
         check_map!(sheets, "core.sheet");
         check_map!(schedules, "core.schedule");
         schedules::validate(self)?;

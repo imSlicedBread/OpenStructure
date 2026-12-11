@@ -1,5 +1,7 @@
 //! Build, exercise and save one of the native architectural stress fixtures.
 mod buildings;
+mod commercial;
+mod commercial_thresholds;
 mod early_studies;
 mod fittings;
 mod gathering_spaces;
@@ -11,6 +13,8 @@ mod public_envelopes;
 mod public_spaces;
 mod public_thresholds;
 mod residential;
+mod residential_exteriors;
+mod residential_garden_rooms;
 mod residential_interiors;
 mod residential_porches;
 mod working_spaces;
@@ -53,6 +57,55 @@ impl Assembly {
         let id = material.id();
         self.commands.push(Command::AddMaterial(material));
         id
+    }
+
+    fn rooms(&mut self, level: Id, labels: &[(&str, &str, f64, f64)]) -> Result<()> {
+        let paths: Vec<_> = self
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Command::AddWall(w) if w.parameters.level == level => {
+                    Some((w.id(), w.parameters.path.clone()))
+                }
+                Command::AddRoomSeparationLine(s) if s.parameters.level == level => {
+                    Some((s.id(), straight(s.parameters.start, s.parameters.end)))
+                }
+                _ => None,
+            })
+            .collect();
+        let faces = os_geometry::rooms::derive_path_faces(&paths)
+            .map_err(|e| os_core::Error::Invalid(format!("Room graph: {e:?}")))?;
+        let mut occupied = std::collections::BTreeSet::new();
+        for &(number, name, x, y) in labels {
+            let seed = p(x, y);
+            let face = faces
+                .assign_seed(seed)
+                .map_err(|e| os_core::Error::Invalid(format!("{name}: {e:?}")))?;
+            let signature = face.key.host_signature();
+            ensure(
+                occupied.insert(signature.clone()),
+                "Two rooms occupy one face",
+            )?;
+            let parameters = RoomParams {
+                number: number.into(),
+                name: name.into(),
+                level,
+                seed,
+                boundary_signature: signature,
+                floor_finish: None,
+                wall_finish: None,
+                ceiling_finish: None,
+                floor_material: None,
+                wall_material: None,
+                ceiling_material: None,
+            };
+            parameters
+                .validate()
+                .map_err(|e| os_core::Error::Invalid(format!("{name}: {e}")))?;
+            self.commands
+                .push(Command::AddRoom(Room::new("core.room", parameters)));
+        }
+        Ok(())
     }
 
     fn slab(
@@ -337,10 +390,15 @@ fn verify_drawings(editor: &Editor) -> Result<()> {
 }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let refining = args.len() == 3 && args[0] == "--refine";
-    if args.len() != 2 && !refining {
-        return Err("Usage: stress_structures <rotunda|northlight|court|contour|atlas|oculus|mews|kiln|strata|lime-court|lantern-stair|reedbank> <new-file.osb> or stress_structures --refine <study.osb> <new-file.osb>".into());
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let base_only = args.first().is_some_and(|arg| arg == "--base");
+    if base_only {
+        args.remove(0);
+    }
+    let next_only = args.first().is_some_and(|arg| arg == "--refine-next");
+    let refining = args.len() == 3 && (args[0] == "--refine" || next_only);
+    if args.len() != 2 && (!refining || base_only) {
+        return Err("Use [--base] <study-key> <new.osb>, or --refine / --refine-next <study.osb> <new.osb>. See fixtures/README.md for study keys.".into());
     }
     let path = Path::new(args.last().unwrap());
     if path
@@ -353,7 +411,21 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut editor = Editor::new()?;
     if refining {
         editor.open(Path::new(&args[1]))?;
-        if residential_porches::supports(&editor.document.model().project.parameters.name) {
+        if let Some(rounds) = commercial_thresholds::application::rounds(
+            &editor.document.model().project.parameters.name,
+        ) {
+            commercial_thresholds::application::apply(&mut editor, &rounds, next_only)?;
+        } else if next_only {
+            return Err("--refine-next takes an architectural work sample".into());
+        } else if let Some(details) =
+            commercial_thresholds::details(&editor.document.model().project.parameters.name)
+        {
+            commercial_thresholds::refine(&mut editor, details)?;
+        } else if residential_garden_rooms::supports(
+            &editor.document.model().project.parameters.name,
+        ) {
+            residential_garden_rooms::refine(&mut editor)?;
+        } else if residential_porches::supports(&editor.document.model().project.parameters.name) {
             residential_porches::refine(&mut editor)?;
         } else if public_details::supports(&editor.document.model().project.parameters.name) {
             public_details::refine(&mut editor)?;
@@ -366,67 +438,144 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let ground_id = ground.id();
     let building = ground.parameters.building;
     let mut assembly = Assembly::default();
-    let (title, section_start, section_end, section_top) =
-        match args[0].to_str() {
-            Some("lime-court") => {
-                residential::lime_court(&mut assembly,ground_id)?;
-                ("Lime Court House",p(-1.0,4.86),p(15.5,4.86),4.4)
-            }
-            Some("lantern-stair") => {
-                residential::lantern_stair(&mut assembly,ground_id,building)?;
-                ("Lantern Stair House",p(5.13,-1.5),p(5.13,15.4),7.8)
-            }
-            Some("reedbank") => {
-                residential::reedbank(&mut assembly,ground_id,building)?;
-                ("Reedbank House",p(7.562,-3.49),p(7.562,6.51),6.2)
-            }
-            Some("rotunda") => {
-                buildings::rotunda(&mut assembly, ground_id);
-                ("Tideline Rotunda", p(-14.0, 0.9), p(14.0, 0.9), 5.5)
-            }
-            Some("northlight") => {
-                buildings::northlight(&mut assembly, ground_id)?;
-                ("Northlight Works", p(0.12, -23.0), p(0.12, 23.0), 8.0)
-            }
-            Some("court") => {
-                buildings::court(&mut assembly, ground_id, building);
-                ("Switchback Court", p(-13.0, 1.15), p(13.0, 1.15), 18.0)
-            }
-            Some("contour") => {
-                public_spaces::contour(&mut assembly, ground_id, building);
-                (
-                    "Contour Walk",
-                    public_spaces::oblique(p(-11.0, 5.4)),
-                    public_spaces::oblique(p(11.0, 5.4)),
-                    9.0,
-                )
-            }
-            Some("atlas") => {
-                public_spaces::atlas(&mut assembly, ground_id)?;
-                ("Atlas Reading Rooms", p(-12.0, 2.5), p(12.0, 2.5), 5.0)
-            }
-            Some("oculus") => {
-                public_spaces::oculus(&mut assembly, ground_id);
-                ("Oculus Market", p(-10.0, 4.0), p(10.0, 4.0), 6.0)
-            }
-            Some("mews") => {
-                portfolio::mews(&mut assembly, ground_id);
-                ("Compass Mews", p(-15.0, 0.75), p(15.0, 0.75), 5.0)
-            }
-            Some("kiln") => {
-                let model = editor.document.model();
-                portfolio::kiln(&mut assembly, ground_id, model.existing_phase().unwrap(), model.latest_phase().unwrap());
-                ("Kiln Yard", p(-13.0, 2.6), p(14.0, 2.6), 11.0)
-            }
-            Some("strata") => {
-                portfolio::strata(&mut assembly, ground_id, building)?;
-                ("Strata Lookout", p(-10.4, 0.77), p(10.4, 0.77), 14.5)
-            }
-            _ => return Err(
-                "Unknown structure. Choose rotunda, northlight, court, contour, atlas, oculus, mews, kiln, strata, lime-court, lantern-stair, or reedbank"
-                    .into(),
-            ),
-        };
+    let (title, section_start, section_end, section_top) = match args[0].to_str() {
+        Some("spindle-hall") => {
+            commercial::development::mill(&mut assembly, ground_id)?;
+            portfolio::apply_phase(
+                &mut assembly,
+                0,
+                editor.document.model().existing_phase().unwrap(),
+                None,
+            );
+            (
+                "Spindle Hall Materials Exchange",
+                p(6.1, -3.4),
+                p(6.1, 10.7),
+                6.4,
+            )
+        }
+        Some("rill-court") => {
+            commercial::development::school(&mut assembly, ground_id)?;
+            ("Rill Court Classroom", p(9.0, -0.7), p(9.0, 11.5), 5.5)
+        }
+        Some("juniper-walk") => {
+            commercial::development::homes(&mut assembly, ground_id, building)?;
+            ("Juniper Walk Apartments", p(2.36, -4.3), p(2.36, 10.9), 7.4)
+        }
+        Some("fold-street") => {
+            commercial::career::printworks(&mut assembly, ground_id)?;
+            ("Fold Street Printworks", p(6.1, -1.1), p(6.1, 12.8), 6.5)
+        }
+        Some("stillwater") => {
+            commercial::career::listening(&mut assembly, ground_id)?;
+            ("Stillwater Listening Room", p(-0.6, 3.8), p(15.0, 3.8), 5.8)
+        }
+        Some("cairn-loop") => {
+            commercial::career::trailhead(&mut assembly, ground_id, building)?;
+            ("Cairn Loop Trailhead", p(-2.5, -1.5), p(15.0, -1.5), 4.8)
+        }
+        Some("quayline") => {
+            commercial::warehouses::quayline(&mut assembly, ground_id)?;
+            ("Quayline Transfer Shed", p(9.9, -6.2), p(9.9, 21.2), 8.1)
+        }
+        Some("pomona") => {
+            commercial::warehouses::pomona(&mut assembly, ground_id)?;
+            ("Pomona Cold Store", p(11.4, -4.6), p(11.4, 19.8), 7.4)
+        }
+        Some("rafter-row") => {
+            commercial::warehouses::rafter_row(&mut assembly, ground_id)?;
+            ("Rafter Row Timber Depot", p(11.6, -6.8), p(11.6, 13.8), 8.2)
+        }
+        Some("hearth-lane") => {
+            commercial::bakehouse(&mut assembly, ground_id)?;
+            ("Hearth Lane Bakehouse", p(2.05, -2.4), p(2.05, 11.3), 5.9)
+        }
+        Some("spoke-yard") => {
+            commercial::cycles(&mut assembly, ground_id)?;
+            ("Spoke Yard Cycles", p(-0.72, 1.55), p(18.65, 1.55), 5.8)
+        }
+        Some("fern-court") => {
+            commercial::offices(&mut assembly, ground_id)?;
+            ("Fern Court Offices", p(-0.65, 5.90), p(16.65, 5.90), 5.8)
+        }
+        Some("loomlight") => {
+            residential::loomlight(&mut assembly, ground_id)?;
+            ("Loomlight House", p(2.82, -1.85), p(2.82, 8.74), 4.65)
+        }
+        Some("corbel-garden") => {
+            residential::corbel_garden(&mut assembly, ground_id)?;
+            (
+                "Corbel Garden House",
+                p(10.66, -1.05),
+                p(10.66, 10.12),
+                3.65,
+            )
+        }
+        Some("copper-kite") => {
+            residential::copper_kite(&mut assembly, ground_id, building)?;
+            ("Copper Kite House", p(5.96, -2.18), p(5.96, 9.28), 8.75)
+        }
+        Some("lime-court") => {
+            residential::lime_court(&mut assembly, ground_id)?;
+            ("Lime Court House", p(-1.0, 4.86), p(15.5, 4.86), 4.4)
+        }
+        Some("lantern-stair") => {
+            residential::lantern_stair(&mut assembly, ground_id, building)?;
+            ("Lantern Stair House", p(5.13, -1.5), p(5.13, 15.4), 7.8)
+        }
+        Some("reedbank") => {
+            residential::reedbank(&mut assembly, ground_id, building)?;
+            ("Reedbank House", p(7.562, -3.49), p(7.562, 6.51), 6.2)
+        }
+        Some("rotunda") => {
+            buildings::rotunda(&mut assembly, ground_id);
+            ("Tideline Rotunda", p(-14.0, 0.9), p(14.0, 0.9), 5.5)
+        }
+        Some("northlight") => {
+            buildings::northlight(&mut assembly, ground_id)?;
+            ("Northlight Works", p(0.12, -23.0), p(0.12, 23.0), 8.0)
+        }
+        Some("court") => {
+            buildings::court(&mut assembly, ground_id, building);
+            ("Switchback Court", p(-13.0, 1.15), p(13.0, 1.15), 18.0)
+        }
+        Some("contour") => {
+            public_spaces::contour(&mut assembly, ground_id, building);
+            (
+                "Contour Walk",
+                public_spaces::oblique(p(-11.0, 5.4)),
+                public_spaces::oblique(p(11.0, 5.4)),
+                9.0,
+            )
+        }
+        Some("atlas") => {
+            public_spaces::atlas(&mut assembly, ground_id)?;
+            ("Atlas Reading Rooms", p(-12.0, 2.5), p(12.0, 2.5), 5.0)
+        }
+        Some("oculus") => {
+            public_spaces::oculus(&mut assembly, ground_id);
+            ("Oculus Market", p(-10.0, 4.0), p(10.0, 4.0), 6.0)
+        }
+        Some("mews") => {
+            portfolio::mews(&mut assembly, ground_id);
+            ("Compass Mews", p(-15.0, 0.75), p(15.0, 0.75), 5.0)
+        }
+        Some("kiln") => {
+            let model = editor.document.model();
+            portfolio::kiln(
+                &mut assembly,
+                ground_id,
+                model.existing_phase().unwrap(),
+                model.latest_phase().unwrap(),
+            );
+            ("Kiln Yard", p(-13.0, 2.6), p(14.0, 2.6), 11.0)
+        }
+        Some("strata") => {
+            portfolio::strata(&mut assembly, ground_id, building)?;
+            ("Strata Lookout", p(-10.4, 0.77), p(10.4, 0.77), 14.5)
+        }
+        _ => return Err("Unknown structure. See fixtures/README.md for study keys.".into()),
+    };
     assembly.commands.push(Command::RenameProject(title.into()));
     editor.commands(title, assembly.commands)?;
     let assembled = editor.document.model().clone();
@@ -483,6 +632,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if args[0] == "kiln" {
         portfolio::phase_plans(&mut editor, ground_id)?;
     }
+    if args[0] == "spindle-hall" {
+        commercial::development::mill_plans(&mut editor, ground_id)?;
+    }
     if !assembled.ceilings.is_empty() {
         editor.create_reflected_ceiling_plan("Reading room lightwells", ground_id)?;
     }
@@ -500,6 +652,45 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         SectionViewSettings::new(section_start, section_end, -1.0, section_top),
     )?;
     let detail = match args[0].to_str() {
+        Some("fold-street") => Some(("Pressroom to paper store", p(-0.7, 8.6), p(18.7, 8.6), 6.5)),
+        Some("stillwater") => Some(("Foyer and sound lock", p(1.45, -2.2), p(1.45, 11.4), 5.8)),
+        Some("cairn-loop") => Some(("Landing to map room", p(13.05, -2.7), p(13.05, 7.6), 5.2)),
+        Some("quayline") => Some((
+            "Dispatch and transfer lanes",
+            p(-0.6, 3.1),
+            p(30.6, 3.1),
+            7.7,
+        )),
+        Some("pomona") => Some(("Twin chill rooms", p(-0.6, 13.4), p(22.6, 13.4), 7.3)),
+        Some("rafter-row") => Some((
+            "Stock hall and cutting shop",
+            p(-0.6, 9.25),
+            p(29.6, 9.25),
+            8.2,
+        )),
+        Some("hearth-lane") => Some(("Three shopfront arches", p(-0.42, 0.0), p(14.42, 0.0), 4.24)),
+        Some("spoke-yard") => Some((
+            "Repair benches and lantern",
+            p(14.20, -0.65),
+            p(14.20, 11.7),
+            5.8,
+        )),
+        Some("fern-court") => Some((
+            "Arrival through the forecourt",
+            p(8.0, -1.2),
+            p(8.0, 11.85),
+            4.2,
+        )),
+        Some("loomlight") => Some((
+            "Studio to living room",
+            p(-0.75, 2.37),
+            p(14.68, 2.37),
+            4.65,
+        )),
+        Some("corbel-garden") => {
+            Some(("Three corbelled bays", p(7.85, 0.30), p(15.27, 0.30), 3.30))
+        }
+        Some("copper-kite") => Some(("Hip roof and study", p(-0.74, 4.22), p(7.94, 4.22), 8.75)),
         Some("mews") => Some((
             "Window bench section",
             p(-1.17, -13.55),
@@ -567,6 +758,19 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if residential_porches::supports(title) {
         residential_porches::refine(&mut editor)?;
     }
+    if residential_garden_rooms::supports(title) {
+        residential_garden_rooms::refine(&mut editor)?;
+    }
+    if let Some(details) = commercial_thresholds::details(title) {
+        commercial_thresholds::refine(&mut editor, details)?;
+    }
+    if let Some(rounds) = commercial_thresholds::application::rounds(title) {
+        if !base_only {
+            commercial_thresholds::application::apply(&mut editor, &rounds, false)?;
+        }
+    } else if base_only {
+        return Err("--base takes an architectural work sample with design rounds".into());
+    }
     publish(&mut editor, path)
 }
 
@@ -575,6 +779,9 @@ fn publish(
     path: &Path,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let title = editor.document.model().project.parameters.name.clone();
+    if title == "Spindle Hall Materials Exchange" {
+        commercial::development::mill_view_phases(editor)?;
+    }
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())

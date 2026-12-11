@@ -418,7 +418,7 @@ fn sheet_plan_copy_retargets_only_copied_callouts_and_is_atomic() {
 }
 
 #[test]
-fn duplicate_extension_dependencies_fail_closed_and_non_floor_views_are_rejected() {
+fn duplicate_extension_dependencies_fail_closed_and_drafting_views_are_rejected() {
     let (mut m, source) = support::fixture();
     m.plugin_requirements.insert(
         "example.plugin".into(),
@@ -452,20 +452,14 @@ fn duplicate_extension_dependencies_fail_closed_and_non_floor_views_are_rejected
             .is_ok()
     );
     assert_eq!(d.model(), &m);
-    let level = m.views[&source].parameters.level.unwrap();
-    for p in [
-        ViewParams::drafting("Drafting"),
-        ViewParams::reflected_ceiling_plan("RCP", level),
-    ] {
-        let v = View::new("core.view", p);
-        let id = v.id();
-        m.views.insert(id, v);
-        let d = Document::from_model(m.clone()).unwrap();
-        assert!(
-            d.prepare_plan_duplicate(id, "Copy".into(), Mode::Plain)
-                .is_err()
-        );
-    }
+    let drafting = View::new("core.view", ViewParams::drafting("Drafting"));
+    let id = drafting.id();
+    m.views.insert(id, drafting);
+    let d = Document::from_model(m).unwrap();
+    assert!(
+        d.prepare_plan_duplicate(id, "Copy".into(), Mode::Plain)
+            .is_err()
+    );
 }
 
 #[test]

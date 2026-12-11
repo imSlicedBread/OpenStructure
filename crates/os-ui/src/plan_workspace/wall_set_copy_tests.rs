@@ -822,6 +822,7 @@ fn copy_mixed_walls_translates_major_arc_window_and_plan_tag_at_both_dpis() {
         let arc = Wall::new(os_walls::WALL_TYPE, params);
         let arc_id = arc.id();
         before.walls.insert(arc_id, arc);
+        before.non_room_bounding_walls.insert(arc_id);
         let lock = OpeningClearance {
             end: os_model::ClearanceEnd::End,
             distance: 0.625,
@@ -891,6 +892,8 @@ fn copy_mixed_walls_translates_major_arc_window_and_plan_tag_at_both_dpis() {
             .find(|id| after.walls[id].parameters.path == arc_path(translated(center)))
             .expect("translated center with literal radius, start angle and signed sweep");
         let straight_copy = *copies.iter().find(|id| **id != arc_copy).unwrap();
+        assert!(!after.wall_is_room_bounding(arc_copy));
+        assert!(after.wall_is_room_bounding(straight_copy));
         let original = &before.walls[&h.wall].parameters;
         let mut straight = original.clone();
         straight.path = WallPath::Straight {

@@ -73,12 +73,16 @@ impl DesktopApp {
         let mut diagnostics = Vec::new();
         let mut remaining_triangles = 2_000_000usize;
         let mut remaining_vertices = 2_000_000usize;
+        let mut placements = super::nested::Placements::new(model);
         for (&instance, record) in &model.project_links {
             let params = &record.parameters;
-            let Some(source) = self.links.loaded.get(&instance).filter(|s| {
+            if let Some(source) = self.links.loaded.get(&instance).filter(|s| {
                 s.digest.eq_ignore_ascii_case(&params.source_sha256)
+                    && s.locator == params.relative_path
                     && s.editor.document.model().project.id() == params.source_project
-            }) else {
+            }) {
+                placements.add(instance, params, source);
+            } else {
                 diagnostics.push(format!(
                     "{}: {}",
                     params.relative_path,
@@ -87,17 +91,24 @@ impl DesktopApp {
                         .get(&instance)
                         .map_or("source not loaded", String::as_str)
                 ));
-                continue;
-            };
-            let source_model = source.editor.document.model();
+            }
+        }
+        diagnostics.extend(placements.diagnostics);
+        'placements: for placement in placements.links {
+            let params = &placement.params;
+            let label = &placement.label;
+            let source = placement.editor;
+            let source_model = source.document.model();
             let scoped;
+            let mut aggregate_ceilings = Scene::new();
+            let mut replace_room_ceilings = false;
             let source_scene = if let Some(host_phase) = target {
                 if let Err(error) = os_model::validate_project_link_phase_map(
                     model,
                     source_model,
                     &params.phase_map,
                 ) {
-                    diagnostics.push(format!("{}: {error}", params.relative_path));
+                    diagnostics.push(format!("{}: {error}", label));
                     continue;
                 }
                 let Some(&mapped) = params
@@ -107,26 +118,60 @@ impl DesktopApp {
                 else {
                     diagnostics.push(format!(
                         "{}: no valid source mapping for the active phase",
-                        params.relative_path
+                        label
                     ));
                     continue;
                 };
-                let (meshes, issues, _) =
-                    crate::viewport::derive_link_phase(&source.editor, mapped);
+                let (meshes, issues, _) = crate::viewport::derive_link_phase(source, mapped);
                 diagnostics.extend(
                     issues
                         .into_iter()
-                        .map(|issue| format!("{}: {issue}", params.relative_path)),
+                        .map(|issue| format!("{}: {issue}", label)),
                 );
                 scoped = meshes;
                 &scoped
             } else {
-                &source.editor.scene
+                replace_room_ceilings = source_model
+                    .project_link_attachments
+                    .iter()
+                    .any(|id| source_model.project_links[id].parameters.room_bounding);
+                if replace_room_ceilings {
+                    let mut resolver = super::LinkedCeilingResolver::default();
+                    let mut room_triangles = remaining_triangles;
+                    let mut room_vertices = remaining_vertices;
+                    for ceiling in source_model
+                        .ceilings
+                        .values()
+                        .filter(|ceiling| ceiling.parameters.boundary_room.is_some())
+                    {
+                        let id = ceiling.id();
+                        match resolver.mesh(source, &ceiling.parameters) {
+                            Ok(Some(mesh)) => {
+                                if mesh.triangles.len() > room_triangles
+                                    || mesh.vertices.len() > room_vertices
+                                {
+                                    diagnostics.push(format!(
+                                        "{label}: linked room ceiling geometry limit exceeded"
+                                    ));
+                                    continue 'placements;
+                                }
+                                room_triangles -= mesh.triangles.len();
+                                room_vertices -= mesh.vertices.len();
+                                aggregate_ceilings.insert(id, mesh);
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                diagnostics.push(format!("{label}: Ceiling {id}: {error}"))
+                            }
+                        }
+                    }
+                }
+                &source.scene
             };
             if !source_model.extensions.is_empty() {
                 diagnostics.push(format!(
                     "{}: source extension geometry is unavailable",
-                    params.relative_path
+                    label
                 ));
             }
             if target.is_none()
@@ -137,22 +182,30 @@ impl DesktopApp {
             {
                 diagnostics.push(format!(
                     "{}: ambiguous wall geometry; choose a mapped phase",
-                    params.relative_path
+                    label
                 ));
             }
+            let meshes = source_scene
+                .iter()
+                .filter(|(id, _)| {
+                    !replace_room_ceilings
+                        || source_model
+                            .ceilings
+                            .get(id)
+                            .is_none_or(|ceiling| ceiling.parameters.boundary_room.is_none())
+                })
+                .chain(&aggregate_ceilings);
             let (triangles, vertices) =
-                source_scene
-                    .values()
-                    .fold((0usize, 0usize), |(t, v), mesh| {
-                        (
-                            t.saturating_add(mesh.triangles.len()),
-                            v.saturating_add(mesh.vertices.len()),
-                        )
-                    });
+                meshes.clone().fold((0usize, 0usize), |(t, v), (_, mesh)| {
+                    (
+                        t.saturating_add(mesh.triangles.len()),
+                        v.saturating_add(mesh.vertices.len()),
+                    )
+                });
             if triangles > remaining_triangles || vertices > remaining_vertices {
                 diagnostics.push(format!(
                     "{}: linked viewport geometry limit exceeded",
-                    params.relative_path
+                    label
                 ));
                 continue;
             }
@@ -160,7 +213,7 @@ impl DesktopApp {
             remaining_vertices -= vertices;
             let (sin, cos) = params.yaw.sin_cos();
             let [x, y, z] = params.translation;
-            for (&entity, mesh) in source_scene {
+            for (&entity, mesh) in meshes {
                 if source_model
                     .openings
                     .get(&entity)
@@ -187,7 +240,7 @@ impl DesktopApp {
                     }
                 }
                 let token = render_id(&mut used);
-                picks.insert(token, (instance, entity));
+                picks.insert(token, (placement.instance, entity));
                 scene.insert(token, mesh);
             }
         }

@@ -231,3 +231,34 @@ fn room_level_mapping_defaults_qualifies_and_bounds_host_and_source_levels() {
     assert!(p.validate(&host).is_err());
     assert!(validate_project_link_room_levels(&source, &p.room_level_map).is_err());
 }
+
+#[test]
+fn attachment_ids_are_sparse_unique_bounded_and_reference_existing_instances() {
+    let mut model = Model::new("Attachment wire");
+    let link = ProjectLink::new("core.project_link", parameters(&model));
+    let id = link.id();
+    model.project_links.insert(id, link);
+    let wire = serde_json::to_value(&model).unwrap();
+    assert!(wire.get("project_link_attachments").is_none());
+    for invalid in [
+        serde_json::json!([id, id]),
+        serde_json::json!(null),
+        serde_json::json!(
+            (0..=MAX_PROJECT_LINKS)
+                .map(|_| Id::new())
+                .collect::<Vec<_>>()
+        ),
+    ] {
+        let mut bad = wire.clone();
+        bad["project_link_attachments"] = invalid;
+        assert!(serde_json::from_value::<Model>(bad).is_err());
+    }
+    model.project_link_attachments.insert(id);
+    model.validate().unwrap();
+    assert_eq!(
+        serde_json::to_value(&model).unwrap()["project_link_attachments"],
+        serde_json::json!([id])
+    );
+    model.project_link_attachments.insert(Id::new());
+    assert!(model.validate().is_err());
+}

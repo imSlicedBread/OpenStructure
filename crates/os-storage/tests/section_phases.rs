@@ -46,11 +46,11 @@ fn legacy() -> Value {
 
 #[test]
 fn section_schema87_upgrade_preserves_legacy_settings_rows_and_opaque_values() {
-    assert_eq!(SCHEMA_VERSION, 95);
     let mut old = legacy();
     old["views"][VIEW]["header"]["properties"]["opaque"] = json!({"phase":{"mode":"future"}});
     let before = old.clone();
     migrate(&mut old, 87).unwrap();
+    assert_eq!(old["schema_version"], SCHEMA_VERSION);
     let old_section = &before["views"][VIEW]["parameters"]["section"];
     let new_section = &old["views"][VIEW]["parameters"]["section"];
     for (key, value) in old_section.as_object().unwrap() {

@@ -6,7 +6,7 @@ use super::*;
 struct Key {
     session: Id,
     revision: u64,
-    room_link_stamp: Option<Id>,
+    link_stamps: Vec<Option<Id>>,
     sheet: Id,
     contexts: Vec<PlanContext>,
     providers: Vec<(String, Id)>,
@@ -56,15 +56,20 @@ impl State {
             )
             .filter(|id| Some(*id) != active)
             .collect();
+        let contexts: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| editor.native_view_context(id).ok())
+            .collect();
+        let link_stamps = contexts
+            .iter()
+            .map(|context| editor.drawing_link_stamp(context.view_id))
+            .collect();
         Some(Key {
             session: editor.document.session_id(),
             revision: editor.document.revision(),
-            room_link_stamp: editor.room_link_stamp(),
+            link_stamps,
             sheet,
-            contexts: ids
-                .into_iter()
-                .filter_map(|id| editor.native_view_context(id).ok())
-                .collect(),
+            contexts,
             providers: plan_provider_signature(editor),
         })
     }
@@ -182,7 +187,12 @@ impl State {
                 Some(k.sheet) == sheet
                     && k.session == editor.document.session_id()
                     && k.revision == editor.document.revision()
-                    && k.room_link_stamp == editor.room_link_stamp()
+                    && k.contexts
+                        .iter()
+                        .zip(&k.link_stamps)
+                        .all(|(context, stamp)| {
+                            editor.drawing_link_stamp(context.view_id) == *stamp
+                        })
                     && k.providers == plan_provider_signature(editor)
                     && k.contexts.contains(&context)
             }),

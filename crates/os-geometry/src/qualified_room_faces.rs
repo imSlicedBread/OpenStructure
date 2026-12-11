@@ -37,31 +37,49 @@ impl QualifiedRoomFaces {
 }
 
 fn runtime_id(source: RoomBoundarySource) -> Result<Id, BoundaryDiagnostic> {
-    match source {
-        RoomBoundarySource::Host(id) if !id.0.is_nil() => Ok(id),
-        RoomBoundarySource::Host(id) => Err(BoundaryDiagnostic::InvalidSegment(id)),
+    let (domain, path, source_project, source_entity) = match source {
+        RoomBoundarySource::Host(id) if !id.0.is_nil() => return Ok(id),
+        RoomBoundarySource::Host(id) => return Err(BoundaryDiagnostic::InvalidSegment(id)),
         RoomBoundarySource::Linked {
             link,
             source_project,
             source_entity,
-        } => {
-            let mut bytes = b"OpenStructure linked room boundary v1".to_vec();
-            for id in [link, source_project, source_entity] {
-                if id.0.is_nil() {
-                    return Err(BoundaryDiagnostic::InvalidSegment(id));
-                }
-                bytes.extend_from_slice(id.0.as_bytes());
-            }
-            let digest = os_model::sha256(&bytes);
-            let id = Id(digest[..32]
-                .parse()
-                .expect("32 SHA-256 hex digits form a UUID"));
-            if id.0.is_nil() {
-                return Err(BoundaryDiagnostic::InvalidSegment(id));
-            }
-            Ok(id)
+        } => (
+            b"OpenStructure linked room boundary v1",
+            [Some(link), None, None, None],
+            source_project,
+            source_entity,
+        ),
+        RoomBoundarySource::NestedLinked {
+            link_path,
+            source_project,
+            source_entity,
+        } => (
+            b"OpenStructure linked room boundary v2",
+            link_path,
+            source_project,
+            source_entity,
+        ),
+    };
+    let mut bytes = domain.to_vec();
+    for id in path
+        .into_iter()
+        .flatten()
+        .chain([source_project, source_entity])
+    {
+        if id.0.is_nil() {
+            return Err(BoundaryDiagnostic::InvalidSegment(id));
         }
+        bytes.extend_from_slice(id.0.as_bytes());
     }
+    let digest = os_model::sha256(&bytes);
+    let id = Id(digest[..32]
+        .parse()
+        .expect("32 SHA-256 hex digits form a UUID"));
+    if id.0.is_nil() {
+        return Err(BoundaryDiagnostic::InvalidSegment(id));
+    }
+    Ok(id)
 }
 
 /// Inputs are paths in a common host coordinate system. Only identity is adapted:

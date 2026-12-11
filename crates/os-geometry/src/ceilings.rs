@@ -13,9 +13,30 @@ use std::collections::BTreeMap;
 pub struct CeilingResolver {
     // None is the legacy unphased topology, never an alias for Latest.
     faces_by_level: BTreeMap<(Id, Option<Id>), Option<crate::rooms::RoomFaces>>,
+    qualified_faces_by_level: BTreeMap<(Id, Option<Id>), Option<crate::rooms::QualifiedRoomFaces>>,
 }
 
 impl CeilingResolver {
+    /// Capture accepted boundary paths in host coordinates for this level/phase.
+    /// A missing capture or failed derivation stays unresolved; it never falls
+    /// back to native topology. Replace the capture when its inputs change.
+    pub fn set_qualified_room_inputs(
+        &mut self,
+        level: Id,
+        target: Option<Id>,
+        paths: Option<&[(os_model::RoomBoundarySource, os_model::WallPath)]>,
+    ) {
+        self.qualified_faces_by_level.insert(
+            (level, target),
+            paths.and_then(|paths| crate::rooms::derive_qualified_path_faces(paths).ok()),
+        );
+    }
+
+    /// Includes captures that intentionally recorded unavailable/invalid inputs.
+    pub fn has_qualified_room_inputs(&self, level: Id, target: Option<Id>) -> bool {
+        self.qualified_faces_by_level.contains_key(&(level, target))
+    }
+
     /// Resolve the current accepted room boundary without testing the ceiling's
     /// openings against it. This is also useful when detaching a ceiling whose
     /// source still resolves but whose retained openings no longer fit.
@@ -56,6 +77,21 @@ impl CeilingResolver {
         };
         if room.parameters.level != parameters.level {
             return Ok(None);
+        }
+        if let Some(captured) = self
+            .qualified_faces_by_level
+            .get(&(parameters.level, target))
+        {
+            let Some(topology) = captured else {
+                return Ok(None);
+            };
+            let Some(key) = topology.key(&room.parameters.boundary_signature) else {
+                return Ok(None);
+            };
+            let Ok(face) = topology.faces.resolve_seed(room.parameters.seed, &key) else {
+                return Ok(None);
+            };
+            return Ok(Some(face.boundary.clone()));
         }
         // The model-only resolver has no accepted linked source snapshots.
         let Some(key) =
@@ -369,6 +405,142 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn qualified_ceiling_signature_roundtrip_and_shared_geometry() {
+        use os_model::RoomBoundarySource;
+        for linked_sides in [1, 4] {
+            let (mut model, parameters, room_id, _) = room_backed_ceiling_fixture();
+            let link = Id::new();
+            let source_project = Id::new();
+            let paths = model
+                .room_boundary_paths(parameters.level)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+                .map(|(index, (id, path))| {
+                    let source = if index < linked_sides {
+                        RoomBoundarySource::Linked {
+                            link,
+                            source_project,
+                            source_entity: id,
+                        }
+                    } else {
+                        RoomBoundarySource::Host(id)
+                    };
+                    (source, path)
+                })
+                .collect::<Vec<_>>();
+            let topology = crate::rooms::derive_qualified_path_faces(&paths).unwrap();
+            let room = &mut model.rooms.get_mut(&room_id).unwrap().parameters;
+            let face = topology.faces.assign_seed(room.seed).unwrap();
+            room.boundary_signature = topology.signature(&face.key);
+            // Persisted identities can be recovered with a newly derived source map.
+            let signature = room.boundary_signature.clone();
+            let reopened = crate::rooms::derive_qualified_path_faces(&paths).unwrap();
+            assert_eq!(
+                reopened.signature(&reopened.key(&signature).unwrap()),
+                signature
+            );
+            let phase = model.latest_phase().unwrap();
+            let mut resolver = CeilingResolver::default();
+            for target in [None, Some(phase)] {
+                assert!(!resolver.has_qualified_room_inputs(parameters.level, target));
+                resolver.set_qualified_room_inputs(parameters.level, target, Some(&paths));
+                assert!(resolver.has_qualified_room_inputs(parameters.level, target));
+                let effective = match target {
+                    None => resolver.effective_parameters(&model, &parameters),
+                    Some(phase) => {
+                        resolver.effective_parameters_at_phase(&model, &parameters, phase)
+                    }
+                }
+                .unwrap()
+                .unwrap();
+                assert_eq!(effective.boundary, parameters.boundary);
+                assert_eq!(effective.holes, parameters.holes);
+                assert_eq!(
+                    ceiling_mesh(&effective, 0.0).unwrap(),
+                    ceiling_mesh(&parameters, 0.0).unwrap()
+                );
+                let mut invalid_hole = parameters.clone();
+                invalid_hole.holes[0].iter_mut().for_each(|p| p.x += 20.0);
+                // Keep the cached outline valid while placing its opening outside
+                // the resolved face, exercising post-resolution validation.
+                invalid_hole.boundary[1].x = 30.0;
+                invalid_hole.boundary[2].x = 30.0;
+                assert!(
+                    match target {
+                        None => resolver.effective_parameters(&model, &invalid_hole),
+                        Some(phase) =>
+                            resolver.effective_parameters_at_phase(&model, &invalid_hole, phase),
+                    }
+                    .unwrap()
+                    .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn qualified_capture_fails_closed_for_host_missing_and_changed_topology() {
+        use os_model::RoomBoundarySource;
+        let (model, parameters, _, _) = room_backed_ceiling_fixture();
+        let paths = model
+            .room_boundary_paths(parameters.level)
+            .unwrap()
+            .into_iter()
+            .map(|(id, path)| (RoomBoundarySource::Host(id), path))
+            .collect::<Vec<_>>();
+        let phase = model.latest_phase().unwrap();
+        let mut resolver = CeilingResolver::default();
+        // Populate native caches first: failed qualified captures must supersede them.
+        assert!(
+            resolver
+                .effective_parameters(&model, &parameters)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            resolver
+                .effective_parameters_at_phase(&model, &parameters, phase)
+                .unwrap()
+                .is_some()
+        );
+        let mut duplicate = paths.clone();
+        duplicate.push(paths[0]);
+        let mut changed = paths.clone();
+        changed[0].0 = RoomBoundarySource::Host(Id::new());
+        for target in [None, Some(phase)] {
+            for capture in [
+                None,
+                Some(duplicate.as_slice()),
+                Some(&paths[..3]),
+                Some(changed.as_slice()),
+            ] {
+                resolver.set_qualified_room_inputs(parameters.level, target, capture);
+                assert!(resolver.has_qualified_room_inputs(parameters.level, target));
+                assert!(
+                    match target {
+                        None => resolver.effective_parameters(&model, &parameters),
+                        Some(phase) =>
+                            resolver.effective_parameters_at_phase(&model, &parameters, phase),
+                    }
+                    .unwrap()
+                    .is_none()
+                );
+            }
+            resolver.set_qualified_room_inputs(parameters.level, target, Some(&paths));
+            assert!(
+                match target {
+                    None => resolver.effective_parameters(&model, &parameters),
+                    Some(phase) =>
+                        resolver.effective_parameters_at_phase(&model, &parameters, phase),
+                }
+                .unwrap()
+                .is_some()
+            );
+        }
     }
 
     #[test]

@@ -246,3 +246,176 @@ fn room_level_references_guard_deletion_in_final_graph_and_roundtrip_history() {
     assert!(doc.redo());
     assert_eq!(doc.model(), &preview);
 }
+
+#[test]
+fn hidden_placements_copy_independently_clear_prune_and_undo() {
+    use std::collections::BTreeSet;
+    for reflected in [false, true] {
+        let mut doc = Document::new("Visibility").unwrap();
+        let level = *doc.model().levels.keys().next().unwrap();
+        let plan = View::new(
+            "core.view",
+            if reflected {
+                ViewParams::reflected_ceiling_plan("RCP", level)
+            } else {
+                ViewParams::floor_plan("Floor", level)
+            },
+        );
+        let view = plan.id();
+        let instance = link(doc.model());
+        let id = instance.id();
+        let sibling = ProjectLink::new("core.project_link", instance.parameters.clone());
+        let sibling_id = sibling.id();
+        let hide = |view, hidden| Command::SetPlanHiddenProjectLinks { view, hidden };
+        doc.execute(
+            "Attach and hide",
+            vec![
+                Command::AddView(plan),
+                Command::AddProjectLink(instance),
+                Command::AddProjectLink(sibling),
+                hide(view, BTreeSet::from([id])),
+            ],
+        )
+        .unwrap();
+        assert!(!doc.model().plan_hidden_project_links[&view].contains(&sibling_id));
+        rejected(&mut doc, vec![hide(view, BTreeSet::from([Id::new()]))]);
+        rejected(&mut doc, vec![hide(Id::new(), BTreeSet::new())]);
+        let draft = doc
+            .prepare_plan_duplicate(view, "Copy".into(), os_document::PlanDuplicateMode::Plain)
+            .unwrap();
+        let target = doc.apply_plan_duplicate(draft).unwrap();
+        let copied = doc.model().clone();
+        assert_eq!(
+            copied.plan_hidden_project_links[&target],
+            BTreeSet::from([id])
+        );
+        assert!(doc.undo());
+        assert!(!doc.model().views.contains_key(&target));
+        assert!(doc.redo());
+        doc.execute("Show all on copy", vec![hide(target, BTreeSet::new())])
+            .unwrap();
+        assert!(!doc.model().plan_hidden_project_links.contains_key(&target));
+        assert_eq!(
+            doc.model().plan_hidden_project_links[&view],
+            BTreeSet::from([id])
+        );
+        assert!(doc.undo());
+        doc.execute("Remove copy", vec![Command::RemoveView(target)])
+            .unwrap();
+        assert!(!doc.model().plan_hidden_project_links.contains_key(&target));
+        assert!(doc.undo());
+        doc.execute(
+            "Detach hidden instance",
+            vec![Command::RemoveProjectLink { id }],
+        )
+        .unwrap();
+        assert!(doc.model().plan_hidden_project_links.is_empty());
+        assert!(doc.undo());
+        assert_eq!(doc.model(), &copied);
+    }
+}
+
+#[test]
+fn attachment_mode_is_per_instance_and_restored_on_undo() {
+    let mut doc = Document::new("Reference types").unwrap();
+    let first = link(doc.model());
+    let second = ProjectLink::new("core.project_link", first.parameters.clone());
+    let id = first.id();
+    let sibling = second.id();
+    let set = |id, attachment| Command::SetProjectLinkAttachment { id, attachment };
+    doc.execute(
+        "Place overlays",
+        vec![
+            Command::AddProjectLink(first),
+            Command::AddProjectLink(second),
+        ],
+    )
+    .unwrap();
+    let overlays = doc.model().clone();
+    doc.execute("Set attachment", vec![set(id, true)]).unwrap();
+    assert!(!doc.model().project_link_attachments.contains(&sibling));
+    assert_eq!(doc.model().project_links, overlays.project_links);
+    let attached = doc.model().clone();
+    assert!(attached.project_link_attachments.contains(&id));
+    let stats = doc.history_stats();
+    doc.execute("Already attached", vec![set(id, true)])
+        .unwrap();
+    assert_eq!(doc.history_stats(), stats);
+    doc.execute("Set overlay", vec![set(id, false)]).unwrap();
+    assert_eq!(doc.model(), &overlays);
+    assert!(doc.undo());
+    assert_eq!(doc.model(), &attached);
+    doc.execute("Remove attachment", vec![Command::RemoveProjectLink { id }])
+        .unwrap();
+    assert!(doc.model().project_link_attachments.is_empty());
+    assert!(doc.undo());
+    assert_eq!(doc.model(), &attached);
+    assert!(doc.redo());
+    assert!(!doc.model().project_links.contains_key(&id));
+    for attachment in [false, true] {
+        rejected(&mut doc, vec![set(id, attachment)]);
+    }
+}
+
+#[test]
+fn schedule_link_exclusions_validate_roots_and_prune_on_detach() {
+    let mut doc = Document::new("Schedule exclusions").unwrap();
+    let first = link(doc.model());
+    let second = link(doc.model());
+    let (root, other) = (first.id(), second.id());
+    let child = Id::new();
+    let mut parameters = ScheduleParams::new("Scoped openings", ScheduleCategory::All);
+    parameters.include_project_links = true;
+    parameters
+        .excluded_project_links
+        .extend([vec![root], vec![root, child], vec![other]]);
+    let schedule = Schedule::new("core.schedule", parameters.clone());
+    let id = schedule.id();
+    rejected(&mut doc, vec![Command::AddSchedule(schedule.clone())]);
+    doc.execute(
+        "Attach two roots and schedule",
+        vec![
+            Command::AddSchedule(schedule),
+            Command::AddProjectLink(first),
+            Command::AddProjectLink(second),
+        ],
+    )
+    .unwrap();
+
+    let mut invalid = parameters.clone();
+    invalid.excluded_project_links.insert(vec![
+        root,
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    ]);
+    rejected(
+        &mut doc,
+        vec![Command::UpdateSchedule {
+            id,
+            parameters: invalid,
+        }],
+    );
+    let mut rooms = ScheduleParams::new("Rooms", ScheduleCategory::RoomFinish);
+    rooms.excluded_project_links.insert(vec![root]);
+    assert!(rooms.validate().is_err());
+
+    doc.drain_events();
+    doc.execute("Detach", vec![Command::RemoveProjectLink { id: root }])
+        .unwrap();
+    assert_eq!(
+        doc.model().schedules[&id].parameters.excluded_project_links,
+        std::collections::BTreeSet::from([vec![other]])
+    );
+    assert!(
+        doc.drain_events()
+            .iter()
+            .any(|event| event.changed.contains(&id))
+    );
+    assert!(doc.undo());
+    assert_eq!(doc.model().schedules[&id].parameters, parameters);
+    assert!(doc.redo());
+    assert!(!doc.model().project_links.contains_key(&root));
+}

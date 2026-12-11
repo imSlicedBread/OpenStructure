@@ -53,6 +53,12 @@ fn schedule_filters_validate_at_model_boundary_and_account_for_capacity() {
     assert!(bad.validate().is_err());
     let mut room = ScheduleParams::new("Rooms", ScheduleCategory::RoomFinish);
     room.filters.push(text("Room"));
+    room.validate().unwrap();
+    room.filters.push(ScheduleFilter::Numeric {
+        field: ScheduleNumericField::Width,
+        operator: ScheduleNumericOperator::Equals,
+        value: 1.,
+    });
     assert!(room.validate().is_err());
     room.filters.clear();
     room.validate().unwrap();

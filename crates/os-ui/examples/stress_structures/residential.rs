@@ -1,7 +1,9 @@
 use super::*;
 use early_studies::rectangular_post;
-use os_core::Error;
 use std::collections::BTreeMap;
+
+mod new_homes;
+pub(super) use new_homes::{copper_kite, corbel_garden, loomlight};
 
 // Opening offsets are measured from the first endpoint of each wall.
 type Aperture<'a> = (&'a str, f64, Id);
@@ -930,54 +932,7 @@ impl<'a> House<'a> {
             )));
     }
     fn rooms(&mut self, labels: &[(&str, &str, f64, f64)]) -> Result<()> {
-        let paths: Vec<_> = self
-            .a
-            .commands
-            .iter()
-            .filter_map(|cmd| match cmd {
-                Command::AddWall(w) if w.parameters.level == self.level => {
-                    Some((w.id(), w.parameters.path.clone()))
-                }
-                Command::AddRoomSeparationLine(s) if s.parameters.level == self.level => {
-                    Some((s.id(), straight(s.parameters.start, s.parameters.end)))
-                }
-                _ => None,
-            })
-            .collect();
-        let faces = os_geometry::rooms::derive_path_faces(&paths)
-            .map_err(|e| Error::Invalid(format!("Residential room graph: {e:?}")))?;
-        let mut occupied = std::collections::BTreeSet::new();
-        for &(number, name, x, y) in labels {
-            let seed = p(x, y);
-            let face = faces
-                .assign_seed(seed)
-                .map_err(|e| Error::Invalid(format!("{name}: {e:?}")))?;
-            let signature = face.key.host_signature();
-            ensure(
-                occupied.insert(signature.clone()),
-                "Two residential rooms occupy one face",
-            )?;
-            let parameters = RoomParams {
-                number: number.into(),
-                name: name.into(),
-                level: self.level,
-                seed,
-                boundary_signature: signature,
-                floor_finish: None,
-                wall_finish: None,
-                ceiling_finish: None,
-                floor_material: None,
-                wall_material: None,
-                ceiling_material: None,
-            };
-            parameters
-                .validate()
-                .map_err(|e| Error::Invalid(format!("{name}: {e}")))?;
-            self.a
-                .commands
-                .push(Command::AddRoom(Room::new("core.room", parameters)));
-        }
-        Ok(())
+        self.a.rooms(self.level, labels)
     }
     fn floor(&mut self, name: &str, bounds: [f64; 4], mat: Id, top: f64, depth: f64) {
         let [x0, y0, x1, y1] = bounds;

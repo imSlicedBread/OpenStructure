@@ -7,15 +7,21 @@ use std::{
     thread::JoinHandle,
 };
 
+#[path = "project_link_ceilings.rs"]
+mod ceilings;
 #[path = "project_link_graphics.rs"]
 mod graphics;
+#[path = "project_link_nested.rs"]
+mod nested;
 #[path = "project_link_plan.rs"]
 mod plan;
+pub(crate) use nested::{PlacedLink, ScheduleLinkChoice};
 #[path = "project_link_rooms.rs"]
 mod rooms;
+pub(crate) use ceilings::LinkedCeilingResolver;
 pub(super) use graphics::Layer;
-pub(crate) use plan::LinkPlanLayer;
-pub(crate) use rooms::{RoomInputs, RoomLinkSources};
+pub(crate) use plan::LinkDrawingLayer;
+pub(crate) use rooms::{LinkSources, RoomInputs};
 #[cfg(test)]
 #[path = "project_link_tests.rs"]
 mod tests;
@@ -24,6 +30,8 @@ struct Snapshot {
     editor: Editor,
     locator: String,
     digest: String,
+    /// Only propagating child attachments; failures do not discard siblings.
+    nested: BTreeMap<Id, std::result::Result<Rc<Snapshot>, String>>,
 }
 
 struct ReadSource {
@@ -31,6 +39,21 @@ struct ReadSource {
     scene: Scene,
     locator: String,
     digest: String,
+    // Keep the worker result Send: Rc snapshots are constructed after joining.
+    nested: BTreeMap<Id, std::result::Result<ReadSource, String>>,
+}
+
+const MAX_LINK_TREE_DEPTH: usize = 4;
+const MAX_LINK_TREE_INSTANCES: usize = 64;
+const MAX_LINK_TREE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_LINK_TREE_RETAINED_BYTES: usize = 512 * 1024 * 1024;
+
+#[derive(Default)]
+struct LinkTreeRead {
+    instances: usize,
+    remaining_bytes: u64,
+    retained_bytes: usize,
+    ancestors: Vec<(Id, PathBuf)>,
 }
 
 impl ReadSource {
@@ -40,18 +63,61 @@ impl ReadSource {
         host_project: Id,
         expected: Option<(Id, Option<&str>)>,
     ) -> Result<Self> {
-        os_model::validate_project_link_path(locator)?;
-        let base = host_path.parent().unwrap_or(Path::new("."));
-        let path = base.join(locator);
-        let (document, digest) = os_storage::read_project_link_source(&path)?;
-        let model = document.model();
+        let mut tree = LinkTreeRead {
+            remaining_bytes: MAX_LINK_TREE_BYTES,
+            ..Default::default()
+        };
+        // The host may be saved at a not-yet-created locator during review.
+        // Its UUID remains an ancestor even when canonicalization is unavailable.
+        tree.ancestors.push((
+            host_project,
+            std::fs::canonicalize(host_path).unwrap_or_else(|_| host_path.to_path_buf()),
+        ));
+        Self::read_tree(host_path, locator, expected, 1, &mut tree)
+    }
+
+    fn read_tree(
+        owner_path: &Path,
+        locator: &str,
+        expected: Option<(Id, Option<&str>)>,
+        depth: usize,
+        tree: &mut LinkTreeRead,
+    ) -> Result<Self> {
         os_core::ensure(
-            model.project.id() != host_project,
-            "Cannot attach the host project to itself",
+            depth <= MAX_LINK_TREE_DEPTH,
+            "Nested project link depth exceeds 4",
         )?;
         os_core::ensure(
-            model.project_links.is_empty(),
-            "Nested project links are unsupported",
+            tree.instances < MAX_LINK_TREE_INSTANCES,
+            "Project link tree exceeds 64 instances",
+        )?;
+        // Failed attempts consume work budget too; repeated siblings cannot reset it.
+        tree.instances += 1;
+        os_model::validate_project_link_path(locator)?;
+        if let Some((project, _)) = expected {
+            os_core::ensure(
+                !tree.ancestors.iter().any(|(id, _)| *id == project),
+                "Project link ancestor UUID cycle",
+            )?;
+        }
+        let path = owner_path.parent().unwrap_or(Path::new(".")).join(locator);
+        let canonical = std::fs::canonicalize(&path)
+            .map_err(|e| Error::Invalid(format!("Cannot resolve project link archive: {e}")))?;
+        os_core::ensure(
+            !tree.ancestors.iter().any(|(_, p)| *p == canonical),
+            "Project link ancestor archive path cycle",
+        )?;
+        let (document, digest) = os_storage::read_project_link_source_against_budget(
+            &canonical,
+            &mut tree.remaining_bytes,
+        )?;
+        let model = document.model();
+        os_core::ensure(
+            !tree
+                .ancestors
+                .iter()
+                .any(|(id, _)| *id == model.project.id()),
+            "Cannot attach an ancestor project to itself",
         )?;
         if let Some((project, accepted)) = expected {
             os_core::ensure(
@@ -63,23 +129,58 @@ impl ReadSource {
                 "Source digest changed; review Reload and Apply",
             )?;
         }
+        // Charge the model before deriving its scene. This is owned-data
+        // retention accounting, not an allocator/RSS or transient peak limit.
+        charge_link_tree_memory(tree, model.estimated_memory_bytes())?;
         let scene = Editor::native_scene(&document)?;
+        charge_link_tree_memory(tree, retained_link_scene_bytes(&scene))?;
+        tree.ancestors.push((model.project.id(), canonical.clone()));
+        let mut nested = BTreeMap::new();
+        for id in &model.project_link_attachments {
+            let child = (|| {
+                let link = model
+                    .project_links
+                    .get(id)
+                    .ok_or_else(|| Error::Invalid("Propagating project link is missing".into()))?;
+                let params = &link.parameters;
+                let source = Self::read_tree(
+                    &canonical,
+                    &params.relative_path,
+                    Some((params.source_project, Some(&params.source_sha256))),
+                    depth + 1,
+                    tree,
+                )?;
+                validate_link_mapping(model, source.document.model(), params)?;
+                Ok(source)
+            })()
+            .map_err(|e: Error| format!("Nested project link {id}: {e}"));
+            nested.insert(*id, child);
+        }
+        tree.ancestors.pop();
         Ok(Self {
             document,
             scene,
             digest,
             locator: locator.to_owned(),
+            nested,
         })
     }
 
     fn snapshot(self) -> Rc<Snapshot> {
+        let nested = self
+            .nested
+            .into_iter()
+            .map(|(id, child)| (id, child.map(Self::snapshot)))
+            .collect();
+        let link_sources =
+            LinkSources::for_attachment_snapshot(self.document.session_id(), &nested);
         let editor = Editor {
             document: self.document,
             scene: self.scene,
             host: PluginHost::default(),
             pending_geometry: Default::default(),
             saved_model: None,
-            room_link_sources: Default::default(),
+            link_sources,
             #[cfg(feature = "external-plugins")]
             plugin_jobs: Default::default(),
             #[cfg(feature = "external-plugins")]
@@ -89,8 +190,48 @@ impl ReadSource {
             editor,
             digest: self.digest,
             locator: self.locator,
+            nested,
         })
     }
+}
+
+// Match the model estimator's conservative full-node-per-entry tree policy.
+fn retained_link_scene_bytes(scene: &Scene) -> usize {
+    use std::mem::size_of;
+    let node = size_of::<(Id, os_geometry::Mesh)>()
+        .saturating_mul(16)
+        .saturating_add(16 * size_of::<usize>() + 64);
+    scene.values().fold(
+        size_of::<Scene>().saturating_add(scene.len().saturating_mul(node)),
+        |bytes, mesh| {
+            bytes
+                .saturating_add(
+                    mesh.vertices
+                        .capacity()
+                        .saturating_mul(size_of::<os_geometry::Vec3>()),
+                )
+                .saturating_add(
+                    mesh.triangles
+                        .capacity()
+                        .saturating_mul(size_of::<[u32; 3]>()),
+                )
+                .saturating_add(
+                    mesh.surfaces
+                        .capacity()
+                        .saturating_mul(size_of::<os_geometry::SurfaceIdentity>()),
+                )
+        },
+    )
+}
+
+fn charge_link_tree_memory(tree: &mut LinkTreeRead, bytes: usize) -> Result<()> {
+    os_core::ensure(
+        bytes <= MAX_LINK_TREE_RETAINED_BYTES.saturating_sub(tree.retained_bytes),
+        "Project link tree exceeds 512 MiB of retained model and scene memory",
+    )?;
+    // Keep charges for rejected branches: failures must not reset root budgets.
+    tree.retained_bytes += bytes;
+    Ok(())
 }
 
 struct Review {
@@ -99,6 +240,7 @@ struct Review {
     host_path: PathBuf,
     id: Option<Id>,
     params: ProjectLinkParams,
+    attachment: bool,
     source: Rc<Snapshot>,
 }
 
@@ -131,6 +273,24 @@ fn validate_link_mapping(host: &Model, source: &Model, params: &ProjectLinkParam
     os_model::validate_project_link_room_levels(source, &params.room_level_map)
 }
 
+fn nested_review_tree(ui: &mut egui::Ui, source: &Snapshot) {
+    let model = source.editor.document.model();
+    for (id, child) in &source.nested {
+        let path = &model.project_links[id].parameters.relative_path;
+        ui.push_id(id, |ui| match child {
+            Ok(snapshot) => {
+                ui.label(path);
+                if !snapshot.nested.is_empty() {
+                    ui.indent("nested", |ui| nested_review_tree(ui, snapshot));
+                }
+            }
+            Err(error) => {
+                ui.colored_label(theme::ERROR, format!("{path}: {error}"));
+            }
+        });
+    }
+}
+
 fn room_level_controls(
     ui: &mut egui::Ui,
     host: &Model,
@@ -139,7 +299,7 @@ fn room_level_controls(
 ) {
     ui.checkbox(&mut params.room_bounding, "Room Bounding")
         .on_hover_text(
-            "Use linked walls to enclose host rooms on automatic or explicitly mapped levels.",
+            "Use linked walls and room separators to enclose host rooms on mapped levels.",
         );
     if !params.room_bounding && params.room_level_map.is_empty() {
         return;
@@ -328,6 +488,22 @@ impl DesktopApp {
                         let source = review.source.editor.document.model();
                         ui.separator();
                         room_level_controls(ui, model, source, &mut review.params);
+                        ui.horizontal(|ui| {
+                            ui.label("Reference type");
+                            egui::ComboBox::from_id_salt("project_link_reference_type")
+                                .selected_text(if review.attachment { "Attachment" } else { "Overlay" })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut review.attachment, false, "Overlay");
+                                    ui.selectable_value(&mut review.attachment, true, "Attachment");
+                                })
+                                .response
+                                .on_hover_text("An Attachment also displays when this project is linked into another project.");
+                        });
+                        if !review.source.nested.is_empty() {
+                            ui.collapsing("Nested attachments", |ui| {
+                                nested_review_tree(ui, &review.source);
+                            });
+                        }
                         ui.label(format!(
                             "Source: {} · {}",
                             source.project.parameters.name,
@@ -420,6 +596,13 @@ impl DesktopApp {
         } else if apply {
             self.apply_project_link()
         } else if let Some(id) = detach {
+            let affects_room_ceilings = self
+                .editor
+                .document
+                .model()
+                .project_links
+                .get(&id)
+                .is_some_and(|link| link.parameters.room_bounding);
             self.editor
                 .document
                 .execute(
@@ -432,6 +615,11 @@ impl DesktopApp {
                     self.links.path.clear();
                     self.links.loaded.remove(&id);
                     self.links.layer = None;
+                    let refreshed = self.sync_link_sources();
+                    if affects_room_ceilings && !refreshed {
+                        self.editor.refresh_room_source_ceilings();
+                        self.viewport_cache = None;
+                    }
                 })
         } else {
             if close {
@@ -571,7 +759,7 @@ impl DesktopApp {
                 }
             }
         }
-        self.sync_room_link_sources();
+        self.sync_link_sources();
     }
 
     pub(super) fn restoring_project_links(&self) -> bool {
@@ -636,6 +824,7 @@ impl DesktopApp {
             host_path: path.clone(),
             id,
             params,
+            attachment: id.is_some_and(|id| doc.model().project_link_attachments.contains(&id)),
             source,
         });
         Ok(())
@@ -660,6 +849,12 @@ impl DesktopApp {
             &review.params,
         )?;
         let params = review.params.clone();
+        let affects_room_ceilings = params.room_bounding
+            || review
+                .id
+                .and_then(|id| doc.model().project_links.get(&id))
+                .is_some_and(|link| link.parameters.room_bounding);
+        let mut commands = Vec::new();
         let id = if let Some(id) = review.id {
             let saved = doc
                 .model()
@@ -667,30 +862,45 @@ impl DesktopApp {
                 .get(&id)
                 .ok_or_else(|| Error::Invalid("Link was removed".into()))?;
             if saved.parameters != params {
-                self.editor.document.execute(
-                    "Update project link",
-                    vec![Command::UpdateProjectLink {
-                        id,
-                        parameters: params,
-                    }],
-                )?;
+                commands.push(Command::UpdateProjectLink {
+                    id,
+                    parameters: params,
+                });
             }
             id
         } else {
             let link = ProjectLink::new("core.project_link", params);
             let id = link.id();
-            self.editor
-                .document
-                .execute("Attach project link", vec![Command::AddProjectLink(link)])?;
+            commands.push(Command::AddProjectLink(link));
             id
         };
+        if doc.model().project_link_attachments.contains(&id) != review.attachment {
+            commands.push(Command::SetProjectLinkAttachment {
+                id,
+                attachment: review.attachment,
+            });
+        }
+        if !commands.is_empty() {
+            self.editor.document.execute(
+                if review.id.is_some() {
+                    "Update project link"
+                } else {
+                    "Attach project link"
+                },
+                commands,
+            )?;
+        }
         let review = self.links.review.take().unwrap();
         self.links.loaded.insert(id, review.source);
         self.links.issues.remove(&id);
         self.links.selected = Some(id);
         self.links.layer = None;
         self.fit_requested = true;
-        self.sync_room_link_sources();
+        let refreshed = self.sync_link_sources();
+        if affects_room_ceilings && !refreshed {
+            self.editor.refresh_room_source_ceilings();
+            self.viewport_cache = None;
+        }
         Ok(())
     }
 }

@@ -23,9 +23,16 @@ pub use tables::{PaperTable, append_schedule_table, minimum_schedule_size};
 /// with the caller; these marks never enter host picking, snapping or editing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlanReferenceLine {
+    pub room_separator: bool,
     pub start: Point2,
     pub end: Point2,
     pub role: PlanRole,
+}
+
+impl PlanReferenceLine {
+    pub fn is_dashed(self) -> bool {
+        self.room_separator || self.role == PlanRole::Overhead
+    }
 }
 
 const PLAN_REFERENCE_COLOR: PaperColor = PaperColor {
@@ -154,6 +161,23 @@ impl PaperColor {
         green: 255,
         blue: 255,
     };
+
+    pub fn contrasting_text(self) -> Self {
+        let [red, green, blue] = [self.red, self.green, self.blue].map(|channel| {
+            let channel = f64::from(channel) / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        if luminance >= 0.179 {
+            Self::BLACK
+        } else {
+            Self::WHITE
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -724,16 +748,13 @@ fn compose_view_marks(
     let mut marks = Vec::new();
     let clip = Some(viewport_rect);
     if let Some(bounds) = model_bounds {
-        // References are paper marks only, below all host bodies and symbols.
-        for line in references {
-            if let Some((start, end)) = clip_segment(line.start, line.end, bounds) {
-                ensure(marks.len() < MAX_SHEET_MARKS, "sheet mark budget exceeded")?;
-                let stroke = PaperStroke {
-                    color: PLAN_REFERENCE_COLOR,
-                    ..style_for_role(line.role)
-                };
-                push_line(&mut marks, start, end, stroke, viewport, clip)?;
-            }
+        let section_references = drawing.section_reference_lines(context)?;
+        for line in references.iter().chain(
+            section_references
+                .iter()
+                .filter(|line| line.role == PlanRole::Projected),
+        ) {
+            append_reference_line(&mut marks, *line, bounds, viewport, clip)?;
         }
         let viewport_color = PaperColor::BLACK;
         if drawing.is_section_drawing() {
@@ -787,6 +808,12 @@ fn compose_view_marks(
                     clip,
                 ));
             }
+        }
+        for line in section_references
+            .iter()
+            .filter(|line| line.role == PlanRole::Cut)
+        {
+            append_reference_line(&mut marks, *line, bounds, viewport, clip)?;
         }
         for item in drawing
             .items(context)?
@@ -1311,6 +1338,25 @@ fn clip_polygon(points: &[Point2], bounds: PlanCrop) -> Vec<Point2> {
         }
     }
     output
+}
+
+fn append_reference_line(
+    marks: &mut Vec<PaperMark>,
+    line: PlanReferenceLine,
+    bounds: PlanCrop,
+    viewport: PaperViewport,
+    clip: Option<PaperRect>,
+) -> Result<()> {
+    if let Some((start, end)) = clip_segment(line.start, line.end, bounds) {
+        ensure(marks.len() < MAX_SHEET_MARKS, "sheet mark budget exceeded")?;
+        let stroke = PaperStroke {
+            color: PLAN_REFERENCE_COLOR,
+            dashed: line.is_dashed(),
+            ..style_for_role(line.role)
+        };
+        push_line(marks, start, end, stroke, viewport, clip)?;
+    }
+    Ok(())
 }
 
 fn style_for_role(role: PlanRole) -> PaperStroke {
@@ -2820,11 +2866,13 @@ mod tests {
         };
         let views = [("Prior", left, first, &a), ("Target", right, second, &b)];
         let horizontal = [PlanReferenceLine {
+            room_separator: false,
             start: Point2::new(-20., 0.),
             end: Point2::new(20., 0.),
             role: PlanRole::Cut,
         }];
         let vertical = [PlanReferenceLine {
+            room_separator: false,
             start: Point2::new(1., -20.),
             end: Point2::new(1., 20.),
             role: PlanRole::Overhead,
@@ -2920,11 +2968,37 @@ mod tests {
     }
 
     #[test]
+    fn separator_and_overhead_references_use_muted_dashes_in_sheet_and_pdf() {
+        let context = reference_context();
+        let drawing = reference_host(context);
+        let views = [("Plan", reference_viewport(), context, &drawing)];
+        for (role, room_separator) in [(PlanRole::Projected, true), (PlanRole::Overhead, false)] {
+            let line = PlanReferenceLine {
+                start: Point2::new(-1., 1.),
+                end: Point2::new(1., 1.),
+                role,
+                room_separator,
+            };
+            let page =
+                compose_sheet_views_with_references(reference_paper(), &views, &[&[line]], true)
+                    .unwrap();
+            assert!(page.marks().iter().any(|mark| matches!(&mark.kind,
+                PaperMarkKind::Path {stroke: Some(stroke), ..}
+                    if stroke.color == PLAN_REFERENCE_COLOR && stroke.dashed && stroke.width_mm == 0.18
+            )));
+            let pdf = page.to_pdf().unwrap();
+            let dash = format!("[{} {}] 0 d", 3.0 * MM_TO_PT, 1.5 * MM_TO_PT);
+            assert!(String::from_utf8_lossy(&pdf).contains(dash.as_str()));
+        }
+    }
+
+    #[test]
     fn references_cannot_publish_stale_or_unavailable_host_drawings_and_share_strict_preflight() {
         let context = reference_context();
         let drawing = reference_host(context);
         let viewport = reference_viewport();
         let lines = [PlanReferenceLine {
+            room_separator: false,
             start: Point2::new(-1., 1.),
             end: Point2::new(1., 1.),
             role: PlanRole::Projected,
@@ -2964,6 +3038,7 @@ mod tests {
             compose_sheet_views_with_references(reference_paper(), &views, &[&[]], true).unwrap()
         );
         let crossing = [PlanReferenceLine {
+            room_separator: false,
             start: Point2::new(-20., 0.),
             end: Point2::new(20., 0.),
             role: PlanRole::Projected,
@@ -2990,6 +3065,7 @@ mod tests {
             compose_sheet_views_with_references(reference_paper(), &views, &[], false).is_err()
         );
         let valid = PlanReferenceLine {
+            room_separator: false,
             start: Point2::new(0., 0.),
             end: Point2::new(1., 0.),
             role: PlanRole::Depth,

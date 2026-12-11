@@ -24,11 +24,11 @@ fn configurable_csv_bounds_quotes_empty_and_stale_definition() {
     rows[0].type_name = "=a,\"b\"\r\nc".into();
     let table = grouping::table(&rows, &params);
     let expected = table.rows.clone();
-    assert_eq!(parse(&encode_grouped(table).unwrap().0)[1..], expected);
-    let empty = encode_grouped(grouping::table(&[], &params)).unwrap();
+    assert_eq!(parse(&encode_grouped(table, 2).unwrap().0)[1..], expected);
+    let empty = encode_grouped(grouping::table(&[], &params), 2).unwrap();
     assert_eq!(parse(&empty.0)[1], ["Grand count", "", "0"]);
     rows[0].type_name = "x".repeat(MAX_BYTES);
-    assert!(encode_grouped(grouping::table(&rows, &params)).is_err());
+    assert!(encode_grouped(grouping::table(&rows, &params), 2).is_err());
     let draft = ExportDraft::with_kind(&app, id, ReportKind::Quantities).unwrap();
     assert!(draft.current(&app));
     params.group_by.clear();
@@ -811,7 +811,772 @@ fn room_finish_csv_uses_shared_phase_order_area_and_safe_text() {
 }
 
 #[test]
-fn room_finish_csv_rounds_complete_semicircle_area_from_analytic_paths() {
+fn conditional_opening_cells_use_full_precision_and_first_matching_rule() {
+    use os_model::ScheduleConditionalFormat;
+    use os_render::sheet::PaperColor;
+    let (mut app, id) = saved(ScheduleCategory::All);
+    let model = app.editor.document.model();
+    let doors = defined_rows(model, None).unwrap();
+    let door = doors
+        .iter()
+        .find(|row| row.kind == OpeningKind::Door)
+        .unwrap();
+    let mut params = model.schedules[&id].parameters.clone();
+    params.columns = vec![ScheduleColumn::Name, ScheduleColumn::Width];
+    params.sort = ScheduleSort::Width;
+    let red = [183, 35, 42];
+    let blue = [20, 83, 142];
+    for (background, value) in [(red, door.width - 0.0001), (blue, 0.0)] {
+        params
+            .conditional_formatting
+            .push(ScheduleConditionalFormat {
+                target: ScheduleColumn::Name,
+                condition: ScheduleFilter::Numeric {
+                    field: ScheduleNumericField::Width,
+                    operator: os_model::ScheduleNumericOperator::Greater,
+                    value,
+                },
+                background,
+            });
+    }
+    let mut model = model.clone();
+    model.schedules.get_mut(&id).unwrap().parameters = params.clone();
+    let baseline = report(&model, id).unwrap().0;
+    assert!(paper_table(&model, id).unwrap().cell_backgrounds.is_empty());
+    params.conditional_format_on_sheets = true;
+    model.schedules.get_mut(&id).unwrap().parameters = params;
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.cell_backgrounds.len(), 2);
+    assert_eq!(
+        table.cell_backgrounds[&(0, 0)],
+        PaperColor {
+            red: red[0],
+            green: red[1],
+            blue: red[2]
+        }
+    );
+    assert_eq!(report(&model, id).unwrap().0, baseline);
+    app.editor
+        .command(
+            "Set conditional rules",
+            Command::UpdateSchedule {
+                id,
+                parameters: model.schedules[&id].parameters.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        paper_table_for_editor(&app.editor, id)
+            .unwrap()
+            .cell_backgrounds,
+        table.cell_backgrounds
+    );
+}
+
+#[test]
+fn conditional_room_cells_follow_collapsed_calculations_and_ignore_missing_measurements() {
+    use os_model::{ScheduleCalculation, ScheduleColumnFormatting, ScheduleConditionalFormat};
+    let (app, first, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    let params = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    params.columns = vec![ScheduleColumn::Name, ScheduleColumn::Area];
+    params.collapse_groups = true;
+    params.conditional_format_on_sheets = true;
+    params.column_formatting.insert(
+        ScheduleColumn::Area,
+        ScheduleColumnFormatting {
+            calculation: ScheduleCalculation::Total,
+            ..Default::default()
+        },
+    );
+    params
+        .conditional_formatting
+        .push(ScheduleConditionalFormat {
+            target: ScheduleColumn::Area,
+            condition: ScheduleFilter::Numeric {
+                field: ScheduleNumericField::Area,
+                operator: os_model::ScheduleNumericOperator::Greater,
+                value: 23.999,
+            },
+            background: [60, 112, 131],
+        });
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.rows[0][1], "24.00");
+    assert!(table.cell_backgrounds.contains_key(&(0, 1)));
+    assert!(!table.cell_backgrounds.contains_key(&(0, 0)));
+    let csv = collapsed_report_with_sources(&model, id, None).unwrap().0;
+    model
+        .schedules
+        .get_mut(&id)
+        .unwrap()
+        .parameters
+        .conditional_format_on_sheets = false;
+    assert_eq!(
+        collapsed_report_with_sources(&model, id, None).unwrap().0,
+        csv
+    );
+    model
+        .schedules
+        .get_mut(&id)
+        .unwrap()
+        .parameters
+        .conditional_format_on_sheets = true;
+
+    model
+        .rooms
+        .get_mut(&first)
+        .unwrap()
+        .parameters
+        .boundary_signature[0]
+        .0 = Id::new().into();
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.rows[0][1], "12.00");
+    assert!(table.cell_backgrounds.is_empty());
+}
+
+#[test]
+fn custom_headings_and_precision_apply_to_itemized_and_collapsed_exports() {
+    use os_model::{
+        ScheduleCalculation, ScheduleColumnAlignment, ScheduleColumnFormatting, ScheduleGroupField,
+    };
+    let (app, _, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.columns = vec![ScheduleColumn::Area, ScheduleColumn::Count];
+    p.group_by = vec![ScheduleGroupField::Level];
+    p.itemize_groups = true;
+    p.group_formatting[0].hide_subtotal = true;
+    p.hide_grand_total = true;
+    p.column_formatting.insert(
+        ScheduleColumn::Area,
+        ScheduleColumnFormatting {
+            heading: Some("=Area, measured (m²)".into()),
+            alignment: ScheduleColumnAlignment::Right,
+            precision: Some(4),
+            calculation: ScheduleCalculation::Total,
+            ..Default::default()
+        },
+    );
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.columns, ["=Area, measured (m²)", "Count"]);
+    assert_eq!(
+        table.column_alignments,
+        [
+            ScheduleColumnAlignment::Right,
+            ScheduleColumnAlignment::Left
+        ]
+    );
+    assert_eq!(table.rows, [vec!["12.0000", "1"], vec!["12.0000", "1"]]);
+    let exported = parse(&report(&model, id).unwrap().0);
+    assert_eq!(exported[0], ["'=Area, measured (m²)", "Count"]);
+    assert_eq!(exported[1..], table.rows);
+
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.itemize_groups = false;
+    p.collapse_groups = true;
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.columns, ["=Area, measured (m²) · Total", "Count"]);
+    assert_eq!(table.rows, [vec!["24.0000", "2"]]);
+    let exported = parse(&collapsed_report_with_sources(&model, id, None).unwrap().0);
+    assert_eq!(exported[0], ["'=Area, measured (m²) · Total", "Count"]);
+    assert_eq!(exported[1..], table.rows);
+}
+
+#[test]
+fn collapsed_room_column_calculations_and_mixed_overrides_match_paper_and_csv() {
+    use os_core::Point2;
+    use os_model::{
+        ScheduleCalculation, ScheduleColumnFormatting, ScheduleGroupField, ScheduleMixedValues,
+    };
+    let (app, _, id, _, separator) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    let boundary = &mut model
+        .room_separation_lines
+        .get_mut(&separator)
+        .unwrap()
+        .parameters;
+    boundary.start.x = 3.0;
+    boundary.end.x = 3.0;
+    for entry in model.rooms.values_mut() {
+        entry.parameters.name = "Office".into();
+    }
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.columns = vec![
+        ScheduleColumn::Name,
+        ScheduleColumn::Number,
+        ScheduleColumn::Area,
+        ScheduleColumn::Perimeter,
+        ScheduleColumn::Count,
+    ];
+    p.group_by = vec![ScheduleGroupField::Name];
+    p.collapse_groups = true;
+    p.mixed_values = ScheduleMixedValues::Custom("Mixed".into());
+    p.column_formatting.insert(
+        ScheduleColumn::Number,
+        ScheduleColumnFormatting {
+            mixed_values: Some(ScheduleMixedValues::Blank),
+            ..Default::default()
+        },
+    );
+    p.column_formatting.insert(
+        ScheduleColumn::Area,
+        ScheduleColumnFormatting {
+            calculation: ScheduleCalculation::Total,
+            ..Default::default()
+        },
+    );
+    p.column_formatting.insert(
+        ScheduleColumn::Perimeter,
+        ScheduleColumnFormatting {
+            calculation: ScheduleCalculation::Range,
+            ..Default::default()
+        },
+    );
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(
+        table.columns,
+        [
+            "Name",
+            "Number",
+            "Area (m²) · Total",
+            "Perimeter (m) · Min–max",
+            "Count"
+        ]
+    );
+    assert_eq!(table.rows[0], ["Office", "", "24.00", "12.00 – 16.00", "2"]);
+    assert_eq!(
+        table.rows[1][0],
+        "Subtotal · Name: Office · Count: 2 · Total Area (m²): 24.00 · Min–max Perimeter (m): 12.00 – 16.00"
+    );
+    assert_eq!(
+        table.rows[2][0],
+        "Grand total · Count: 2 · Total Area (m²): 24.00 · Min–max Perimeter (m): 12.00 – 16.00"
+    );
+    let collapsed = parse(&collapsed_report_with_sources(&model, id, None).unwrap().0);
+    assert_eq!(collapsed[0], table.columns);
+    assert_eq!(collapsed[1..], table.rows);
+    let instances = parse(&report(&model, id).unwrap().0);
+    assert_eq!(
+        instances[0],
+        ["Name", "Number", "Area (m²)", "Perimeter (m)", "Count"]
+    );
+    assert_ne!(instances[1][1], instances[2][1]);
+    let page = os_render::sheet::append_schedule_table(
+        os_render::sheet::SheetPage::new(390., 170., vec![]).unwrap(),
+        os_render::sheet::PaperRect {
+            min_mm: Point2::new(8., 8.),
+            max_mm: Point2::new(382., 162.),
+        },
+        &table,
+    )
+    .unwrap();
+    let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+    assert!(pdf.contains("<31322E303020962031362E3030> Tj"));
+}
+
+#[test]
+fn collapsed_room_columns_preserve_shared_values_count_and_safe_csv() {
+    use os_core::Point2;
+    use os_model::{ScheduleGroupField, ScheduleMixedValues};
+    let (app, _, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    for entry in model.rooms.values_mut() {
+        entry.parameters.name = "Office".into();
+    }
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.columns = vec![
+        ScheduleColumn::Name,
+        ScheduleColumn::Number,
+        ScheduleColumn::Area,
+        ScheduleColumn::Count,
+    ];
+    p.group_by = vec![ScheduleGroupField::Name];
+    p.group_formatting[0].header = true;
+    p.group_formatting[0].hide_subtotal = true;
+    p.hide_grand_total = true;
+    p.collapse_groups = true;
+    p.mixed_values = ScheduleMixedValues::Custom("=Mixed values".into());
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(
+        table.rows,
+        [
+            vec!["Name: Office", "", "", ""],
+            vec!["Office", "=Mixed values", "12.00", "2"],
+        ]
+    );
+    assert_eq!(table.spanning_rows, [0].into());
+    let report_rows = parse(&collapsed_report_with_sources(&model, id, None).unwrap().0);
+    assert_eq!(report_rows[0], table.columns);
+    assert_eq!(report_rows[2], ["Office", "'=Mixed values", "12.00", "2"]);
+    let instances = parse(&report(&model, id).unwrap().0);
+    assert_eq!(instances.len(), 3);
+    assert!(instances[1..].iter().all(|row| row[3] == "1"));
+    assert_ne!(instances[1][1], instances[2][1]);
+    let page = os_render::sheet::append_schedule_table(
+        os_render::sheet::SheetPage::new(280., 160., vec![]).unwrap(),
+        os_render::sheet::PaperRect {
+            min_mm: Point2::new(8., 8.),
+            max_mm: Point2::new(272., 152.),
+        },
+        &table,
+    )
+    .unwrap();
+    let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+    assert!(pdf.contains("<3D4D697865642076616C756573> Tj"));
+}
+
+#[test]
+fn collapsed_openings_distinguish_exact_dimensions_and_same_name_identities() {
+    use os_model::ScheduleMixedValues;
+    let (app, id) = saved(ScheduleCategory::All);
+    let model = app.editor.document.model();
+    let mut definition = model.schedules[&id].parameters.clone();
+    definition.collapse_groups = true;
+    definition.columns = vec![
+        ScheduleColumn::Type,
+        ScheduleColumn::Host,
+        ScheduleColumn::Width,
+        ScheduleColumn::Level,
+        ScheduleColumn::Count,
+    ];
+    let mut rows = defined_rows(model, Some(&definition)).unwrap();
+    rows[0].width = 0.90001;
+    rows[1].width = 0.90002;
+    let name = rows[0].type_name.clone();
+    rows[1].type_name = name;
+    rows[1].type_id = Some(Id::new());
+    rows[1].host = Id::new();
+    let sorted = grouping::ordered(&rows, Some(&definition));
+    let groups = collapsed::openings(&sorted, &definition);
+    let [collapsed::CollapsedRow::Values { cells, members }] = &groups[..] else {
+        panic!("expected a single group without grouping keys");
+    };
+    assert_eq!(&cells[..3], ["<varies>", "<varies>", "<varies>"]);
+    assert_eq!(cells[3], rows[0].level_name);
+    assert_eq!(cells[4], "2");
+    assert_eq!(members.len(), 2);
+    definition.mixed_values = ScheduleMixedValues::Blank;
+    let groups = collapsed::openings(&sorted, &definition);
+    let [collapsed::CollapsedRow::Values { cells, .. }] = &groups[..] else {
+        panic!("expected a single group");
+    };
+    assert_eq!(&cells[..3], ["", "", ""]);
+    assert!(collapsed::openings(&[], &definition).is_empty());
+
+    use os_model::{ScheduleCalculation, ScheduleColumnFormatting};
+    definition.column_formatting.insert(
+        ScheduleColumn::Width,
+        ScheduleColumnFormatting {
+            calculation: ScheduleCalculation::Total,
+            ..Default::default()
+        },
+    );
+    definition
+        .columns
+        .extend([ScheduleColumn::Height, ScheduleColumn::Sill]);
+    definition.column_formatting.insert(
+        ScheduleColumn::Height,
+        ScheduleColumnFormatting {
+            calculation: ScheduleCalculation::Minimum,
+            ..Default::default()
+        },
+    );
+    definition.column_formatting.insert(
+        ScheduleColumn::Sill,
+        ScheduleColumnFormatting {
+            calculation: ScheduleCalculation::Maximum,
+            ..Default::default()
+        },
+    );
+    rows[0].width = 0.9004;
+    rows[1].width = 0.9004;
+    rows[0].height = 1.1234;
+    rows[1].height = 2.0;
+    rows[0].sill = 0.0;
+    rows[1].sill = 0.5678;
+    let sorted = grouping::ordered(&rows, Some(&definition));
+    let groups = collapsed::openings(&sorted, &definition);
+    let [collapsed::CollapsedRow::Values { cells, .. }] = &groups[..] else {
+        panic!("expected one collapsed group");
+    };
+    assert_eq!(cells[2], "1.801");
+    assert_eq!(cells[5..], ["1.123", "0.568"]);
+    assert_eq!(
+        calculations::value(
+            &[&None::<f64>, &None],
+            ScheduleColumn::Area,
+            ScheduleCalculation::Total,
+            |row, _| *row,
+            None,
+        ),
+        None,
+    );
+    assert_eq!(
+        calculations::value(
+            &[&None, &Some(3.126)],
+            ScheduleColumn::Area,
+            ScheduleCalculation::Range,
+            |row, _| *row,
+            None,
+        ),
+        Some("3.13 – 3.13".into()),
+    );
+}
+
+#[test]
+fn itemized_room_groups_keep_instance_columns_and_order_in_paper_pdf_and_csv() {
+    use os_core::Point2;
+    use os_model::ScheduleGroupField::Name;
+    let (app, first, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    for (room, entry) in &mut model.rooms {
+        entry.parameters.name = if *room == first { "Office" } else { "Storage" }.into();
+    }
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.columns = vec![ScheduleColumn::Name, ScheduleColumn::Area];
+    p.group_by = vec![Name];
+    p.group_descending[0] = true;
+    p.group_formatting[0].header = true;
+    p.group_formatting[0].blank_line = true;
+    p.itemize_groups = true;
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.columns, ["Name", "Area (m²)"]);
+    assert_eq!(
+        table.rows,
+        [
+            vec!["Name: Storage", ""],
+            vec!["Storage", "12.00"],
+            vec!["Subtotal · Name: Storage · Count: 1 · Area: 12.00 m²", ""],
+            vec!["", ""],
+            vec!["Name: Office", ""],
+            vec!["Office", "12.00"],
+            vec!["Subtotal · Name: Office · Count: 1 · Area: 12.00 m²", ""],
+            vec!["Grand total · Count: 2 · Area: 24.00 m²", ""],
+        ]
+    );
+    assert_eq!(table.spanning_rows, [0, 2, 3, 4, 6, 7].into());
+    let instance_csv = parse(&report(&model, id).unwrap().0);
+    assert_eq!(instance_csv[0], table.columns);
+    assert_eq!(
+        instance_csv[1..],
+        [vec!["Storage", "12.00"], vec!["Office", "12.00"]]
+    );
+    assert_eq!(parse(&quantity_report(&model, id).unwrap().0)[0][0], "Row");
+    let page = os_render::sheet::append_schedule_table(
+        os_render::sheet::SheetPage::new(300., 160., vec![]).unwrap(),
+        os_render::sheet::PaperRect {
+            min_mm: Point2::new(8., 8.),
+            max_mm: Point2::new(292., 152.),
+        },
+        &table,
+    )
+    .unwrap();
+    let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+    assert!(pdf.contains("<4E616D653A2053746F72616765> Tj"));
+    assert!(pdf.find("<53746F72616765> Tj").unwrap() < pdf.find("<4F6666696365> Tj").unwrap());
+}
+
+#[test]
+fn itemized_openings_paper_and_csv_preserve_hosted_instances_and_group_direction() {
+    use os_model::ScheduleGroupField::Kind;
+    let (app, id) = saved(ScheduleCategory::All);
+    let mut model = app.editor.document.model().clone();
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.columns = vec![ScheduleColumn::Name, ScheduleColumn::Level];
+    p.group_by = vec![Kind];
+    p.group_descending[0] = true;
+    p.group_formatting[0].header = true;
+    p.group_formatting[0].hide_subtotal = true;
+    p.hide_grand_total = true;
+    p.itemize_groups = true;
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.rows.len(), 4);
+    assert_eq!(table.rows[0], ["Kind: Window", ""]);
+    assert_eq!(table.rows[1][0], "Schedule window");
+    assert_eq!(table.rows[2], ["Kind: Door", ""]);
+    assert_eq!(table.rows[3][0], "Schedule door");
+    assert_eq!(
+        parse(&report(&model, id).unwrap().0)[1..],
+        [table.rows[1].clone(), table.rows[3].clone()]
+    );
+}
+
+#[test]
+fn formatted_room_groups_keep_headers_spacing_and_hidden_totals_on_paper_and_csv() {
+    use os_core::Point2;
+    use os_model::ScheduleGroupField::{EnclosureStatus, Name};
+    let (app, first, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    for (room, entry) in &mut model.rooms {
+        entry.parameters.name = if *room == first { "Office" } else { "Storage" }.into();
+    }
+    let instances = report(&model, id).unwrap().0;
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.group_by = vec![Name, EnclosureStatus];
+    p.group_formatting[0].header = true;
+    p.group_formatting[0].hide_subtotal = true;
+    p.group_formatting[0].blank_line = true;
+    p.hide_grand_total = true;
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(
+        table.rows,
+        [
+            vec!["Header", "Office", "", "", "", ""],
+            vec!["Group", "Office", "Enclosed", "1", "12.00", "14.00"],
+            vec!["", "", "", "", "", ""],
+            vec!["Header", "Storage", "", "", "", ""],
+            vec!["Group", "Storage", "Enclosed", "1", "12.00", "14.00"],
+        ]
+    );
+    let grouped = parse(&quantity_report(&model, id).unwrap().0);
+    assert_eq!(grouped[0], table.columns);
+    assert_eq!(grouped[1..], table.rows);
+    assert_eq!(report(&model, id).unwrap().0, instances);
+
+    let page = os_render::sheet::append_schedule_table(
+        os_render::sheet::SheetPage::new(350., 200., vec![]).unwrap(),
+        os_render::sheet::PaperRect {
+            min_mm: Point2::new(8., 8.),
+            max_mm: Point2::new(342., 192.),
+        },
+        &table,
+    )
+    .unwrap();
+    let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+    assert_eq!(pdf.matches("<486561646572> Tj").count(), 2);
+    assert!(!pdf.contains("<537562746F74616C> Tj"));
+    assert!(!pdf.contains("<4772616E6420746F74616C> Tj"));
+}
+
+#[test]
+fn four_room_group_keys_share_nested_subtotals_between_sheet_pdf_and_csv() {
+    use os_core::Point2;
+    use os_model::ScheduleGroupField::{CeilingFinish, FloorFinish, Name, WallFinish};
+
+    let (app, first, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    for (room, entry) in &mut model.rooms {
+        let p = &mut entry.parameters;
+        p.name = "Office".into();
+        p.floor_finish = Some("F1".into());
+        p.wall_finish = Some(if *room == first { "W1" } else { "W2" }.into());
+        p.ceiling_finish = Some("C1".into());
+    }
+    let instances = report(&model, id).unwrap().0;
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.group_by = vec![Name, FloorFinish, WallFinish, CeilingFinish];
+    p.group_descending = [false, false, true, false];
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.columns.len(), 8);
+    assert_eq!(
+        table.rows,
+        [
+            vec![
+                "Group",
+                "Office",
+                "F1 [code]",
+                "W2 [code]",
+                "C1 [code]",
+                "1",
+                "12.00",
+                "14.00"
+            ],
+            vec![
+                "Subtotal",
+                "Office",
+                "F1 [code]",
+                "W2 [code]",
+                "",
+                "1",
+                "12.00",
+                "14.00"
+            ],
+            vec![
+                "Group",
+                "Office",
+                "F1 [code]",
+                "W1 [code]",
+                "C1 [code]",
+                "1",
+                "12.00",
+                "14.00"
+            ],
+            vec![
+                "Subtotal",
+                "Office",
+                "F1 [code]",
+                "W1 [code]",
+                "",
+                "1",
+                "12.00",
+                "14.00"
+            ],
+            vec![
+                "Subtotal",
+                "Office",
+                "F1 [code]",
+                "",
+                "",
+                "2",
+                "24.00",
+                "28.00"
+            ],
+            vec!["Subtotal", "Office", "", "", "", "2", "24.00", "28.00"],
+            vec!["Grand total", "", "", "", "", "2", "24.00", "28.00"],
+        ]
+    );
+    let grouped = parse(&quantity_report(&model, id).unwrap().0);
+    assert_eq!(grouped[0], table.columns);
+    assert_eq!(grouped[1..], table.rows);
+    assert_eq!(report(&model, id).unwrap().0, instances);
+    let page = os_render::sheet::append_schedule_table(
+        os_render::sheet::SheetPage::new(380., 200., vec![]).unwrap(),
+        os_render::sheet::PaperRect {
+            min_mm: Point2::new(8., 8.),
+            max_mm: Point2::new(372., 192.),
+        },
+        &table,
+    )
+    .unwrap();
+    let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+    assert_eq!(pdf.matches("<537562746F74616C> Tj").count(), 4);
+    assert!(
+        pdf.find("<5732205B636F64655D> Tj").unwrap() < pdf.find("<5731205B636F64655D> Tj").unwrap()
+    );
+}
+
+#[test]
+fn schedule_sort_directions_report_room_instances_and_groups_independently() {
+    use os_model::ScheduleGroupField::Name;
+    let (app, first, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    let second = *model.rooms.keys().find(|&&room| room != first).unwrap();
+    model.rooms.get_mut(&first).unwrap().parameters.name = "Office".into();
+    let storage = &mut model.rooms.get_mut(&second).unwrap().parameters;
+    storage.name = "Storage".into();
+    storage.boundary_signature[0].0 = Id::new().into();
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.columns = vec![ScheduleColumn::Name, ScheduleColumn::Area];
+    p.sort = ScheduleSort::Name;
+    p.sort_descending = true;
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.rows, [vec!["Storage", ""], vec!["Office", "12.00"]]);
+    assert_eq!(parse(&report(&model, id).unwrap().0)[1..], table.rows);
+
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.sort = ScheduleSort::Area;
+    p.group_by = vec![Name];
+    p.group_descending = [true, false, false, false];
+    assert_eq!(
+        instance_table(&model, id).unwrap().rows,
+        [vec!["Office", "12.00"], vec!["Storage", ""]]
+    );
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.rows[0][1], "Storage");
+    assert_eq!(table.rows[1][1], "Office");
+    assert_eq!(
+        parse(&quantity_report(&model, id).unwrap().0)[1..],
+        table.rows
+    );
+}
+
+#[test]
+fn room_finish_grouped_csv_matches_sheet_and_preserves_instance_csv() {
+    use os_core::Point2;
+    use os_model::{ScheduleGroupField, ScheduleTextField, ScheduleTextOperator};
+    let (app, first, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    let second = *model.rooms.keys().find(|&&room| room != first).unwrap();
+    for (room, name) in [(first, "Office"), (second, "Storage")] {
+        model.rooms.get_mut(&room).unwrap().parameters.name = name.into();
+    }
+    model
+        .rooms
+        .get_mut(&second)
+        .unwrap()
+        .parameters
+        .boundary_signature[0]
+        .0 = Id::new().into();
+    let instances = report(&model, id).unwrap().0;
+    let definition = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    definition.group_by = vec![
+        ScheduleGroupField::Name,
+        ScheduleGroupField::EnclosureStatus,
+    ];
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(
+        table.columns,
+        [
+            "Row",
+            "Name",
+            "Enclosure status",
+            "Count",
+            "Area (m²)",
+            "Perimeter (m)"
+        ]
+    );
+    assert_eq!(
+        table.rows[0],
+        ["Group", "Office", "Enclosed", "1", "12.00", "14.00"]
+    );
+    assert_eq!(
+        table.rows[1],
+        ["Subtotal", "Office", "", "1", "12.00", "14.00"]
+    );
+    assert_eq!(table.rows[2][3..], ["1", "", ""]);
+    assert_eq!(table.rows[3], ["Subtotal", "Storage", "", "1", "", ""]);
+    assert_eq!(
+        table.rows[4],
+        ["Grand total", "", "", "2", "12.00", "14.00"]
+    );
+    let grouped = parse(&quantity_report(&model, id).unwrap().0);
+    assert_eq!(grouped[0], table.columns);
+    assert_eq!(grouped[1..], table.rows);
+    assert_eq!(report(&model, id).unwrap().0, instances);
+
+    let page = os_render::sheet::append_schedule_table(
+        os_render::sheet::SheetPage::new(350., 200., vec![]).unwrap(),
+        os_render::sheet::PaperRect {
+            min_mm: Point2::new(8., 8.),
+            max_mm: Point2::new(342., 192.),
+        },
+        &table,
+    )
+    .unwrap();
+    let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+    for hex in ["4772616E6420746F74616C", "31322E3030", "31342E3030"] {
+        assert!(pdf.contains(&format!("<{hex}> Tj")));
+    }
+
+    let definition = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    definition.filters.push(ScheduleFilter::Text {
+        field: ScheduleTextField::Name,
+        operator: ScheduleTextOperator::Equals,
+        value: "Storage".into(),
+    });
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.rows[2], ["Grand total", "", "", "1", "", ""]);
+    assert_eq!(
+        parse(&quantity_report(&model, id).unwrap().0)[1..],
+        table.rows
+    );
+
+    let ScheduleFilter::Text { value, .. } =
+        &mut model.schedules.get_mut(&id).unwrap().parameters.filters[0]
+    else {
+        unreachable!();
+    };
+    *value = "No matching room".into();
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.rows, [vec!["Grand total", "", "", "0", "", ""]]);
+    assert_eq!(
+        parse(&quantity_report(&model, id).unwrap().0)[1..],
+        table.rows
+    );
+}
+
+#[test]
+fn room_finish_csv_shares_analytic_semicircle_measurements_with_paper() {
     use os_core::Point2;
     use os_model::{Room, RoomSeparationLine, RoomSeparationLineParams, Wall, WallPath};
     let (app, first, id, _, _) = super::super::rooms::tests::fixture();
@@ -843,17 +1608,522 @@ fn room_finish_csv_rounds_complete_semicircle_area_from_analytic_paths() {
         os_geometry::rooms::derive_path_faces(&model.room_boundary_paths(level).unwrap()).unwrap();
     let face = faces.assign_seed(room.seed).unwrap();
     assert_ne!(format!("{:.2}", face.polygon_area_m2.unwrap()), "9.82");
+    assert!((face.perimeter_m - (2.5 * std::f64::consts::PI + 5.)).abs() < 2e-6);
     room.boundary_signature = face.key.host_signature();
     let room = Room::new("core.room", room);
     model.rooms.insert(room.id(), room);
-    model.schedules.get_mut(&id).unwrap().parameters.columns =
-        vec![ScheduleColumn::Name, ScheduleColumn::Area];
+    model.schedules.get_mut(&id).unwrap().parameters.columns = vec![
+        ScheduleColumn::Name,
+        ScheduleColumn::Area,
+        ScheduleColumn::Perimeter,
+    ];
+    let params = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    params.sort = ScheduleSort::Perimeter;
+    params.filters.push(os_model::ScheduleFilter::Numeric {
+        field: os_model::ScheduleNumericField::Perimeter,
+        operator: os_model::ScheduleNumericOperator::Less,
+        value: 12.854,
+    });
     let table = instance_table(&model, id).unwrap();
+    assert_eq!(table.rows.len(), 1);
     let decoded = parse(&report(&model, id).unwrap().0);
     assert_eq!(decoded[1..], table.rows);
-    assert!(
-        decoded[1..]
-            .iter()
-            .any(|row| row[0] == "Apse" && row[1] == "9.82")
+    assert_eq!(decoded[0][2], "Perimeter (m)");
+    assert_eq!(decoded[1], ["Apse", "9.82", "12.85"]);
+    let page = os_render::sheet::append_schedule_table(
+        os_render::sheet::SheetPage::new(280., 200., vec![]).unwrap(),
+        os_render::sheet::PaperRect {
+            min_mm: Point2::new(8., 8.),
+            max_mm: Point2::new(272., 192.),
+        },
+        &table,
+    )
+    .unwrap();
+    let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+    assert!(pdf.contains("<31322E3835> Tj"));
+}
+
+#[test]
+fn nested_linked_schedule_acceptance_shared_outputs_and_fail_closed_sources() {
+    use os_core::Point2;
+    use os_model::{
+        ElementLifecycle, PhaseFilter, ProjectLink, ProjectLinkParams, Schedule, ScheduleFilter,
+        ScheduleGroupField, SchedulePhase,
+    };
+    use os_render::sheet::{PaperRect, SheetPage, append_schedule_table};
+    fn attach(
+        owner: &mut crate::Editor,
+        source: &Model,
+        path: &str,
+        digest: String,
+        phase: Id,
+        attachment: bool,
+    ) {
+        let link = ProjectLink::new(
+            "core.project_link",
+            ProjectLinkParams {
+                relative_path: path.into(),
+                source_project: source.project.id(),
+                source_sha256: digest,
+                // Both edges compose beyond drawing bounds; schedules need no geometry transform.
+                translation: [600_000., 0., 0.],
+                yaw: 0.,
+                room_bounding: false,
+                room_level_map: Default::default(),
+                phase_map: [(owner.document.model().latest_phase().unwrap(), phase)].into(),
+            },
+        );
+        let id = link.id();
+        owner
+            .document
+            .execute(
+                "Acceptance attachment",
+                vec![
+                    Command::AddProjectLink(link),
+                    Command::SetProjectLinkAttachment { id, attachment },
+                ],
+            )
+            .unwrap();
+    }
+    fn settle(app: &mut DesktopApp) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            app.sync_project_links();
+            if !app.restoring_project_links() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "nested source restore timed out"
+            );
+            std::thread::yield_now();
+        }
+    }
+    fn pdf(table: &os_render::sheet::PaperTable) -> Vec<u8> {
+        append_schedule_table(
+            SheetPage::new(1200., 600., vec![]).unwrap(),
+            PaperRect {
+                min_mm: Point2::new(5., 5.),
+                max_mm: Point2::new(1195., 595.),
+            },
+            table,
+        )
+        .unwrap()
+        .to_pdf()
+        .unwrap()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let leaf_path = dir.path().join("leaf.osb");
+    let parent_path = dir.path().join("parent.osb");
+    let host_path = dir.path().join("host.osb");
+    let (mut leaf, _, _) = crate::opening_schedule::tests::fixture();
+    let mut model = leaf.editor.document.model().clone();
+    let leaf_phase = model.latest_phase().unwrap();
+    let future = os_model::new_phase("Leaf future", 2);
+    let future_id = future.id();
+    model.phases.insert(future_id, future);
+    let mut leaf_ids = Vec::new();
+    for opening in model.openings.values_mut() {
+        let kind = leaf
+            .editor
+            .document
+            .model()
+            .resolve_opening(&opening.parameters)
+            .unwrap()
+            .kind;
+        opening.parameters.name = if kind == OpeningKind::Door {
+            "Nested leaf door"
+        } else {
+            "Nested leaf window"
+        }
+        .into();
+        leaf_ids.push(opening.id());
+        model.element_lifecycles.insert(
+            opening.id(),
+            ElementLifecycle {
+                created_in: leaf_phase,
+                demolished_in: (kind == OpeningKind::Window).then_some(future_id),
+            },
+        );
+    }
+    leaf.editor.document = os_document::Document::from_model(model).unwrap();
+    leaf.editor.save(&leaf_path).unwrap();
+    let leaf_bytes = std::fs::read(&leaf_path).unwrap();
+    let mut parent = crate::Editor::new().unwrap();
+    attach(
+        &mut parent,
+        leaf.editor.document.model(),
+        "leaf.osb",
+        os_model::sha256(&leaf_bytes),
+        leaf_phase,
+        true,
     );
+    attach(
+        &mut parent,
+        leaf.editor.document.model(),
+        "missing-overlay.osb",
+        "0".repeat(64),
+        leaf_phase,
+        false,
+    );
+    parent.save(&parent_path).unwrap();
+    let parent_bytes = std::fs::read(&parent_path).unwrap();
+    let (mut app, host_only) = saved(ScheduleCategory::All);
+    let target = app.editor.document.model().latest_phase().unwrap();
+    for _ in 0..2 {
+        attach(
+            &mut app.editor,
+            parent.document.model(),
+            "parent.osb",
+            os_model::sha256(&parent_bytes),
+            parent.document.model().latest_phase().unwrap(),
+            true,
+        );
+    }
+    let mut definition = ScheduleParams::new("Nested acceptance", ScheduleCategory::All);
+    definition.include_project_links = true;
+    definition.columns = vec![
+        ScheduleColumn::Name,
+        ScheduleColumn::Source,
+        ScheduleColumn::Id,
+        ScheduleColumn::CreatedIn,
+        ScheduleColumn::DemolishedIn,
+    ];
+    definition.sort = ScheduleSort::Name;
+    definition.phase = SchedulePhase::PhaseAware {
+        target: Some(target),
+        filter: PhaseFilter::ShowComplete,
+    };
+    definition.filters = vec![ScheduleFilter::CreatedIn { phase: target }];
+    let schedule = Schedule::new("core.schedule", definition.clone());
+    let id = schedule.id();
+    app.editor
+        .command("Nested acceptance schedule", Command::AddSchedule(schedule))
+        .unwrap();
+    app.editor.save(&host_path).unwrap();
+    app.opened_path = Some(host_path.clone());
+    settle(&mut app);
+    let host_bytes = report_with_sources(app.editor.document.model(), host_only, Some(&app.editor))
+        .unwrap()
+        .0;
+    assert_eq!(parse(&host_bytes).len(), 3);
+    let rows = schedule_rows(
+        app.editor.document.model(),
+        Some(&definition),
+        Some(&app.editor),
+    )
+    .unwrap();
+    let linked = rows
+        .iter()
+        .filter(|row| row.source_project == Some(leaf.editor.document.model().project.id()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        linked.len(),
+        4,
+        "two placements each contain the leaf door and window"
+    );
+    assert_eq!(rows.iter().filter(|row| row.instance.is_some()).count(), 4);
+    assert!(
+        linked
+            .iter()
+            .all(|row| row.instance.is_some() && row.created_in == leaf_phase)
+    );
+    let labels = linked
+        .iter()
+        .map(|row| row.source.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(labels.len(), 2);
+    assert!(
+        labels
+            .iter()
+            .all(|label| label.contains("parent.osb") && label.contains("leaf.osb"))
+    );
+    for source_id in leaf_ids {
+        let placed = linked
+            .iter()
+            .filter(|row| row.id == source_id)
+            .collect::<Vec<_>>();
+        assert_eq!(placed.len(), 2);
+        assert_ne!(placed[0].instance, placed[1].instance);
+        assert_ne!(placed[0].source, placed[1].source);
+    }
+    let table = paper_table_for_editor(&app.editor, id).unwrap();
+    let instances =
+        report_with_sources(app.editor.document.model(), id, Some(&app.editor)).unwrap();
+    assert_eq!(parse(&instances.0)[0], table.columns);
+    assert_eq!(parse(&instances.0)[1..], table.rows);
+    let page = String::from_utf8(pdf(&table)).unwrap();
+    for name in ["Nested leaf door", "Nested leaf window"] {
+        let hex = name.bytes().map(|b| format!("{b:02X}")).collect::<String>();
+        assert!(page.contains(&format!("<{hex}> Tj")), "{name}");
+    }
+    assert_eq!(
+        quantity_report_with_sources(app.editor.document.model(), id, Some(&app.editor))
+            .unwrap()
+            .0,
+        encode_quantities(&rows).unwrap().0
+    );
+    definition.group_by = vec![ScheduleGroupField::Kind];
+    app.editor
+        .command(
+            "Group nested acceptance",
+            Command::UpdateSchedule {
+                id,
+                parameters: definition.clone(),
+            },
+        )
+        .unwrap();
+    let grouped = paper_table_for_editor(&app.editor, id).unwrap();
+    assert_eq!(
+        grouped.rows,
+        [
+            ["Group", "Kind: Door", "3"],
+            ["Group", "Kind: Window", "3"],
+            ["Grand count", "", "6"],
+        ]
+    );
+    assert_eq!(
+        parse(
+            &quantity_report_with_sources(app.editor.document.model(), id, Some(&app.editor))
+                .unwrap()
+                .0
+        )[1..],
+        grouped.rows
+    );
+    assert!(pdf(&grouped).starts_with(b"%PDF"));
+    assert_eq!(
+        report_with_sources(app.editor.document.model(), id, Some(&app.editor))
+            .unwrap()
+            .0,
+        instances.0
+    );
+    app.opening_schedule.open = true;
+    app.opening_schedule.selected = Some(id);
+    app.opening_schedule.session = Some(app.editor.document.session_id());
+    let before = app.editor.document.model().clone();
+    let history = app.editor.document.history_stats();
+    let selected = app.selected;
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    let mut click = None;
+    let mut read_only_labels = 0;
+    for frame in 0..4 {
+        let events = if frame >= 2 {
+            let pos = click.expect("leaf schedule name must be visible for read-only click");
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: frame == 2,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        } else {
+            vec![]
+        };
+        let output = ctx.run(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800., 1400.),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.opening_schedule_window(ctx),
+        );
+        if frame == 1 {
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    if text.galley.job.text == "Read-only" {
+                        read_only_labels += 1;
+                    }
+                    if text.galley.job.text == "Nested leaf door" {
+                        click = Some(text.pos + text.galley.size() * 0.5);
+                    }
+                }
+            }
+        }
+    }
+    assert!(read_only_labels >= 2);
+    assert!(app.opening_schedule.draft.is_none());
+    assert!(app.opening_schedule.text_draft.is_none());
+    assert_eq!(app.editor.document.model(), &before);
+    assert_eq!(app.editor.document.history_stats(), history);
+    assert_eq!(app.selected, selected);
+    app.editor.save(&host_path).unwrap();
+    app.editor.open(&host_path).unwrap();
+    settle(&mut app);
+    assert_eq!(
+        report_with_sources(app.editor.document.model(), id, Some(&app.editor))
+            .unwrap()
+            .0,
+        instances.0
+    );
+    let paths: Vec<_> = app
+        .editor
+        .schedule_link_choices()
+        .into_iter()
+        .filter(|choice| choice.path.len() == 2)
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.iter().all(|choice| !choice.unavailable));
+    let mut scoped = definition.clone();
+    scoped.name = "Scoped nested schedule".into();
+    scoped.excluded_project_links.insert(paths[0].path.clone());
+    let scoped_schedule = Schedule::new("core.schedule", scoped.clone());
+    let scoped_id = scoped_schedule.id();
+    app.editor
+        .command("Add scoped schedule", Command::AddSchedule(scoped_schedule))
+        .unwrap();
+    let scoped_report = |app: &DesktopApp| {
+        report_with_sources(app.editor.document.model(), scoped_id, Some(&app.editor))
+    };
+    let scoped_instances = scoped_report(&app).unwrap().0;
+    let scoped_rows = parse(&scoped_instances);
+    assert_eq!(
+        scoped_rows.len(),
+        5,
+        "header, two host rows, one linked door and window"
+    );
+    assert!(
+        scoped_rows
+            .iter()
+            .skip(1)
+            .all(|row| row[1] != paths[0].label)
+    );
+    assert_eq!(
+        scoped_rows
+            .iter()
+            .filter(|row| row[1] == paths[1].label)
+            .count(),
+        2
+    );
+    assert_eq!(
+        paper_table_for_editor(&app.editor, scoped_id)
+            .unwrap()
+            .rows
+            .last()
+            .unwrap(),
+        &["Grand count", "", "4"]
+    );
+    assert_eq!(
+        report_with_sources(app.editor.document.model(), id, Some(&app.editor))
+            .unwrap()
+            .0,
+        instances.0,
+    );
+    app.editor.save(&host_path).unwrap();
+    app.editor.open(&host_path).unwrap();
+    settle(&mut app);
+    assert_eq!(scoped_report(&app).unwrap().0, scoped_instances);
+    for changed_digest in [false, true] {
+        if changed_digest {
+            leaf.editor
+                .command(
+                    "Change leaf archive",
+                    Command::RenameProject("Changed leaf".into()),
+                )
+                .unwrap();
+            leaf.editor.save(&leaf_path).unwrap();
+        } else {
+            std::fs::remove_file(&leaf_path).unwrap();
+        }
+        app.editor.open(&host_path).unwrap();
+        settle(&mut app);
+        assert!(
+            schedule_rows(
+                app.editor.document.model(),
+                Some(&definition),
+                Some(&app.editor)
+            )
+            .is_err()
+        );
+        assert!(report_with_sources(app.editor.document.model(), id, Some(&app.editor)).is_err());
+        assert!(
+            quantity_report_with_sources(app.editor.document.model(), id, Some(&app.editor))
+                .is_err()
+        );
+        let issue = paper_table_for_editor(&app.editor, id)
+            .err()
+            .expect("Incomplete linked paper table must fail")
+            .to_string();
+        assert!(
+            issue.contains("parent.osb") && issue.contains("leaf.osb"),
+            "{issue}"
+        );
+        let expected = if changed_digest {
+            "digest changed"
+        } else {
+            "Cannot resolve"
+        };
+        assert!(issue.contains(expected), "{issue}");
+        assert_eq!(
+            report_with_sources(app.editor.document.model(), host_only, Some(&app.editor))
+                .unwrap()
+                .0,
+            host_bytes
+        );
+        assert!(pdf(&paper_table_for_editor(&app.editor, host_only).unwrap()).starts_with(b"%PDF"));
+        assert!(
+            scoped_report(&app).is_err(),
+            "included broken sibling must still block"
+        );
+        assert!(
+            app.editor
+                .schedule_link_choices()
+                .iter()
+                .filter(|choice| choice.path.len() == 2)
+                .all(|choice| choice.unavailable)
+        );
+        let mut neither = scoped.clone();
+        neither
+            .excluded_project_links
+            .insert(paths[1].path[..1].to_vec());
+        app.editor
+            .command(
+                "Exclude second root and its tree",
+                Command::UpdateSchedule {
+                    id: scoped_id,
+                    parameters: neither,
+                },
+            )
+            .unwrap();
+        let available_only = parse(&scoped_report(&app).unwrap().0);
+        assert_eq!(available_only.len(), 3);
+        assert!(available_only.iter().skip(1).all(|row| row[1] == "Host"));
+        let complete_table = paper_table_for_editor(&app.editor, scoped_id).unwrap();
+        assert_eq!(
+            complete_table.rows.last().unwrap(),
+            &["Grand count", "", "2"]
+        );
+        assert!(pdf(&complete_table).starts_with(b"%PDF"));
+        let quantities =
+            quantity_report_with_sources(app.editor.document.model(), scoped_id, Some(&app.editor))
+                .unwrap();
+        assert_eq!(parse(&quantities.0)[1..], complete_table.rows);
+        app.editor.undo().unwrap();
+        assert!(scoped_report(&app).is_err());
+        std::fs::write(&leaf_path, &leaf_bytes).unwrap();
+    }
+    assert_eq!(std::fs::read(&parent_path).unwrap(), parent_bytes);
+    std::fs::remove_file(&parent_path).unwrap();
+    app.editor.open(&host_path).unwrap();
+    settle(&mut app);
+    assert!(scoped_report(&app).is_err());
+    scoped.excluded_project_links = paths.iter().map(|choice| vec![choice.path[0]]).collect();
+    app.editor
+        .command(
+            "Exclude unavailable roots",
+            Command::UpdateSchedule {
+                id: scoped_id,
+                parameters: scoped,
+            },
+        )
+        .unwrap();
+    assert_eq!(parse(&scoped_report(&app).unwrap().0).len(), 3);
+    assert!(report_with_sources(app.editor.document.model(), id, Some(&app.editor)).is_err());
+    std::fs::write(&parent_path, &parent_bytes).unwrap();
+    assert_eq!(std::fs::read(leaf_path).unwrap(), leaf_bytes);
 }

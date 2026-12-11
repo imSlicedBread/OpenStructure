@@ -155,7 +155,18 @@ impl Draft {
             parameters.thickness = first_profile.thickness;
             let mut arc = os_model::Wall::new(os_walls::WALL_TYPE, parameters);
             arc.header.id = self.split_id;
+            let room_bounding = self.original.wall_is_room_bounding(ids[0]);
+            ensure(
+                room_bounding == self.original.wall_is_room_bounding(ids[1]),
+                "Fillet requires matching Room Bounding settings",
+            )?;
             commands.push(Command::AddWall(arc));
+            if !room_bounding {
+                commands.push(Command::SetWallRoomBounding {
+                    id: self.split_id,
+                    enabled: false,
+                });
+            }
             if let Some(mut assignment) = self.original.wall_type_assignments.get(&ids[0]).copied()
             {
                 if !sides[0] {

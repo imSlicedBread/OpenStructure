@@ -342,6 +342,9 @@ impl Identities {
             }
             check_path(wall.parameters.path)?;
             commands.push(Command::AddWall(wall));
+            if !original.wall_is_room_bounding(source) {
+                commands.push(Command::SetWallRoomBounding { id, enabled: false });
+            }
             if let Some(assignment) = original.wall_type_assignments.get(&source) {
                 commands.push(Command::AssignWallType {
                     wall: id,

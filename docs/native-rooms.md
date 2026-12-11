@@ -51,7 +51,43 @@ graphic Phase filter, so hiding linework cannot change room area. Rooms placed
 from a plan are created in that plan's target phase, and duplicate space
 detection ignores room elements no longer physically present there.
 
-### Room bounding from linked walls
+### Room perimeter
+
+Properties shows the perimeter of a resolved room in metres. In a saved
+Room Finish schedule, add **Perimeter (m)** and choose **Perimeter** to
+sort from the shortest to the longest resolved enclosure. Unresolved
+rooms have an empty perimeter cell and sort after resolved rooms.
+Schedule tables, sheet PDFs and instance CSV use the same measurement.
+
+The perimeter follows the closed centerline boundary, including room
+separation lines and accepted linked boundaries. Curves use arc distance
+between the boundary vertices projected onto the source arc. Plan crops
+affect the drawing while the measurement uses the whole enclosure.
+Phased schedules measure demolished rooms using their preceding phase.
+
+### Room Bounding on walls
+
+By default, wall centerlines can divide and enclose rooms. Select a wall
+and clear **Room Bounding** in Properties to keep the wall in the model
+while omitting it from room topology. For a mixed wall selection, use the
+Room Bounding menu to set the whole selection in one undo step. Before
+creating a native wall, set the checkbox in the creation properties.
+Accepted project links use the setting saved on each source wall.
+
+If a wall edit changes an existing enclosure, its room may require
+boundary repair. Room tags, finish schedules, and room-backed ceilings
+use the resolved enclosure. Native layout copies and splits carry the
+source wall's Room Bounding setting.
+
+### Room bounding from linked boundaries
+
+A nested attachment can enclose a host room when **Room Bounding** is
+enabled along the entire link chain. Set the attachment properties and
+level mapping in each owning project. The host composes the placement,
+level and physical phase at each link. A level excluded at any step omits
+that branch. Repeated placements keep distinct boundaries through save
+and reopen. A required unavailable archive leaves the enclosure unresolved,
+with the link chain in its diagnostic.
 
 Enable **Room Bounding** when reviewing an attachment under **Manage → Project
 links**. In **Room level mapping**, choose a source level for each host level,
@@ -60,19 +96,26 @@ keep **Automatic by elevation**, or select **Exclude this host level**. Choose
 
 Automatic mapping uses the unique source level whose elevation matches the host
 after the link’s Z offset. An explicit level uses that source level even when
-the elevations differ. The mapping affects room boundaries. Plan and 3D
-graphics still use the link’s actual placement. Walls follow the mapped
-physical source phase, and their centerlines use the link’s horizontal placement.
+the elevations differ. Walls and room separators follow the mapped physical
+source phase. Their paths use the link’s horizontal placement. Wall graphics
+use the actual link placement and view range. Linked separators appear as
+dashed references on the mapped floor plan and its sheet and PDF viewports.
+The view crop clips the reference strokes. Room topology uses the full paths.
 
-A room may use host and linked walls together. Its signature distinguishes
+A room may use host and linked walls and room separators together. Its signature distinguishes
 instances of the same source project. The room’s seed, number, finishes, and
 tags stay with the host. If a source or active mapping is unavailable, the room
-topology reports it as unresolved. When walls stop enclosing a room, use
+topology reports it as unresolved. When boundaries stop enclosing a room, use
 **Repair room boundary** to accept a new enclosure on the same room.
 
 Room Finish schedules use the same topology for their chosen phase on screen,
-on sheets, and in CSV. Room-linked ceilings still require an enclosure formed
-from host boundaries. Linked room separators remain open.
+on sheets, and in CSV. Room-linked ceilings can follow enclosures formed from
+accepted linked walls or room separators. The linked boundaries remain
+read-only and outside host picking and snapping.
+
+Desktop acceptance covers the review controls at 1280×800 at 100% and
+1000×650 at 150%. The room tests cover unequal elevations, exclusion with an
+unavailable source, mapped demolition, undo, and reopening saved assignments.
 
 The **Room Separator** tool draws straight, zero-thickness XY lines on a level.
 Two clicks place a line; its endpoints and body can be edited in the plan.
@@ -138,6 +181,22 @@ remaining architectural workflow and release gates.
 
 ## Room Finish schedules
 
+In a schedule definition, expand **Room filters**. Add up to 32 rules.
+A row must match every rule. Text fields include room name, number, level,
+floor, wall and ceiling finish, and enclosure status. Finish rules match
+the displayed material and code together. Equality with a blank finish
+finds rooms that have neither a material nor a code for that finish.
+
+Area and perimeter rules compare the unrounded enclosure in m² and m.
+Rooms with unresolved enclosures have no measurement and are skipped by
+numeric rules. To report them, filter for **Enclosure status** not equal
+to **Enclosed**. Created in and Demolished in compare saved phase IDs.
+Measurement rules use the same schedule phase context as the row, including
+the preceding phase for demolished rooms.
+
+The schedule window, sheet PDF, instance CSV and resolved area subtotal
+all use the filtered rows. Filters may use fields omitted from the table.
+
 Room Properties includes optional Floor Finish, Wall Finish and Ceiling Finish
 codes. An empty field means no code. Present codes must be trimmed, contain no
 control characters, and use at most 128 UTF-8 bytes. These are text codes, not
@@ -175,9 +234,11 @@ Focused evidence is in
 remain open.
 
 In **Schedules**, choose **New Room Finish schedule**. Save a name, choose and
-order up to eight columns: Level, Number, Name, Floor Finish, Wall Finish,
-Ceiling Finish, Area and Enclosure Status. Sort ascending by level/number,
-number, name or area; ties use the room UUID and unresolved areas sort last.
+order up to eight columns from Level, Number, Name, Floor Finish, Wall Finish,
+Ceiling Finish, Area, Perimeter and Enclosure Status. Sort by level/number,
+number, name, area or perimeter and use **Rows descending** to reverse the
+order. Ties use the room UUID, and unresolved measurements sort last in both
+directions.
 Number sorting is lexical. Door/Window/All definitions keep their opening-only
 meaning. Switching between opening and room categories clears filters and resets columns and sort
 to the new category's defaults.
@@ -192,15 +253,54 @@ demolished room's area from the preceding phase; other visible statuses use
 target-phase topology. No area or row cache is persisted. A broken or changed
 enclosure preserves the room and finish codes, shows a diagnostic, and leaves
 Area blank. It never publishes zero as an unresolved area. The schedule window,
-sheet preview and vector PDF use the same rows and explicit fit checks. See
+sheet preview and vector PDF derive their tables from the same live room rows. See
 [sheet preview](native-sheet-preview.md).
 
-When Area is visible, the schedule window and the sheet footer show the subtotal
-of resolved areas and count rows without a resolved area. The subtotal sums the measured
-values before rounding. **Export CSV** on a saved Room Finish schedule uses
-the same phase, column order, row order and finish text as its sheet table.
-Areas appear in m² to two decimals and unresolved areas are blank. Export
-previews the columns and row count before writing a UTF-8 CSV of the instance rows.
+In **Configure schedule**, expand **Room grouping** to choose up to four ordered
+keys from Level, Name, Floor finish, Wall finish, Ceiling finish and Enclosure
+status. Each group key has its own descending toggle. The table shows subtotals
+at each enclosing group level and
+a grand total. Open **Group formatting** to add headers and blank rows between
+sibling groups, or hide enclosing subtotals and the grand total. Counts include
+every filtered room, and area and perimeter
+sum the resolved measurements before rounding to two decimals. Totals without
+a resolved measurement are blank. Levels group by UUID, and finish groups use
+the material UUID and code so identical material names can remain distinct.
+
+The schedule window shows the grouped totals and retains the selectable room
+instances. Grouped sheet placements and vector PDF use the summary by default.
+Enable **Itemize every instance** to show the saved room columns in group order,
+with headers, subtotals and spacing from **Group formatting**. Subtotals show
+the count and totals for visible measurement columns. **Export CSV** writes
+one row per room in the saved instance order, including group priority when
+itemized. **Export grouped CSV** still exports the grouped summary.
+
+Enable **Collapse matching instances** to display one data row per group
+using the saved room columns. Without grouping keys, all filtered rooms share
+a row. The optional **Count** column shows the number of rooms. Shared values
+appear in the row, and mixed values use `<varies>`, blank, or custom text.
+Measurements compare at full precision, and finish comparisons use material
+identity and code. Resolved area and perimeter sums remain available in
+configured subtotals. In **Column formatting**, set a field's mixed-value
+override or choose **Total**, **Minimum**, **Maximum** or **Min–max** for Area
+or Perimeter. Calculations use resolved measurements and render blank when
+a group has none. Enabled group and grand totals use the same calculation.
+**Export collapsed CSV** follows the displayed rows and calculated columns.
+Use **Column formatting** for custom headings and left, center or right
+alignment in instance or collapsed tables. Area and Perimeter can use zero to
+six decimal places. Precision changes display values while measurements,
+filters and grouping continue to use the underlying values.
+
+**Conditional formatting** applies an RGB fill to a selected column when a
+text, measurement or lifecycle condition matches. Rules compare resolved area
+and perimeter before rounding. A room with an unresolved measurement falls
+outside numeric conditions. In collapsed rows, a calculated result is compared
+directly, and conditions on other fields require every member to qualify.
+**Show conditional formatting on sheets** includes fills in the sheet preview
+and vector PDF. CSV carries values and headings. Ungrouped schedules with Area visible still show the
+resolved-area subtotal and the number of rooms without a resolved area.
+Paper placements use the existing size and text fit checks. Pagination and
+custom aggregate fields remain open.
 
 Schema 32→33 atomically initializes all three required nullable fields to null,
 preserving IDs, boundary signatures and legacy schedule definitions. Native

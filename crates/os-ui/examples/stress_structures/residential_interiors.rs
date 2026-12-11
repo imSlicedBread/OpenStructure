@@ -210,10 +210,9 @@ pub(super) fn refine(editor: &mut Editor) -> Result<()> {
             ),
             _ => return Err(Error::Invalid("Expected a residential study".into())),
         };
-    ensure(
-        !model.views.values().any(|v| v.parameters.name == name),
-        "The house already contains this interior refinement",
-    )?;
+    if model.views.values().any(|v| v.parameters.name == name) {
+        return residential_exteriors::refine(editor);
+    }
     let level = model
         .levels
         .values()
@@ -228,5 +227,5 @@ pub(super) fn refine(editor: &mut Editor) -> Result<()> {
         level,
         SectionViewSettings::new(start, end, bottom, top),
     )?;
-    Ok(())
+    residential_exteriors::refine(editor)
 }

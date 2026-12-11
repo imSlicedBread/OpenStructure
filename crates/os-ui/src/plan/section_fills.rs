@@ -7,9 +7,16 @@ use os_geometry::{
 };
 use os_render::plan::PlanSectionFill;
 
+// Fills paint in key order. Native cut materials take precedence on coincident cuts.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FillOrigin {
+    Linked,
+    Native,
+}
+
 #[derive(Default)]
 pub(super) struct SectionFills {
-    groups: BTreeMap<(u8, Id), Vec<PlanSectionFill>>,
+    groups: BTreeMap<(FillOrigin, u8, Id), Vec<PlanSectionFill>>,
     triangle_count: usize,
     cut_crop: Option<PlanCrop>,
     projection: Option<FacadeVolume>,
@@ -57,7 +64,10 @@ impl SectionFills {
                 .ok_or_else(|| {
                     os_core::Error::Invalid("section fill triangle count overflow".into())
                 })?;
-            let components = self.groups.entry((group, entity)).or_default();
+            let components = self
+                .groups
+                .entry((FillOrigin::Native, group, entity))
+                .or_default();
             components.push(PlanSectionFill {
                 entity,
                 component: u32::try_from(components.len()).map_err(|_| {
@@ -128,13 +138,90 @@ impl SectionFills {
         Ok(())
     }
 
+    pub(super) fn has_projection(&self) -> bool {
+        self.projection.is_some()
+    }
+
+    pub(super) fn owners(&self) -> impl Iterator<Item = Id> + '_ {
+        self.groups
+            .keys()
+            .map(|(_, _, id)| *id)
+            .chain(self.meshes.iter().map(|(id, _)| *id))
+    }
+
+    pub(super) fn cut_materials(&self) -> impl Iterator<Item = Id> + '_ {
+        self.groups
+            .values()
+            .flatten()
+            .filter_map(|fill| fill.surface.material)
+    }
+
+    pub(super) fn surfaces(&self) -> impl Iterator<Item = SurfaceIdentity> + '_ {
+        self.groups
+            .values()
+            .flatten()
+            .map(|fill| fill.surface)
+            .chain(
+                self.meshes
+                    .iter()
+                    .flat_map(|(_, mesh)| mesh.surfaces.iter().copied()),
+            )
+    }
+
+    pub(super) fn merge_placed(
+        &mut self,
+        source: Self,
+        ids: &BTreeMap<Id, Id>,
+        remap_surface: impl Fn(SurfaceIdentity) -> SurfaceIdentity,
+        basis: HorizontalBasis,
+        z: f64,
+    ) -> Result<()> {
+        self.mesh_vertices += source.mesh_vertices;
+        self.mesh_triangles += source.mesh_triangles;
+        self.triangle_count += source.triangle_count;
+        ensure(
+            self.mesh_vertices <= MAX_SECTION_INPUT_VERTICES
+                && self.mesh_triangles <= MAX_SECTION_INPUT_TRIANGLES,
+            "combined section projection mesh budget exceeded",
+        )?;
+        ensure(
+            self.triangle_count <= os_geometry::section::MAX_SECTION_FILL_TRIANGLES,
+            "combined section cut fill budget exceeded",
+        )?;
+        for (entity, mut mesh) in source.meshes {
+            for v in &mut mesh.vertices {
+                let xy = basis.plane_to_world(Point2::new(v.x, v.y))?;
+                v.x = xy.x;
+                v.y = xy.y;
+                v.z += z;
+            }
+            for surface in &mut mesh.surfaces {
+                *surface = remap_surface(*surface);
+            }
+            self.meshes.push((ids[&entity], mesh));
+        }
+        for ((_, group, entity), mut components) in source.groups {
+            let placed = ids[&entity];
+            for fill in &mut components {
+                fill.entity = placed;
+                fill.surface = remap_surface(fill.surface);
+                for vertex in fill.triangles.iter_mut().flatten() {
+                    vertex.y += z;
+                }
+            }
+            self.groups
+                .insert((FillOrigin::Linked, group, placed), components);
+        }
+        Ok(())
+    }
+
     pub(super) fn finish(self) -> Vec<PlanSectionFill> {
         self.groups.into_values().flatten().collect()
     }
     pub(super) fn surface(&self, entity: Id) -> Option<SurfaceIdentity> {
         self.groups
             .iter()
-            .find(|((_, id), _)| *id == entity)
+            .find(|((_, _, id), _)| *id == entity)
             .and_then(|(_, fills)| fills.first())
             .map(|f| f.surface)
     }

@@ -13,6 +13,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
+#[path = "../../os-model/tests/support/curtains.rs"]
+mod curtain_test_support;
 mod exchange;
 mod grid_tools;
 mod opening_lengths;
@@ -72,7 +75,7 @@ pub struct Editor {
     pub scene: Scene,
     pending_geometry: BTreeSet<Id>,
     saved_model: Option<Model>,
-    room_link_sources: project_links::RoomLinkSources,
+    link_sources: project_links::LinkSources,
     #[cfg(feature = "external-plugins")]
     plugin_jobs: plugin_jobs::Jobs,
     #[cfg(feature = "external-plugins")]
@@ -101,7 +104,7 @@ impl Editor {
         )?;
         Ok(Self {
             saved_model: Some(document.model().clone()),
-            room_link_sources: Default::default(),
+            link_sources: Default::default(),
             document,
             host,
             scene: Scene::new(),
@@ -120,6 +123,34 @@ impl Editor {
             .execute(os_walls::PLUGIN_ID, &mut self.document, label, request)?;
         self.regenerate()
     }
+    fn create_wall_with_room_bounding(
+        &mut self,
+        label: &str,
+        parameters: WallParams,
+        room_bounding: bool,
+    ) -> Result<()> {
+        let request = Request::CreateWall(parameters);
+        if room_bounding {
+            return self.wall_command(label, request);
+        }
+        let response = self
+            .host
+            .request(os_walls::PLUGIN_ID, self.document.model(), request)?;
+        let os_plugin_api::Response::Commands(mut commands) = response else {
+            return Err(Error::Invalid("expected a wall modeling response".into()));
+        };
+        let mut walls = commands.iter().filter_map(|command| match command {
+            Command::AddWall(wall) => Some(wall.id()),
+            _ => None,
+        });
+        let id = walls
+            .next()
+            .filter(|_| walls.next().is_none())
+            .ok_or_else(|| Error::Invalid("wall provider must create exactly one wall".into()))?;
+        commands.push(Command::SetWallRoomBounding { id, enabled: false });
+        self.commands(label, commands)
+    }
+
     pub fn command(&mut self, label: &str, command: Command) -> Result<()> {
         self.document.execute(label, vec![command])?;
         self.regenerate()
@@ -273,7 +304,7 @@ impl Editor {
             self.pending_geometry.extend(event.invalidated);
         }
         let mut error = None;
-        let mut ceiling_resolver = os_geometry::ceilings::CeilingResolver::default();
+        let mut ceiling_resolver = project_links::LinkedCeilingResolver::default();
         for id in self.pending_geometry.clone() {
             self.scene.remove(&id);
             if let Some(curtain) = self.document.model().curtain_systems.get(&id) {
@@ -469,18 +500,7 @@ impl Editor {
                 }
             }
             if let Some(ceiling) = self.document.model().ceilings.get(&id) {
-                let elevation = self.document.model().levels[&ceiling.parameters.level]
-                    .parameters
-                    .elevation;
-                match ceiling_resolver
-                    .effective_parameters(self.document.model(), &ceiling.parameters)
-                    .and_then(|parameters| {
-                        parameters
-                            .map(|parameters| {
-                                os_geometry::ceilings::ceiling_mesh(&parameters, elevation)
-                            })
-                            .transpose()
-                    }) {
+                match ceiling_resolver.mesh(self, &ceiling.parameters) {
                     Ok(Some(mesh)) => {
                         self.scene.insert(id, mesh);
                     }
@@ -551,6 +571,7 @@ pub struct DesktopApp {
     project_opening_selection: bool,
     active_level: Id,
     draft: WallParams,
+    new_wall_room_bounding: bool,
     draft_length: f64,
     path: String,
     save_destination: Option<String>,
@@ -630,6 +651,7 @@ impl DesktopApp {
             active_level,
             draft_length: draft.length(),
             draft,
+            new_wall_room_bounding: true,
             path: "project.osb".into(),
             save_destination: None,
             ifc_path: "exchange.ifc".into(),
@@ -1156,20 +1178,21 @@ impl DesktopApp {
             return;
         }
         let old_ids: BTreeSet<_> = self.editor.document.model().walls.keys().copied().collect();
-        let request = if let Some(id) = self.selected {
-            Request::EditWall {
-                id,
-                parameters: self.draft.clone(),
-            }
+        let result = if let Some(id) = self.selected {
+            self.editor.wall_command(
+                "Edit wall",
+                Request::EditWall {
+                    id,
+                    parameters: self.draft.clone(),
+                },
+            )
         } else {
-            Request::CreateWall(self.draft.clone())
+            self.editor.create_wall_with_room_bounding(
+                "Create wall",
+                self.draft.clone(),
+                self.new_wall_room_bounding,
+            )
         };
-        let label = if self.selected.is_some() {
-            "Edit wall"
-        } else {
-            "Create wall"
-        };
-        let result = self.editor.wall_command(label, request);
         if result.is_ok() && self.selected.is_none() {
             let id = self
                 .editor

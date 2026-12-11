@@ -1,6 +1,95 @@
 use super::*;
 
 #[test]
+fn group_headers_and_blank_lines_have_no_instance_action() {
+    use os_model::ScheduleGroupField::{Kind, Width};
+    let (app, _, _) = super::super::tests::fixture();
+    let rows = super::super::rows(app.editor.document.model()).unwrap();
+    let mut definition = ScheduleParams::new("Formatted openings", ScheduleCategory::All);
+    definition.group_by = vec![Kind, Width];
+    definition.group_formatting[0].header = true;
+    definition.group_formatting[0].hide_subtotal = true;
+    definition.group_formatting[0].blank_line = true;
+    definition.hide_grand_total = true;
+    let sorted = ordered(&rows, Some(&definition));
+    let summary = summary_rows(&sorted, &definition);
+    assert_eq!(
+        summary
+            .iter()
+            .map(|row| row.cells[0].as_str())
+            .collect::<Vec<_>>(),
+        ["Header", "Group", "", "Header", "Group"]
+    );
+    assert_eq!(summary[0].cells, ["Header", "Kind: Door", "", ""]);
+    assert_eq!(summary[2].cells, ["", "", "", ""]);
+    for index in [0, 2, 3] {
+        assert!(summary[index].members.is_none());
+    }
+    for index in [1, 4] {
+        assert_eq!(summary[index].members.unwrap().len(), 1);
+    }
+    assert!(summary_rows(&[], &definition).is_empty());
+}
+
+#[test]
+fn descending_opening_sort_keeps_missing_marks_and_phases_last() {
+    let (app, _, _) = super::super::tests::fixture();
+    let mut rows = super::super::rows(app.editor.document.model()).unwrap();
+    let mut blank = rows[0].clone();
+    blank.id = Id::new();
+    blank.mark.clear();
+    blank.demolished_order = None;
+    rows[0].mark = "A".into();
+    rows[0].demolished_order = Some(10);
+    rows[1].mark = "B".into();
+    rows[1].demolished_order = Some(20);
+    let expected = [rows[1].id, rows[0].id, blank.id];
+    rows.push(blank);
+    let mut definition = ScheduleParams::new("Descending", ScheduleCategory::All);
+    definition.sort_descending = true;
+    for key in [ScheduleSort::Mark, ScheduleSort::DemolishedIn] {
+        definition.sort = key;
+        sort_rows(&mut rows, &definition);
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn two_group_keys_can_sort_in_opposite_directions_without_reversing_ties() {
+    use os_model::ScheduleGroupField::{Kind, Width};
+    let (app, _, _) = super::super::tests::fixture();
+    let mut rows = super::super::rows(app.editor.document.model()).unwrap();
+    let door = rows
+        .iter_mut()
+        .find(|row| row.kind == OpeningKind::Door)
+        .unwrap();
+    door.width = 0.9;
+    let mut wide = door.clone();
+    wide.id = Id::new();
+    wide.width = 1.0;
+    let mut equal = wide.clone();
+    equal.id = Id::new();
+    let ties = [wide.id, equal.id];
+    rows.extend([wide, equal]);
+    let mut definition = ScheduleParams::new("Mixed directions", ScheduleCategory::All);
+    definition.group_by = vec![Kind, Width];
+    definition.group_descending = [true, false, false, false];
+    let result = table(&rows, &definition);
+    assert_eq!(result.rows[0][1], "Kind: Window");
+    assert_eq!(result.rows[2][2], "Width (m): 0.900");
+    assert_eq!(result.rows[3][2], "Width (m): 1.000");
+    definition.group_descending = [false, true, false, false];
+    let result = table(&rows, &definition);
+    assert_eq!(
+        result.rows[0],
+        ["Group", "Kind: Door", "Width (m): 1.000", "2"]
+    );
+    assert_eq!(result.rows[1][2], "Width (m): 0.900");
+    let order = ordered(&rows, Some(&definition));
+    assert_eq!([order[0].id, order[1].id], ties);
+}
+
+#[test]
 fn nearby_heights_sills_and_equal_zero_are_exact_and_distinguishable() {
     let (app, _, _) = super::super::tests::fixture();
     let mut rows = super::super::rows(app.editor.document.model()).unwrap();
@@ -63,7 +152,7 @@ fn selected_keys_exact_values_identity_legacy_and_stable_order() {
     reversed.reverse();
     assert_eq!(table(&reversed, &definition).rows, result.rows);
     definition.group_by = vec![ScheduleGroupField::Kind];
-    let order = ordered(&rows, &definition.group_by);
+    let order = ordered(&rows, Some(&definition));
     assert_eq!(
         order
             .iter()
@@ -535,4 +624,28 @@ fn default_quantity_action_selects_exact_type_and_effective_dimensions_both_dpis
         assert_eq!(app.editor.document.revision(), revision);
         assert_eq!(app.editor.document.history_stats(), history);
     }
+}
+
+#[test]
+fn repeated_link_placements_count_together_and_colliding_host_ids_stay_separate() {
+    let (app, _, _) = super::super::tests::fixture();
+    let host = super::super::rows(app.editor.document.model())
+        .unwrap()
+        .remove(0);
+    let mut linked = host.clone();
+    linked.source_project = Some(Id::new());
+    linked.instance = Some(Id::new());
+    let mut repeated = linked.clone();
+    repeated.instance = Some(Id::new());
+    let rows = [host, linked, repeated];
+    let counts = quantities(&rows);
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts[1].members.len(), 2);
+    assert_ne!(counts[0].cells()[2], counts[1].cells()[2]);
+    let mut definition = ScheduleParams::new("Counts", ScheduleCategory::All);
+    definition.group_by = vec![ScheduleGroupField::Type];
+    let groups = table(&rows, &definition);
+    assert_eq!(groups.rows.len(), 3);
+    assert_ne!(groups.rows[0][1], groups.rows[1][1]);
+    assert_eq!(groups.rows[1][2], "2");
 }

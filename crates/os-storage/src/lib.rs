@@ -113,24 +113,50 @@ impl StorageBackend for ZipJsonStorage {
 /// Opens a native project as an immutable link snapshot. The digest identifies
 /// the exact container bytes used to decode the returned document.
 pub fn read_project_link_source(path: &Path) -> Result<(Document, String)> {
+    let (document, digest, _) = read_project_link_source_bounded(path, u64::MAX)?;
+    Ok((document, digest))
+}
+
+/// Reads a checked snapshot within the remaining compressed-byte budget.
+/// The returned byte count and digest describe the same buffer used for parsing.
+pub fn read_project_link_source_bounded(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(Document, String, u64)> {
+    let mut remaining = max_bytes;
+    let (document, digest) = read_project_link_source_against_budget(path, &mut remaining)?;
+    Ok((document, digest, max_bytes - remaining))
+}
+
+/// Debits compressed bytes as read, including bytes consumed by failed snapshots.
+pub fn read_project_link_source_against_budget(
+    path: &Path,
+    remaining: &mut u64,
+) -> Result<(Document, String)> {
     // Bound the compressed snapshot as well as the existing limits on entries
     // after decompression. Leave room for ZIP overhead.
     const MAX_LINK_CONTAINER_BYTES: u64 = 160 * 1024 * 1024;
+    let limit = (*remaining).min(MAX_LINK_CONTAINER_BYTES);
+    let limit_error = if limit == MAX_LINK_CONTAINER_BYTES {
+        "linked project archive exceeds 160 MiB"
+    } else {
+        "linked project archive exceeds remaining byte budget"
+    };
     let file = File::open(path).map_err(storage)?;
     let metadata = file.metadata().map_err(storage)?;
     ensure(metadata.is_file(), "linked source must be a file")?;
-    ensure(
-        metadata.len() <= MAX_LINK_CONTAINER_BYTES,
-        "linked project archive exceeds 160 MiB",
-    )?;
+    ensure(metadata.len() <= limit, limit_error)?;
     let mut bytes = Vec::new();
-    file.take(MAX_LINK_CONTAINER_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(storage)?;
-    ensure(
-        bytes.len() as u64 <= MAX_LINK_CONTAINER_BYTES,
-        "linked project archive exceeds 160 MiB",
-    )?;
+    let read = (&file).take(limit).read_to_end(&mut bytes);
+    *remaining -= bytes.len() as u64;
+    read.map_err(storage)?;
+    // At the cap, detect file growth without spending another byte on a probe.
+    if bytes.len() as u64 == limit {
+        ensure(
+            file.metadata().map_err(storage)?.len() <= limit,
+            limit_error,
+        )?;
+    }
     let snapshot = std::io::Cursor::new(bytes.as_slice());
     let document = open_project_archive(snapshot.clone(), snapshot)?;
     Ok((document, os_model::sha256(&bytes)))
@@ -473,6 +499,289 @@ fn migrate_opening_family_v8(parameters: &mut serde_json::Value) -> Result<()> {
 
 /// Explicit native schema chain; never infer a version from optional field shapes.
 fn migrate_inner(value: &mut serde_json::Value, from: u32) -> Result<()> {
+    if from < 112 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            if let Some(params) = schedule["parameters"].as_object() {
+                ensure(
+                    !params.contains_key("conditional_formatting")
+                        && !params.contains_key("conditional_format_on_sheets"),
+                    "schedule conditional formatting requires schema 112",
+                )?;
+            }
+        }
+    }
+    if from < 111 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            let formats = schedule["parameters"]["column_formatting"].as_object();
+            ensure(
+                !formats
+                    .into_iter()
+                    .flat_map(|formats| formats.values())
+                    .any(|format| {
+                        format.as_object().is_some_and(|format| {
+                            ["heading", "alignment", "precision"]
+                                .iter()
+                                .any(|field| format.contains_key(*field))
+                        })
+                    }),
+                "schedule column headings, alignment and precision require schema 111",
+            )?;
+        }
+    }
+    if from < 110 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            if let Some(params) = schedule["parameters"].as_object() {
+                ensure(
+                    !params.contains_key("column_formatting"),
+                    "schedule column formatting requires schema 110",
+                )?;
+            }
+        }
+    }
+    if from < 109 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            if let Some(params) = schedule["parameters"].as_object() {
+                ensure(
+                    !params.contains_key("collapse_groups")
+                        && !params.contains_key("mixed_values")
+                        && !params
+                            .get("columns")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|columns| columns.iter().any(|column| column == "Count")),
+                    "collapsed schedules and the Count column require schema 109",
+                )?;
+            }
+        }
+    }
+    if from < 108 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            if let Some(params) = schedule["parameters"].as_object() {
+                ensure(
+                    !params.contains_key("itemize_groups"),
+                    "grouped itemized schedules require schema 108",
+                )?;
+            }
+        }
+    }
+    if from < 107 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            if let Some(params) = schedule["parameters"].as_object() {
+                ensure(
+                    !params.contains_key("group_formatting")
+                        && !params.contains_key("hide_grand_total"),
+                    "schedule group formatting requires schema 107",
+                )?;
+            }
+        }
+    }
+    if from < 106 {
+        for params in value
+            .get_mut("schedules")
+            .and_then(serde_json::Value::as_object_mut)
+            .into_iter()
+            .flat_map(|schedules| schedules.values_mut())
+            .filter_map(|schedule| schedule.get_mut("parameters"))
+        {
+            if let Some(keys) = params["group_by"].as_array() {
+                ensure(
+                    keys.len() <= 2,
+                    "three or more schedule group keys require schema 106",
+                )?;
+            }
+            if from == 105
+                && let Some(directions) = params.get_mut("group_descending")
+            {
+                let flags = directions
+                    .as_array_mut()
+                    .filter(|flags| {
+                        flags.len() == 2 && flags.iter().all(serde_json::Value::is_boolean)
+                    })
+                    .ok_or_else(|| {
+                        Error::Invalid(
+                            "schema 105 schedule group directions must contain two Boolean values"
+                                .into(),
+                        )
+                    })?;
+                flags.resize(os_model::MAX_SCHEDULE_GROUP_FIELDS, false.into());
+            }
+        }
+    }
+    if from < 105 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            if let Some(params) = schedule["parameters"].as_object() {
+                ensure(
+                    !params.contains_key("sort_descending")
+                        && !params.contains_key("group_descending"),
+                    "schedule sort directions require schema 105",
+                )?;
+            }
+        }
+    }
+    if from < 104 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            let params = &schedule["parameters"];
+            if let Some(keys) = params["group_by"].as_array() {
+                ensure(
+                    (params["category"] != "RoomFinish" || keys.is_empty())
+                        && keys.iter().all(|key| {
+                            matches!(
+                                key.as_str(),
+                                Some("level" | "kind" | "type" | "width" | "height" | "sill")
+                            )
+                        }),
+                    "room schedule grouping requires schema 104",
+                )?;
+            }
+        }
+    }
+    if from < 103 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            let params = &schedule["parameters"];
+            if let Some(filters) = params["filters"].as_array() {
+                ensure(
+                    (params["category"] != "RoomFinish" || filters.is_empty())
+                        && !filters.iter().any(|filter| {
+                            matches!(
+                                filter["field"].as_str(),
+                                Some(
+                                    "number"
+                                        | "floor_finish"
+                                        | "wall_finish"
+                                        | "ceiling_finish"
+                                        | "enclosure_status"
+                                        | "area"
+                                        | "perimeter"
+                                )
+                            )
+                        }),
+                    "room schedule filters require schema 103",
+                )?;
+            }
+        }
+    }
+    if from < 102 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|schedules| schedules.values())
+        {
+            let params = &schedule["parameters"];
+            ensure(
+                params["sort"] != "Perimeter"
+                    && !params["columns"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|column| column == "Perimeter"),
+                "room schedule perimeter requires schema 102",
+            )?;
+        }
+    }
+    if from < 101 {
+        ensure(
+            value.get("non_room_bounding_walls").is_none(),
+            "wall room bounding requires schema 101",
+        )?;
+    }
+    if from < 100 {
+        for room in value["rooms"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            ensure(
+                !room["parameters"]["boundary_signature"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|side| {
+                        side.get(0)
+                            .is_some_and(|source| source.get("link_path").is_some())
+                    }),
+                "nested linked room boundaries require schema 100",
+            )?;
+        }
+    }
+    if from < 99 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            ensure(
+                schedule["parameters"]
+                    .get("excluded_project_links")
+                    .is_none(),
+                "schedule project link exclusions require schema 99",
+            )?;
+        }
+    }
+    if from < 98 {
+        ensure(
+            value.get("project_link_attachments").is_none(),
+            "project link attachments require schema 98",
+        )?;
+    }
+    if from < 97 {
+        ensure(
+            value.get("plan_hidden_project_links").is_none(),
+            "plan hidden project links require schema 97",
+        )?;
+    }
+    if from < 96 {
+        for schedule in value["schedules"]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.values())
+        {
+            let parameters = &schedule["parameters"];
+            ensure(
+                parameters.get("include_project_links").is_none()
+                    && !parameters["columns"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|column| column.as_str() == Some("Source")),
+                "linked opening schedules require schema 96",
+            )?;
+        }
+    }
     if from < 93 {
         ensure(
             value.get("project_links").is_none(),
@@ -1190,7 +1499,7 @@ fn migrate_step(value: &mut serde_json::Value, from: u32) -> Result<()> {
         }
     }
     match from {
-        63..=94 => {
+        63..=111 => {
             let object = value
                 .as_object_mut()
                 .ok_or_else(|| Error::Invalid("invalid model".into()))?;
@@ -5280,7 +5589,7 @@ mod tests {
             model.levels.values().next().unwrap().parameters.elevation,
             2.5
         );
-        assert!(migrate(&mut serde_json::json!({}), 99).is_err());
+        assert!(migrate(&mut serde_json::json!({}), SCHEMA_VERSION + 1).is_err());
     }
     #[test]
     fn malformed_archives_are_errors() {

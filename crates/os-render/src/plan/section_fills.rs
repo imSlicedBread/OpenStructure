@@ -28,6 +28,45 @@ pub struct PlanSectionFillPolygon {
 }
 
 impl PlanDrawing {
+    /// Attach jointly solved linked strokes without adding semantic geometry.
+    pub fn with_section_reference_lines(
+        mut self,
+        lines: Vec<crate::sheet::PlanReferenceLine>,
+    ) -> Result<Self> {
+        ensure(
+            self.section_reference_lines.is_empty(),
+            "section reference lines already attached",
+        )?;
+        ensure(
+            self.provider_segment_count.saturating_add(lines.len()) <= MAX_PLAN_ELEMENTS,
+            "section reference lines exceed drawing budget",
+        )?;
+        for mut line in lines {
+            ensure(
+                !line.room_separator
+                    && matches!(line.role, PlanRole::Cut | PlanRole::Projected)
+                    && valid_point(line.start)
+                    && valid_point(line.end)
+                    && line.start.distance(line.end) > 0.0,
+                "invalid linked section stroke",
+            )?;
+            if let Some((start, end)) = grids::clip(line.start, line.end, self.context.crop)? {
+                line.start = start;
+                line.end = end;
+                self.section_reference_lines.push(line);
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn section_reference_lines(
+        &self,
+        current: PlanContext,
+    ) -> Result<&[crate::sheet::PlanReferenceLine]> {
+        self.items(current)?;
+        Ok(&self.section_reference_lines)
+    }
+
     /// Replace decorative fills atomically after checking all raw input, even
     /// outside the crop. Does not create source, pick, or snap identities.
     pub fn with_section_fills(mut self, fills: Vec<PlanSectionFill>) -> Result<Self> {

@@ -1,7 +1,8 @@
 //! Persistent room intent. Boundaries and areas are always derived, never stored.
 use crate::{Entity, Model, WallPath};
 use os_core::{Id, Point2, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::de::{Error, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
 /// A persisted boundary identity. Host sources serialize exactly as the legacy
@@ -15,13 +16,19 @@ pub enum RoomBoundarySource {
         source_project: Id,
         source_entity: Id,
     },
+    /// Direct placement followed by up to three nested attachments.
+    NestedLinked {
+        link_path: [Option<Id>; 4],
+        source_project: Id,
+        source_entity: Id,
+    },
 }
 
 impl RoomBoundarySource {
     pub fn host_id(self) -> Option<Id> {
         match self {
             Self::Host(id) => Some(id),
-            Self::Linked { .. } => None,
+            Self::Linked { .. } | Self::NestedLinked { .. } => None,
         }
     }
 }
@@ -51,6 +58,20 @@ pub fn is_valid_qualified_room_boundary_signature(sides: &[(RoomBoundarySource, 
                 source_project,
                 source_entity,
             } => !link.0.is_nil() && !source_project.0.is_nil() && !source_entity.0.is_nil(),
+            RoomBoundarySource::NestedLinked {
+                link_path,
+                source_project,
+                source_entity,
+            } => {
+                link_path[0].is_some()
+                    && link_path[1].is_some()
+                    && link_path.iter().flatten().all(|id| !id.0.is_nil())
+                    && link_path
+                        .windows(2)
+                        .all(|slot| slot[0].is_some() || slot[1].is_none())
+                    && !source_project.0.is_nil()
+                    && !source_entity.0.is_nil()
+            }
         })
         && sides.first() != sides.last()
         && sides.windows(2).all(|pair| pair[0] != pair[1])
@@ -131,7 +152,52 @@ impl RoomParams {
     }
 }
 
+const MAX_NON_BOUNDING_WALLS: usize = 1_000_000;
+
+pub(crate) fn deserialize_non_bounding_walls<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeSet<Id>, D::Error> {
+    struct Walls;
+    impl<'de> Visitor<'de> for Walls {
+        type Value = BTreeSet<Id>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a bounded array of unique wall IDs")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut walls = BTreeSet::new();
+            while let Some(id) = seq.next_element::<Id>()? {
+                if walls.len() == MAX_NON_BOUNDING_WALLS || id.0.is_nil() || !walls.insert(id) {
+                    return Err(A::Error::custom(
+                        "invalid, duplicate or excessive non-room-bounding walls",
+                    ));
+                }
+            }
+            Ok(walls)
+        }
+    }
+    d.deserialize_seq(Walls)
+}
+
+pub(crate) fn validate_non_bounding_walls(model: &Model) -> Result<()> {
+    ensure(
+        model.non_room_bounding_walls.len() <= MAX_NON_BOUNDING_WALLS
+            && model
+                .non_room_bounding_walls
+                .iter()
+                .all(|id| model.walls.contains_key(id)),
+        "invalid or excessive non-room-bounding walls",
+    )
+}
+
 impl Model {
+    pub fn wall_is_room_bounding(&self, id: Id) -> bool {
+        !self.non_room_bounding_walls.contains(&id)
+    }
     /// Physical room boundaries at an explicit project phase, sorted by UUID.
     /// Existing, new and temporary boundaries enclose space; demolished, future
     /// and previously demolished boundaries do not. This deliberately does not
@@ -186,7 +252,7 @@ impl Model {
         let mut paths: Vec<_> = self
             .walls
             .values()
-            .filter(|w| w.parameters.level == level)
+            .filter(|w| w.parameters.level == level && self.wall_is_room_bounding(w.id()))
             .map(|w| (w.id(), w.parameters.path))
             .chain(
                 self.room_separation_lines

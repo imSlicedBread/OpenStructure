@@ -176,6 +176,7 @@ pub struct PlanRoomItem {
     pub seed: Point2,
     pub boundary: Vec<Point2>,
     pub area_m2: f64,
+    pub perimeter_m: Option<f64>,
     /// Area of the drawn polygon when the reported measurement uses analytic paths.
     pub polygon_area_m2: Option<f64>,
     /// Persisted topology identity. Geometry is derived from current boundaries.
@@ -418,6 +419,7 @@ pub struct PlanDrawing {
     callouts: Vec<PlanCalloutGraphic>,
     text_notes: Vec<NoteGraphic>,
     section_strokes: bool,
+    section_reference_lines: Vec<crate::sheet::PlanReferenceLine>,
     material_colors: BTreeMap<Id, [u8; 3]>,
     line_surfaces: BTreeMap<(Id, u32), os_geometry::SurfaceIdentity>,
     identity: Id,
@@ -631,6 +633,7 @@ impl PlanDrawing {
             grid_segments: Vec::new(),
             lines: Vec::new(),
             section_fills: Vec::new(),
+            section_reference_lines: Vec::new(),
             section_hatches: Vec::new(),
             rooms: Vec::new(),
             section_strokes: false,
@@ -1006,6 +1009,9 @@ impl PlanDrawing {
             )?;
             ensure(
                 room.seed.is_finite()
+                    && room.perimeter_m.is_none_or(|value| {
+                        room.diagnostic.is_none() && value.is_finite() && value > 0.
+                    })
                     && room.boundary.len() <= 4096
                     && room.boundary.iter().all(|p| p.is_finite())
                     && room.area_m2.is_finite()

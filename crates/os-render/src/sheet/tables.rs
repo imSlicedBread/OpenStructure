@@ -1,10 +1,18 @@
 //! Fixed typography, single-rectangle tables. Every value must fit before marks are appended.
 use super::*;
+use os_model::ScheduleColumnAlignment;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct PaperTable {
     pub heading: String,
     pub columns: Vec<String>,
+    /// Empty means every column uses left alignment.
+    pub column_alignments: Vec<ScheduleColumnAlignment>,
     pub rows: Vec<Vec<String>>,
+    /// Full-width data rows. Only the first cell may contain text.
+    pub spanning_rows: BTreeSet<usize>,
+    /// Backgrounds of data cells (zero-based row and column).
+    pub cell_backgrounds: BTreeMap<(usize, usize), PaperColor>,
     /// Full-width lines following the instance grid.
     pub footer: Vec<String>,
 }
@@ -13,6 +21,39 @@ const TEXT_MM: f64 = 2.5;
 const TITLE_MM: f64 = 8.0;
 const ROW_MM: f64 = 6.0;
 const PAD_MM: f64 = 2.0;
+
+// Adobe Core 14 Helvetica advances in 1/1000 em, mapped to WinAnsi bytes 32–255.
+const HELVETICA_WIDTHS: [u16; 224] = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
+    556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
+    611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
+    667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500,
+    222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+    350, 556, 350, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350, 350,
+    222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 350, 500, 667, 278, 333, 556,
+    556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333, 400, 584, 333, 333, 333, 556,
+    537, 278, 333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722, 667,
+    667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722,
+    722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278,
+    278, 556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
+];
+
+fn text_x(alignment: ScheduleColumnAlignment, left: f64, width: f64, text: &str) -> f64 {
+    if alignment == ScheduleColumnAlignment::Left {
+        return left + PAD_MM;
+    }
+    let units: u32 = text
+        .chars()
+        .filter_map(winansi_byte)
+        .map(|byte| u32::from(HELVETICA_WIDTHS[usize::from(byte) - 32]))
+        .sum();
+    let advance = f64::from(units) * TEXT_MM / 1000.0;
+    match alignment {
+        ScheduleColumnAlignment::Left => left + PAD_MM,
+        ScheduleColumnAlignment::Center => left + (width - advance) / 2.0,
+        ScheduleColumnAlignment::Right => left + width - PAD_MM - advance,
+    }
+}
 
 // Conservative advance: every supported Helvetica/WinAnsi glyph fits within
 // 1.05 em. Deliberately reserve this width rather than risk substituted-font clipping.
@@ -45,11 +86,32 @@ fn table_layout(table: &PaperTable) -> Result<TableLayout> {
         !table.columns.is_empty() && table.columns.len() <= 8,
         "schedule column overflow: requires 1 to 8 columns",
     )?;
+    ensure(
+        table.column_alignments.is_empty() || table.column_alignments.len() == table.columns.len(),
+        "schedule column alignment count must match the number of columns",
+    )?;
     let row_count = table.rows.len().saturating_add(table.footer.len());
     ensure(row_count <= 10_000, "schedule row budget exceeds 10000")?;
     ensure(
         table.rows.iter().all(|r| r.len() == table.columns.len()),
         "schedule row has mismatched column count",
+    )?;
+    ensure(
+        table.spanning_rows.iter().all(|row| {
+            table
+                .rows
+                .get(*row)
+                .is_some_and(|cells| cells[1..].iter().all(String::is_empty))
+        }),
+        "invalid spanning schedule row",
+    )?;
+    ensure(
+        table.cell_backgrounds.keys().all(|&(row, column)| {
+            row < table.rows.len()
+                && column < table.columns.len()
+                && !table.spanning_rows.contains(&row)
+        }),
+        "invalid schedule cell background position",
     )?;
     let required_height = TITLE_MM + ROW_MM * (row_count + 1) as f64;
     ensure(
@@ -60,11 +122,20 @@ fn table_layout(table: &PaperTable) -> Result<TableLayout> {
     for (index, text) in table.footer.iter().enumerate() {
         spanning_width = spanning_width.max(text_width(text, &format!("footer {}", index + 1))?);
     }
+    for &row in &table.spanning_rows {
+        spanning_width = spanning_width.max(text_width(
+            &table.rows[row][0],
+            &format!("row {}", row + 1),
+        )?);
+    }
     spanning_width += 2.0 * PAD_MM;
     let mut widths = Vec::with_capacity(table.columns.len());
     for (index, column) in table.columns.iter().enumerate() {
         let mut width = text_width(column, &format!("column {} heading", index + 1))?;
         for (row, cells) in table.rows.iter().enumerate() {
+            if table.spanning_rows.contains(&row) {
+                continue;
+            }
             width = width.max(text_width(
                 &cells[index],
                 &format!("row {} column {}", row + 1, index + 1),
@@ -79,7 +150,9 @@ fn table_layout(table: &PaperTable) -> Result<TableLayout> {
         + table.footer.len()
         + 3
         + table.columns.len()
-        + 1;
+        + 1
+        + table.spanning_rows.len() * (table.columns.len() - 1)
+        + table.cell_backgrounds.len();
     ensure(
         marks_needed <= MAX_SHEET_MARKS,
         "schedule mark budget overflow",
@@ -139,29 +212,60 @@ pub fn append_schedule_table(
         *value += extra;
     }
     let mut marks = Vec::with_capacity(marks_needed);
-    let mut label = |x, y, text: &str| -> Result<()> {
+    for (&(row, column), &color) in &table.cell_backgrounds {
+        let left = rect.min_mm.x + widths[..column].iter().sum::<f64>();
+        let right = left + widths[column];
+        let top = rect.min_mm.y + TITLE_MM + (row + 1) as f64 * ROW_MM;
+        marks.push(path_mark(
+            vec![
+                Point2::new(left, top),
+                Point2::new(right, top),
+                Point2::new(right, top + ROW_MM),
+                Point2::new(left, top + ROW_MM),
+            ],
+            true,
+            None,
+            Some(color),
+            None,
+        ));
+    }
+    let mut label = |x, y, text: &str, color| -> Result<()> {
         if !text.is_empty() {
-            push_page_text(
-                &mut marks,
-                Point2::new(x, y),
-                text,
-                TEXT_MM,
-                PaperColor::BLACK,
-            )?;
+            push_page_text(&mut marks, Point2::new(x, y), text, TEXT_MM, color)?;
         }
         Ok(())
     };
-    label(rect.min_mm.x + PAD_MM, rect.min_mm.y + 5.0, &table.heading)?;
+    label(
+        rect.min_mm.x + PAD_MM,
+        rect.min_mm.y + 5.0,
+        &table.heading,
+        PaperColor::BLACK,
+    )?;
     for (row, cells) in std::iter::once(&table.columns)
         .chain(table.rows.iter())
         .enumerate()
     {
         let mut x = rect.min_mm.x;
+        let spanning = row > 0 && table.spanning_rows.contains(&(row - 1));
         for (index, cell) in cells.iter().enumerate() {
+            let alignment = if spanning {
+                ScheduleColumnAlignment::Left
+            } else {
+                table
+                    .column_alignments
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default()
+            };
+            let color = row
+                .checked_sub(1)
+                .and_then(|row| table.cell_backgrounds.get(&(row, index)))
+                .map_or(PaperColor::BLACK, |fill| fill.contrasting_text());
             label(
-                x + PAD_MM,
+                text_x(alignment, x, widths[index], cell),
                 rect.min_mm.y + TITLE_MM + row as f64 * ROW_MM + 4.0,
                 cell,
+                color,
             )?;
             x += widths[index];
         }
@@ -172,6 +276,7 @@ pub fn append_schedule_table(
             rect.min_mm.x + PAD_MM,
             footer_top + row as f64 * ROW_MM + 4.0,
             text,
+            PaperColor::BLACK,
         )?;
     }
     let stroke = Some(PaperStroke {
@@ -191,20 +296,35 @@ pub fn append_schedule_table(
             None,
         ));
     }
+    let mut grid_runs = Vec::new();
+    let mut start = rect.min_mm.y + TITLE_MM;
+    for &row in &table.spanning_rows {
+        let top = rect.min_mm.y + TITLE_MM + (row + 1) as f64 * ROW_MM;
+        if start < top {
+            grid_runs.push((start, top));
+        }
+        start = top + ROW_MM;
+    }
+    if start < footer_top {
+        grid_runs.push((start, footer_top));
+    }
+    let border = [(rect.min_mm.y, bottom)];
     let mut x = rect.min_mm.x;
     for index in 0..=widths.len() {
-        let (top, end) = if index == 0 || index == widths.len() {
-            (rect.min_mm.y, bottom)
+        let runs = if index == 0 || index == widths.len() {
+            &border[..]
         } else {
-            (rect.min_mm.y + TITLE_MM, footer_top)
+            grid_runs.as_slice()
         };
-        marks.push(path_mark(
-            vec![Point2::new(x, top), Point2::new(x, end)],
-            false,
-            stroke,
-            None,
-            None,
-        ));
+        for &(top, end) in runs {
+            marks.push(path_mark(
+                vec![Point2::new(x, top), Point2::new(x, end)],
+                false,
+                stroke,
+                None,
+                None,
+            ));
+        }
         if index < widths.len() {
             x += widths[index];
         }
@@ -221,10 +341,123 @@ mod tests {
         PaperTable {
             heading: "Doors".into(),
             columns: vec!["Name".into()],
+            column_alignments: Vec::new(),
             rows: vec![vec!["D01".into()]],
+            spanning_rows: Default::default(),
+            cell_backgrounds: Default::default(),
             footer: vec![],
         }
     }
+    #[test]
+    fn cell_fills_render_below_contrasting_text_and_reject_spanning_targets() {
+        let mut table = table();
+        let background = PaperColor {
+            red: 16,
+            green: 24,
+            blue: 32,
+        };
+        table.cell_backgrounds.insert((0, 0), background);
+        let page = append_schedule_table(
+            SheetPage::new(280.0, 180.0, vec![]).unwrap(),
+            rect(),
+            &table,
+        )
+        .unwrap();
+        let fill = page
+            .marks
+            .iter()
+            .position(|m| {
+                matches!(&m.kind,
+                    PaperMarkKind::Path { fill: Some(color), .. } if *color == background
+                )
+            })
+            .unwrap();
+        let text = page
+            .marks
+            .iter()
+            .position(|m| {
+                matches!(&m.kind,
+                    PaperMarkKind::Text { color: PaperColor::WHITE, text, .. } if text == "D01"
+                )
+            })
+            .unwrap();
+        assert!(fill < text);
+        assert!(page.to_pdf().is_ok());
+
+        table.spanning_rows.insert(0);
+        assert!(minimum_schedule_size(&table).is_err());
+        table.spanning_rows.clear();
+        table.cell_backgrounds.insert((1, 0), background);
+        assert!(minimum_schedule_size(&table).is_err());
+    }
+
+    #[test]
+    fn aligned_cells_use_helvetica_advances_but_spanning_rows_stay_left() {
+        use ScheduleColumnAlignment::{Center, Left, Right};
+        let mut table = table();
+        table.columns = vec!["Field".into(); 3];
+        table.column_alignments = vec![Left, Center, Right];
+        table.rows = vec![
+            vec!["Band".into(), String::new(), String::new()],
+            vec!["Wi".into(); 3],
+        ];
+        table.spanning_rows.insert(0);
+        let rect = PaperRect {
+            min_mm: Point2::new(10.0, 10.0),
+            max_mm: Point2::new(190.0, 90.0),
+        };
+        let page =
+            append_schedule_table(SheetPage::new(200.0, 100.0, vec![]).unwrap(), rect, &table)
+                .unwrap();
+        let advance = 2.915; // Helvetica W (944) + i (222), at 2.5 mm.
+        let expected = [
+            12.0,
+            70.0 + (60.0 - advance) / 2.0,
+            190.0 - PAD_MM - advance,
+        ];
+        let positions: Vec<_> = page
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                PaperMarkKind::Text {
+                    baseline_mm, text, ..
+                } if text == "Wi" => Some(baseline_mm.x),
+                PaperMarkKind::Text {
+                    baseline_mm, text, ..
+                } if text == "Band" => {
+                    assert_eq!(baseline_mm.x, 12.0);
+                    None
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions.len(), expected.len());
+        for (x, expected) in positions.into_iter().zip(expected) {
+            assert!((x - expected).abs() < 1e-9);
+        }
+        table.column_alignments.pop();
+        assert!(minimum_schedule_size(&table).is_err());
+    }
+
+    #[test]
+    fn spanning_rows_use_combined_width_and_reject_ambiguous_cells() {
+        let mut table = table();
+        table.columns.push("Mark".into());
+        table.rows[0].push("1".into());
+        let header = "Group title across the two table columns";
+        table.rows.insert(0, vec![header.into(), String::new()]);
+        let unmerged = minimum_schedule_size(&table).unwrap().x;
+        table.spanning_rows.insert(0);
+        let merged = minimum_schedule_size(&table).unwrap().x;
+        assert!(merged < unmerged);
+        assert_eq!(merged, text_width(header, "test").unwrap() + 2.0 * PAD_MM);
+        table.rows[0][1] = "Unexpected second cell".into();
+        assert!(minimum_schedule_size(&table).is_err());
+        table.rows[0][1].clear();
+        table.spanning_rows.insert(2);
+        assert!(minimum_schedule_size(&table).is_err());
+    }
+
     fn rect() -> PaperRect {
         PaperRect {
             min_mm: Point2::new(10.0, 10.0),

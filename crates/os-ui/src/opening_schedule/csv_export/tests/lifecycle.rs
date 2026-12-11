@@ -214,7 +214,7 @@ fn lifecycle_mixed_rows_sort_filter_and_share_sheet_csv_pdf_cells() {
 }
 
 #[test]
-fn lifecycle_options_are_opening_only_and_opt_in_without_csv_byte_changes() {
+fn lifecycle_columns_and_sorts_are_opening_only_and_filters_are_opt_in() {
     for category in [
         ScheduleCategory::Door,
         ScheduleCategory::Window,
@@ -245,12 +245,10 @@ fn lifecycle_options_are_opening_only_and_opt_in_without_csv_byte_changes() {
         definition.filters = vec![ScheduleFilter::CreatedIn {
             phase: model.existing_phase().unwrap(),
         }];
-        assert_eq!(definition.validate().is_ok(), opening);
+        definition.validate().unwrap();
         definition.filters = vec![ScheduleFilter::DemolishedIn { phase: None }];
-        assert_eq!(definition.validate().is_ok(), opening);
-        if opening {
-            model.schedules.get_mut(&schedule).unwrap().parameters = definition;
-            assert_eq!(report(&model, schedule).unwrap(), baseline);
-        }
+        definition.validate().unwrap();
+        model.schedules.get_mut(&schedule).unwrap().parameters = definition;
+        assert_eq!(report(&model, schedule).unwrap(), baseline);
     }
 }

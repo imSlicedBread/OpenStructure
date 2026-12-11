@@ -198,6 +198,7 @@ impl Model {
     pub fn estimated_memory_bytes(&self) -> usize {
         let Model {
             project_links,
+            project_link_attachments,
             group_definitions,
             group_instances,
             text_notes,
@@ -209,6 +210,7 @@ impl Model {
             buildings,
             levels,
             walls,
+            non_room_bounding_walls,
             wall_types,
             wall_type_assignments,
             wall_joins,
@@ -248,6 +250,7 @@ impl Model {
             plan_element_graphics_overrides,
             plan_graphics_rules,
             plan_hidden_openings,
+            plan_hidden_project_links,
             sheets,
             sheet_sets,
             drawing_issues,
@@ -256,6 +259,8 @@ impl Model {
             plugin_requirements,
         } = self;
         let mut estimate = Estimate(size_of::<Self>());
+        estimate.tree::<Id, ()>(project_link_attachments.len());
+        estimate.tree::<Id, ()>(non_room_bounding_walls.len());
         estimate.tree::<Id, ProjectLink>(project_links.len());
         for link in project_links.values() {
             estimate.header(&link.header);
@@ -358,7 +363,11 @@ impl Model {
                 }
             }
         }
-        for ids in plan_hidden_openings.values() {
+        estimate.tree::<Id, BTreeSet<Id>>(plan_hidden_project_links.len());
+        for ids in plan_hidden_openings
+            .values()
+            .chain(plan_hidden_project_links.values())
+        {
             estimate.tree::<Id, ()>(ids.len());
         }
         entities!(walls, Wall);
@@ -607,10 +616,49 @@ impl Model {
                 category: _,
                 columns,
                 sort: _,
+                sort_descending: _,
                 filters,
                 group_by,
+                group_descending: _,
+                group_formatting: _,
+                hide_grand_total: _,
+                itemize_groups: _,
+                collapse_groups: _,
+                mixed_values,
+                column_formatting,
+                conditional_formatting,
+                conditional_format_on_sheets: _,
                 phase: _,
+                include_project_links: _,
+                excluded_project_links,
             } = &schedule.parameters;
+            if let crate::ScheduleMixedValues::Custom(text) = mixed_values {
+                estimate.add(text.capacity());
+            }
+            estimate
+                .tree::<ScheduleColumn, crate::ScheduleColumnFormatting>(column_formatting.len());
+            for format in column_formatting.values() {
+                if let Some(heading) = &format.heading {
+                    estimate.add(heading.capacity());
+                }
+                if let Some(crate::ScheduleMixedValues::Custom(text)) = &format.mixed_values {
+                    estimate.add(text.capacity());
+                }
+            }
+            estimate.add(
+                conditional_formatting
+                    .capacity()
+                    .saturating_mul(size_of::<crate::ScheduleConditionalFormat>()),
+            );
+            for rule in conditional_formatting {
+                if let ScheduleFilter::Text { value, .. } = &rule.condition {
+                    estimate.add(value.capacity());
+                }
+            }
+            estimate.tree::<Vec<Id>, ()>(excluded_project_links.len());
+            for path in excluded_project_links {
+                estimate.add(path.capacity().saturating_mul(size_of::<Id>()));
+            }
             estimate.add(
                 group_by
                     .capacity()

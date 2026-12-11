@@ -1066,7 +1066,7 @@ pub(super) struct PlanWorkspace {
     session: Option<Id>,
     cameras: BTreeMap<Id, PlanCamera>,
     desired: Option<PlanContext>,
-    room_link_stamp: Option<Id>,
+    drawing_link_stamp: Option<Id>,
     pending: Option<(JoinHandle<Result<PlanDrawing>>, bool)>,
     pub(super) drawing: Option<PlanDrawing>,
     error: Option<String>,
@@ -1975,10 +1975,10 @@ impl PlanWorkspace {
         );
         let requested = self.active.map(|id| editor.native_view_context(id));
         let current = requested.as_ref().and_then(|r| r.as_ref().ok()).copied();
-        let room_link_stamp = editor.room_link_stamp();
-        if self.desired != current || self.room_link_stamp != room_link_stamp {
+        let drawing_link_stamp = current.and_then(|c| editor.drawing_link_stamp(c.view_id));
+        if self.desired != current || self.drawing_link_stamp != drawing_link_stamp {
             self.desired = current;
-            self.room_link_stamp = room_link_stamp;
+            self.drawing_link_stamp = drawing_link_stamp;
             self.drawing = None;
             self.error = None;
             self.attempted = false;
@@ -2191,9 +2191,13 @@ impl DesktopApp {
             let native_drawing = if self.plans.active == Some(viewport.view) {
                 os_core::ensure(
                     self.plans.desired == Some(context)
-                        && self.plans.room_link_stamp == self.editor.room_link_stamp(),
+                        && self.plans.drawing_link_stamp
+                            == self.editor.drawing_link_stamp(viewport.view),
                     "source view is refreshing; wait for current graphics",
                 )?;
+                if let Some(error) = &self.plans.error {
+                    return Err(Error::Invalid(error.clone()));
+                }
                 self.plans.drawing.as_ref().ok_or_else(|| {
                     Error::Invalid("source view graphics are still generating".into())
                 })?
@@ -2242,13 +2246,18 @@ impl DesktopApp {
                     parameters.number, viewport.view, message
                 ));
             }
-            let linked_plan = self.project_link_plan(context)?;
+            let linked_plan = self.project_link_drawing(context)?;
             if let Some(message) = linked_plan
                 .as_ref()
                 .and_then(|layer| layer.diagnostics.first())
             {
+                let kind = if native_drawing.is_section_drawing() {
+                    "section"
+                } else {
+                    "plan"
+                };
                 return Err(Error::Invalid(format!(
-                    "{} / {}: linked plan graphics are incomplete. {message}",
+                    "{} / {}: linked {kind} graphics are incomplete. {message}",
                     parameters.number, viewport.view
                 )));
             }
@@ -4084,7 +4093,10 @@ impl DesktopApp {
         let result =
             crate::plan_gesture::WallGesture::begin(&self.editor, view, self.draft.clone());
         match result {
-            Ok(gesture) => self.wall_gesture = Some(gesture),
+            Ok(mut gesture) => {
+                gesture.new_wall_room_bounding = self.new_wall_room_bounding;
+                self.wall_gesture = Some(gesture);
+            }
             Err(error) => self.report(Err(error), ""),
         }
     }
@@ -4122,6 +4134,7 @@ impl DesktopApp {
         match result {
             Ok(mut gesture) => {
                 gesture.arc = true;
+                gesture.new_wall_room_bounding = self.new_wall_room_bounding;
                 self.wall_gesture = Some(gesture);
             }
             Err(error) => self.report(Err(error), ""),
@@ -5542,7 +5555,7 @@ impl DesktopApp {
             .plans
             .desired
             .filter(|_| self.plans.drawing.is_some())
-            .map(|context| self.project_link_plan(context))
+            .map(|context| self.project_link_drawing(context))
             .transpose()
             .map(Option::flatten);
         let camera = self.plans.cameras.entry(id).or_default();
@@ -5760,7 +5773,15 @@ impl DesktopApp {
             && !layer.diagnostics.is_empty()
         {
             ui.collapsing(
-                format!("Linked plan diagnostics ({})", layer.diagnostics.len()),
+                format!(
+                    "Linked {} diagnostics ({})",
+                    if drawing.is_section_drawing() {
+                        "section"
+                    } else {
+                        "plan"
+                    },
+                    layer.diagnostics.len()
+                ),
                 |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(100.0)
@@ -6839,12 +6860,20 @@ impl DesktopApp {
             );
         }
         painter.rect_filled(rect, 0.0, theme::CANVAS);
-        for line in reference_lines {
+        let paint_reference = |line: &os_render::sheet::PlanReferenceLine| -> Result<()> {
             let (Ok(start), Ok(end)) = (
                 camera.project(line.start, size),
                 camera.project(line.end, size),
             ) else {
-                continue;
+                return Ok(());
+            };
+            // Bound dash generation to the visible canvas, including in uncropped plans.
+            let screen_crop = line.is_dashed().then_some(os_geometry::plan::PlanCrop {
+                min: Point2::new(0.0, 0.0),
+                max: Point2::new(size[0], size[1]),
+            });
+            let Some((start, end)) = clip_plan_segment(start, end, screen_crop) else {
+                return Ok(());
             };
             let project = |p: Point2| rect.min + egui::vec2(p.x as f32, p.y as f32);
             let weight = if line.role == os_geometry::plan::PlanRole::Cut {
@@ -6852,10 +6881,38 @@ impl DesktopApp {
             } else {
                 0.75
             };
-            painter.line_segment(
-                [project(start), project(end)],
-                egui::Stroke::new(weight, egui::Color32::from_rgb(122, 132, 145)),
+            let color = [122, 132, 145];
+            let stroke = egui::Stroke::new(
+                weight,
+                egui::Color32::from_rgb(color[0], color[1], color[2]),
             );
+            let appearance = line.is_dashed().then_some(os_render::plan::PlanStroke {
+                color,
+                weight_mm: 0.18,
+                dashed: true,
+            });
+            paint_plan_line(
+                &painter,
+                project(start),
+                project(end),
+                appearance,
+                stroke,
+                ((camera.pixels_per_metre * context.scale_denominator / 1000.0) as f32).max(0.5),
+                &mut 0.0,
+            )
+        };
+        let Ok(section_references) = drawing.section_reference_lines(context) else {
+            return;
+        };
+        for line in reference_lines.iter().chain(
+            section_references
+                .iter()
+                .filter(|line| line.role == os_geometry::plan::PlanRole::Projected),
+        ) {
+            if let Err(error) = paint_reference(line) {
+                ui.colored_label(theme::ERROR, error.to_string());
+                return;
+            }
         }
         if drawing.is_section_drawing() {
             for line in provider_lines
@@ -6899,6 +6956,15 @@ impl DesktopApp {
         match section_fills::hatches(drawing, context, *camera, rect) {
             Ok(shapes) => painter.extend(shapes),
             Err(error) => {
+                ui.colored_label(theme::ERROR, error.to_string());
+                return;
+            }
+        }
+        for line in section_references
+            .iter()
+            .filter(|line| line.role == os_geometry::plan::PlanRole::Cut)
+        {
+            if let Err(error) = paint_reference(line) {
                 ui.colored_label(theme::ERROR, error.to_string());
                 return;
             }

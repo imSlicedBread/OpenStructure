@@ -61,6 +61,26 @@ saved phase and outlines.
 The 17-test opening-section run passed, including historical replacement
 geometry, cropped sheet/PDF strokes, and coincident projected edges.
 
+## Project link cut references
+
+A section saved to **Latest phase** or a named phase includes attached native
+models at their mapped source phases. **CutOnly** shows subdued linked cuts.
+**CutAndProjection** solves hidden lines across the host and all attachments
+together. Host and linked solids can obscure each other within the same saved
+side, crop, and far depth. Physical cutouts stay open, and opaque cut fills
+mask background strokes. The checked drawing feeds the canvas, sheet viewports,
+and vector PDF.
+
+Linked strokes, fills, and hatches stay outside host selection, snapping,
+dimensions, and editing. The two phased section modes use linked materials’
+source colors and model-scale hatch patterns. Pattern origins follow each
+attachment’s placement, and coincident host cut fills mask linked hatches.
+Missing source archives, missing phase mappings, and incomplete source
+geometry produce a diagnostic and block paper output. **All phases** retains
+host graphics. Verified nested attachments use the composed placement and
+phase mapping of their link chain in both phased modes. An unavailable branch
+blocks that section and its sheet output. See [native project links](native-phases.md).
+
 Schema 88 upgrades section settings from version 2 to 3. Full-model native
 plugins require API 68. Generic API 2 and the `.osb` container format are unchanged.
 The 15 model and storage tests for section phases and callouts passed. They
@@ -94,7 +114,7 @@ API 50→51 add this data without changing generic plugin protocols.
 The section view remains a focused native workflow, not Revit parity. It does
 not yet provide general section annotations, chains, surface or paper-scale
 hatch patterns, transparency/monochrome controls, editable graphic templates, general
-linked-model/plugin adapters, a complete category-visibility system, or
+linked-model material graphics and plugin adapters, a complete category-visibility system, or
 production visual/physical-print qualification. Unsupported geometry and
 budget exhaustion remain visible as explicit limitations. Sections can be
 placed through the sheet layout workflow alongside other views, with up to 64

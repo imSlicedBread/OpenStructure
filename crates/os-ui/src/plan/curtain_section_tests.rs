@@ -6,9 +6,6 @@ use os_model::{
     SectionViewSettings, ViewKind, ViewParams,
 };
 
-#[path = "../../../os-model/tests/support/curtains.rs"]
-mod curtain_fixture;
-
 fn context() -> PlanContext {
     PlanContext {
         annotation_crop: None,
@@ -34,7 +31,7 @@ fn context() -> PlanContext {
 }
 
 fn fixture() -> (os_model::Model, os_model::CurtainSystem) {
-    let (mut model, mut curtain) = curtain_fixture::fixture();
+    let (mut model, mut curtain) = crate::curtain_test_support::fixture();
     let materials = ["Panel finish", "Frame finish"].map(|name| {
         Material::new(
             "core.material",

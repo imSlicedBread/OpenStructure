@@ -62,11 +62,13 @@ impl Document {
         ensure(
             view.parameters.kind == ViewKind::Plan
                 && view.parameters.level.is_some()
-                && view
-                    .parameters
-                    .plan
-                    .is_some_and(|p| p.view_type == PlanViewType::FloorPlan),
-            "duplication requires an authored native floor plan",
+                && view.parameters.plan.is_some_and(|p| {
+                    matches!(
+                        p.view_type,
+                        PlanViewType::FloorPlan | PlanViewType::ReflectedCeilingPlan
+                    )
+                }),
+            "duplication requires an authored native floor or reflected ceiling plan",
         )?;
         Ok(view)
     }
@@ -244,6 +246,12 @@ impl Document {
         view.parameters.name = name.clone();
         view.parameters.settings_revision = 0;
         let mut commands = vec![Command::AddView(view)];
+        if let Some(hidden) = self.model.plan_hidden_project_links.get(&source) {
+            commands.push(Command::SetPlanHiddenProjectLinks {
+                view: target,
+                hidden: hidden.clone(),
+            });
+        }
         if let Some(hidden) = self.model.plan_hidden_openings.get(&source) {
             commands.push(Command::SetPlanHiddenOpenings {
                 view: target,

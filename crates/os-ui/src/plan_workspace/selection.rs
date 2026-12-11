@@ -175,7 +175,7 @@ impl DesktopApp {
         self.set_selection_set(ids);
     }
 
-    fn set_selection_set(&mut self, ids: BTreeSet<Id>) {
+    pub(crate) fn set_selection_set(&mut self, ids: BTreeSet<Id>) {
         // Property editors have a target only for a single-element selection.
         self.select((ids.len() == 1).then(|| *ids.first().expect("one selected item")));
         self.selected_ids = ids;

@@ -923,18 +923,49 @@ cover independent plan settings, wall-cut preservation, hidden interaction and
 sheet/PDF parity at 1280×800/100% and 1000×650/150%. This is limited to native
 door/window categories; it is not a complete Revit visibility/detail system.
 
+## Linked openings in saved schedules
+
+Enable **Include project links** in a saved Door, Window, or All openings
+schedule to include openings from accepted direct links and nested
+**Attachments**. An **Overlay** supplies openings in the project that owns
+the link. Add the **Source** column to see the placement chain for each row.
+Each placement contributes its own read-only rows, even when several
+placements share a source archive. Grouped quantities count each occurrence.
+
+A phased schedule maps its target through every link in the placement chain
+and applies the opening and host-wall eligibility rules in the source model.
+Lifecycle filters follow the same chain. A source without a mapping for a
+filter’s selected phase contributes no matching rows. Dimensions,
+levels, and other reported values come from the source model. The schedule
+window, sheet tables, vector PDFs, and both CSV reports share that derivation.
+An unavailable archive or missing target mapping in an included chain blocks
+the schedule and its totals, sheets, and exports. Host-only schedules can
+still be used.
+
+In **Configure**, enable **Include project links** and expand **Project link
+visibility**. Clear a link’s checkbox and save the definition to exclude its
+rows and descendants from that schedule. Repeated placements can be selected
+independently. An excluded branch with an unavailable source or missing phase
+mapping is omitted from the table, quantities, and exports. Hiding a parent
+preserves any exclusions saved for its children. Use **Remove exclusion** to
+clear a saved path that can no longer be resolved. Floor plan and reflected
+ceiling plan visibility apply to their own drawings.
+
 ## Opening schedule CSV reports
 
-Schema 47 adds saved `group_by` keys to Door/Window/All schedules. Configure up to
-two distinct ordered keys: Level, Kind, Type, Width, Height or Sill; check/uncheck
-to add/remove and use **Swap grouping order** to reorder. Save/cancel, stale-draft
-guards and one-step undo use the existing definition transaction. RoomFinish
-rejects grouping and has no grouping controls. The explicit 46→47 migration adds
-an empty list to every saved schedule and advances native headers.
+Saved Door, Window and All schedules support up to four ordered grouping
+keys from Level, Kind, Type, Width, Height and Sill. Check or clear a key to
+add or remove it. Use **Swap grouping order** with two keys and **Move up**
+with more keys. Saving commits one undoable definition edit. Detached or stale
+drafts use the existing schedule definition guards.
 
-With keys selected, the read-only summary, sheet/vector-PDF table and quantity CSV
-share the same Group rows and counts, first-key Subtotal rows for two keys, and a
-Grand count (including zero for empty results). Only selected keys split groups:
+The read-only summary, sheet and vector PDF table, and quantity CSV share counts
+for the deepest groups, subtotals at each enclosing level, and a grand count.
+By default an empty result shows a grand count of zero. In **Group formatting**,
+show headers or insert blank rows between sibling groups, and toggle enclosing
+subtotals and the grand count. Group headers and blank rows have no instance
+selection action. The grouped CSV includes the displayed rows. Only selected
+keys split groups:
 Level uses its UUID, Type uses its UUID, and Legacy Door/Legacy Window are separate
 Type buckets. Legacy dimensions split only when a dimension key is selected.
 
@@ -947,18 +978,46 @@ group-owned instances it skips. The action keeps the current view and creates
 no undo entry. A same-kind selection within the batch editor's limit can be
 edited through Properties.
 Numeric keys compare exact effective f64 values; signed zero compares equal.
-Group order is ascending UUID, Door before Window, Legacy before typed UUIDs, or
-numeric value, in saved key order. Instance rows retain the saved sort and UUID
-tie-break inside groups and remain editable as before. UUID-bearing labels and
+Group order defaults to ascending UUID or numeric value, Door before Window,
+and Legacy before typed UUIDs. Toggle descending for each group key independently.
+Instance rows use the saved row direction and UUID tie-break inside groups. UUID-bearing labels and
 round-trip dimension text distinguish groups despite short instance formatting.
 
-Grouped sheet placements show the count summary. Without grouping, sheet placements
-keep instance rows and the UI/quantity CSV keep the fixed exact-variant summary
-described below. Flat instance CSV always preserves its existing order, columns
-and byte formatting, independently of grouping. Paper retains the eight-column,
+Grouped sheet placements show the count summary by default. Enable
+**Itemize every instance** to keep the selected instance columns on desktop,
+sheets and PDF. The instance rows follow the saved group keys and sort order.
+Configured headers, spacing and subtotals appear between instance rows, and the
+grand total follows the groups. The flat instance CSV follows that order in
+itemized mode and keeps one record per opening. Quantity CSV still exports the
+grouped summary. Enable **Collapse matching instances** to keep the chosen
+columns and show a row per matching group. With no keys, all matched openings
+share a single row. Add **Count** for the number of openings. Shared values
+appear normally, and differing values use the schedule's **Mixed values**
+setting: `<varies>`, blank, or custom text. Effective dimensions compare before
+rounding, and identities distinguish same-name levels, types and walls.
+Open **Column formatting** beside the column choices. Give a field a custom
+heading, choose left, center or right alignment, or set the decimal places
+for Width, Height or Sill. These settings apply to the selected instance
+columns in the schedule window, sheets, and PDF. CSV carries the headings
+and formatted values. Collapsed schedules also support per-field mixed-value
+text and **Total**, **Minimum**, **Maximum** and **Min–max** for measurements. Calculations use full-precision measurements, and the result
+uses the field's display precision. The same calculation applies to the
+displayed group and its enabled subtotals and grand total. **Export collapsed
+CSV** follows the displayed columns and values. **Export CSV** still writes
+one record per opening. The ungrouped quantity
+report uses the exact-variant summary described below.
+
+In **Conditional formatting**, choose a target column, a text, dimension or
+lifecycle condition, and a fill color. The first matching rule for a cell
+wins. In collapsed rows, a calculated condition field uses its unrounded
+result, and a range matches when both endpoints satisfy the condition.
+Other conditions match when every member of the group qualifies.
+Enable **Show conditional formatting on sheets** to print the fills in
+instance, itemized and collapsed tables. CSV exports carry the cell values. Paper retains the eight-column,
 10,000-row, rectangle/text/mark limits and reports overflow; long identity labels
 may require a larger placement. Rows are never silently dropped. No pagination,
-arbitrary subtotals, dimension sums or RoomFinish grouping is provided.
+arbitrary subtotals or opening dimension sums. Room Finish schedules have their
+own [grouped totals](native-rooms.md#room-finish-schedules).
 
 Saved Door, Window and All schedules also show a read-only **Quantity summary**
 after the instance table and offer a separate **Export quantity CSV** action.
@@ -1526,8 +1585,9 @@ The same window now includes a saved-definition picker, **New Door schedule**,
 **New Window schedule**, **Configure schedule**, and **Delete schedule**.
 Creation opens a draft with a unique suggested name and all eight columns.
 Configuration edits the name, Door/Window/All category, included columns, column
-order (left arrows), and ascending sort (level/kind/name, name, type, width, height,
-or sill). Stable instance ID breaks sort ties. **Save definition** commits one
+order (left arrows), and the sort field. Enable **Rows descending** to reverse
+the saved row sort. Stable instance ID breaks ties. Blank marks and unset
+demolition phases sort last in either direction. **Save definition** commits one
 transaction; Cancel, Escape, close, or a stale document discards the draft.
 Invalid definitions retain the draft with an error. Deletion is undoable.
 Saved definitions are model-owned `core.schedule` entities in schema 16 and
@@ -1589,7 +1649,7 @@ case, exact boundaries, live source edits, history, visible rows and draft contr
 searchable PDF text, visible sheet rows, live dimensions, history and reopen).
 UI acceptance runs at 1280×800/100% and 1000×650/150% using headless egui.
 
-Remaining schedule scope: RoomFinish filters, OR/nested predicates, custom fields,
+Remaining schedule scope: OR/nested predicates, custom fields,
 totals beyond the bounded opening group counts/subtotals, styles/conditional formatting,
 RoomFinish CSV and pagination. One live saved
 table can already be placed on a sheet. This increment does not complete S01 or

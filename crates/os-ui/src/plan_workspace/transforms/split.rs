@@ -83,6 +83,12 @@ impl Draft {
                 lifecycle,
             },
         ];
+        if !self.original.wall_is_room_bounding(self.id) {
+            commands.push(Command::SetWallRoomBounding {
+                id: self.split_id,
+                enabled: false,
+            });
+        }
         if let Some(assignment) = self.original.wall_type_assignments.get(&self.id) {
             commands.push(Command::AssignWallType {
                 wall: self.split_id,

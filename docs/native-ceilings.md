@@ -26,10 +26,33 @@ plan, Ceiling from room creates a ready-to-review draft from the selected
 resolved same-level room and carries over its ceiling material assignment. Once
 committed, a reflected ceiling plan resolves room-backed outlines against that
 view's target phase, independent of its graphic Phase filter. Plan authoring,
-opening-fit validation and detachment use the same target-phase boundary. The
-section and 3D pipelines remain unphased and use their existing full-model
-topology. The ceiling remains an independent entity with its own material,
-thickness, elevation and opening loops.
+opening-fit validation and detachment use the same target-phase boundary.
+Sections and 3D views use their own analysis phase when set. A ceiling remains
+an independent entity with its own material, thickness, elevation and opening
+loops.
+
+Ceiling from room also works when the room uses walls or room separators from
+an accepted room-bounding project link. Ceiling geometry uses the same link
+placement, level pairing, mapped phase, and boundary identities as the room.
+A missing link or invalid enclosure removes the derived ceiling from
+the applicable view. The ceiling and its openings remain saved for repair
+or detachment. Linked source availability can refresh ceiling geometry when
+a project opens without creating a document edit.
+
+Ceilings authored in a linked project can use an enclosure built from its
+verified room-bounding attachments. A reflected ceiling plan or phased
+section in the receiving project uses the source phase mapping and retains
+the opening loops. Phase-specific 3D uses the same source phase. Aggregate
+3D uses the source room resolver with its default phase context. Overlays
+are available to the source while it is open as the owning project. A
+published ceiling that requires an overlay remains unresolved in the
+receiving project.
+
+Acceptance covers one-step placement from a linked-wall room, preservation of
+the ceiling opening in reflected plan, section and split 3D, removal after a
+mapped demolition, and restoration through undo and reopening. The linked
+separator test also verifies that remapping to a phase after demolition
+removes the derived ceiling and that undo restores it.
 
 If the source room is deleted, moved to another level, loses its accepted
 boundary at the consuming view's analysis phase, or becomes incompatible with a
