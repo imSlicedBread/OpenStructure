@@ -101,7 +101,7 @@ fn room_finish_grouping_uses_material_identity_and_unrounded_totals() {
         row.area = Some(1.234);
         row.perimeter = Some(2.344);
     }
-    let table = grouped_table(&rows, &definition);
+    let table = grouped_table(&rows, &definition, Units::default());
     assert_eq!(table.rows.len(), 3);
     assert_ne!(table.rows[0][1], table.rows[1][1]);
     for group in &table.rows[..2] {

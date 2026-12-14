@@ -51,9 +51,32 @@ graphic Phase filter, so hiding linework cannot change room area. Rooms placed
 from a plan are created in that plan's target phase, and duplicate space
 detection ignores room elements no longer physically present there.
 
+### Room measurement units
+
+Choose **Units → Use for project** to save the format for room areas on
+plan sheets and for Room Finish schedules on screen, on sheets and in
+PDFs. Temporary plan previews affect the canvas and Properties. Separate
+room tags show the room number and name by default. Enable **Show area**
+in tag Properties to include the measurement.
+
+| Project setting | Area | Perimeter in schedules |
+| --- | --- | --- |
+| Metres | m² | m |
+| Millimetres | m² | mm |
+| Decimal feet | ft² | ft |
+| Feet and inches | ft² | ft-in, nearest 1/16 inch |
+
+Decimal instance cells and calculated columns honor saved precision.
+Grouped quantity summaries use two decimal places for area, metres and
+decimal feet, with whole millimetres or fractional inches in the other
+length modes. Totals use unrounded measurements. Two 12 m² rooms each
+display as 129.17 ft² and together measure 258.33 ft². Filter thresholds
+and CSV exports stay in square metres and metres. Check custom headings
+and available column widths after changing units.
+
 ### Room perimeter
 
-Properties shows the perimeter of a resolved room in metres. In a saved
+Properties shows the perimeter in the active plan units. In a saved
 Room Finish schedule, add **Perimeter (m)** and choose **Perimeter** to
 sort from the shortest to the longest resolved enclosure. Unresolved
 rooms have an empty perimeter cell and sort after resolved rooms.
@@ -130,13 +153,29 @@ centerlines, not finish-face offsets or net room area rules. Room annotations ar
 Room tags are separate native entities scoped to one plan view and a stable room
 UUID. Each room can have one tag per plan view. The badge position is editable by
 dragging the tag or applying X/Y in Properties; its displayed number and name
-resolve from the current room, while the derived area stays at the room seed.
+resolve from the current room.
+
+Select a placed **Room Tag** and enable **Show area** in Properties. This
+applies immediately to that tag and can be undone independently of its
+position. The badge includes the area at the plan's target phase in the
+saved project units. When the area badge is visible, the plan and sheet
+omit the duplicate area at the room seed. Moving the badge outside the
+visible crop leaves the measurement at the seed if the seed is in view.
+
+The file stores the preference in the tag's existing properties. A boundary
+edit recalculates the area for the plan, sheet and PDF. If the enclosure
+cannot be resolved, the tag reads **Area unavailable**. Long labels may
+clip in the fixed-width badge. Existing tags default to number and name.
 Deleting a room or moving it to another level leaves an orphan-safe tag with a
 diagnostic in the plan, Browser, and Properties. The badge remains selectable
 and movable; deleting its owning view requires removing its tags in the same
 transaction. A badge anchored inside the view crop is clipped to the crop, with
 rendering and picking sharing the visible bounds; placement and Properties
 positions whose anchor is outside that crop are rejected.
+
+For multiple rooms use [Tag All Untagged](native-opening-tags.md#tag-all-untagged-openings)
+and enable **Rooms**. This can create room, door and window tags in one
+transaction. Existing tags keep their label choices and positions.
 
 The Room Tag tool accepts a selected same-level room or a room-face click,
 followed by a position click. An explicit tag replaces the automatic number/name
@@ -263,7 +302,7 @@ at each enclosing group level and
 a grand total. Open **Group formatting** to add headers and blank rows between
 sibling groups, or hide enclosing subtotals and the grand total. Counts include
 every filtered room, and area and perimeter
-sum the resolved measurements before rounding to two decimals. Totals without
+sum the resolved measurements before applying the [display format](#room-measurement-units). Totals without
 a resolved measurement are blank. Levels group by UUID, and finish groups use
 the material UUID and code so identical material names can remain distinct.
 
@@ -299,8 +338,10 @@ directly, and conditions on other fields require every member to qualify.
 **Show conditional formatting on sheets** includes fills in the sheet preview
 and vector PDF. CSV carries values and headings. Ungrouped schedules with Area visible still show the
 resolved-area subtotal and the number of rooms without a resolved area.
-Paper placements use the existing size and text fit checks. Pagination and
-custom aggregate fields remain open.
+[Split & Place](native-sheet-preview.md#split-a-schedule-across-sheets)
+distributes live room rows and full-width footer lines across sheet frames.
+The subtotal appears once in the ordered row stream. Custom aggregate fields
+remain open.
 
 Schema 32→33 atomically initializes all three required nullable fields to null,
 preserving IDs, boundary signatures and legacy schedule definitions. Native
@@ -331,8 +372,8 @@ Focused evidence:
   1000×650/150%.
 
 The schedule uses the existing centerline area convention. Finish-face or
-regulatory area rules, finish quantities, design options, legends, CSV,
-pagination and multiple-table UI remain outside this increment.
+regulatory area rules, finish quantities, design options, legends and
+automatic creation of continuation sheets remain open.
 
 ### Room Finish validation checkpoint (2026-09-26)
 

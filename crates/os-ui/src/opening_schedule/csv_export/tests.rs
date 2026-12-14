@@ -127,6 +127,137 @@ fn saved(category: ScheduleCategory) -> (DesktopApp, Id) {
 
 // Independent small CSV reader for round-trip assertions (including embedded CRLF).
 #[test]
+fn project_units_fractional_groups_preserve_distinct_dimensions() {
+    let (app, id) = saved(ScheduleCategory::All);
+    let mut model = app.editor.document.model().clone();
+    model
+        .project
+        .set_length_display(os_model::LengthDisplay::FeetInches)
+        .unwrap();
+    let mut rows = defined_rows(&model, None).unwrap();
+    rows[0].width = 0.90001;
+    rows[1].width = 0.90002;
+    let mut definition = model.schedules[&id].parameters.clone();
+    definition.group_by = vec![os_model::ScheduleGroupField::Width];
+    let table = grouping::table_in(&rows, &definition, Units::project(&model));
+    let labels = table.rows.iter().flatten().collect::<Vec<_>>();
+    for v in ["0.90001 m", "0.90002 m"] {
+        assert!(labels.iter().any(|s| s.contains(v)));
+    }
+}
+
+#[test]
+fn project_units_tables_convert_display_only_and_preserve_csv_bytes() {
+    use os_model::{
+        LengthDisplay, ScheduleCalculation, ScheduleColumnFormatting, ScheduleGroupField,
+    };
+    let (app, id) = saved(ScheduleCategory::All);
+    let mut model = app.editor.document.model().clone();
+    let params = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    params.columns = vec![
+        ScheduleColumn::Name,
+        ScheduleColumn::Width,
+        ScheduleColumn::Height,
+        ScheduleColumn::Sill,
+    ];
+    params.column_formatting.insert(
+        ScheduleColumn::Width,
+        ScheduleColumnFormatting {
+            heading: Some("Clear width".into()),
+            precision: Some(2),
+            ..Default::default()
+        },
+    );
+    let metric = report(&model, id).unwrap();
+    let quantities = quantity_report(&model, id).unwrap();
+    model
+        .project
+        .set_length_display(LengthDisplay::DecimalFeet)
+        .unwrap();
+    let table = paper_table(&model, id).unwrap();
+    assert_eq!(table.columns[1], "Clear width (ft)");
+    assert!(
+        table
+            .rows
+            .iter()
+            .any(|r| r[1] == "2.95" && r[2] == "6.890" && r[3] == "0.000")
+    );
+    assert!(
+        table
+            .rows
+            .iter()
+            .any(|r| r[1] == "3.94" && r[2] == "3.609" && r[3] == "2.953")
+    );
+    assert_eq!(report(&model, id).unwrap(), metric);
+    assert_eq!(quantity_report(&model, id).unwrap(), quantities);
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.group_by = vec![ScheduleGroupField::Width];
+    let grouped = quantity_report(&model, id).unwrap();
+    model
+        .project
+        .set_length_display(LengthDisplay::Millimetres)
+        .unwrap();
+    assert_eq!(quantity_report(&model, id).unwrap(), grouped);
+    let groups = paper_table(&model, id).unwrap();
+    assert!(groups.rows.iter().flatten().any(|s| s == "Width (mm): 900"));
+    model
+        .schedules
+        .get_mut(&id)
+        .unwrap()
+        .parameters
+        .itemize_groups = true;
+    model
+        .schedules
+        .get_mut(&id)
+        .unwrap()
+        .parameters
+        .group_formatting[0]
+        .header = true;
+    let itemized = paper_table(&model, id).unwrap();
+    assert!(
+        itemized
+            .rows
+            .iter()
+            .flatten()
+            .any(|s| s == "Width (mm): 1200")
+    );
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.itemize_groups = false;
+    p.group_by = vec![ScheduleGroupField::Level];
+    p.collapse_groups = true;
+    p.column_formatting
+        .get_mut(&ScheduleColumn::Width)
+        .unwrap()
+        .calculation = ScheduleCalculation::Range;
+    model
+        .project
+        .set_length_display(LengthDisplay::Metres)
+        .unwrap();
+    let metric = collapsed_report_with_sources(&model, id, None).unwrap();
+    model
+        .project
+        .set_length_display(LengthDisplay::FeetInches)
+        .unwrap();
+    assert_eq!(
+        collapsed_report_with_sources(&model, id, None).unwrap(),
+        metric
+    );
+    let collapsed = paper_table(&model, id).unwrap();
+    let range = format!(
+        "{} – {}",
+        LengthDisplay::FeetInches.length(0.9),
+        LengthDisplay::FeetInches.length(1.2)
+    );
+    assert!(collapsed.rows.iter().any(|r| r[1] == range));
+    assert!(
+        collapsed
+            .rows
+            .iter()
+            .any(|r| r[0].contains(&range) && r[0].contains("Width (ft-in)"))
+    );
+}
+
+#[test]
 fn quantity_exact_variants_identity_legacy_filter_order_and_csv_parity() {
     let (app, id) = saved(ScheduleCategory::All);
     let mut model = app.editor.document.model().clone();
@@ -983,6 +1114,66 @@ fn custom_headings_and_precision_apply_to_itemized_and_collapsed_exports() {
 }
 
 #[test]
+fn project_units_room_instances_groups_and_metric_exports() {
+    use os_model::{LengthDisplay::*, ScheduleGroupField};
+    let (app, _, id, _, _) = super::super::rooms::tests::fixture();
+    let mut model = app.editor.document.model().clone();
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.columns = vec![ScheduleColumn::Area, ScheduleColumn::Perimeter];
+    let csv = report(&model, id).unwrap();
+    for (units, area, perimeter, value, length, total) in [
+        (Metres, "m²", "m", "12.00", "14.00", "24.00"),
+        (Millimetres, "m²", "mm", "12.00", "14000", "24.00"),
+        (DecimalFeet, "ft²", "ft", "129.17", "45.93", "258.33"),
+        (
+            FeetInches,
+            "ft²",
+            "ft-in",
+            "129.17",
+            "45'-11 3/16\"",
+            "258.33",
+        ),
+    ] {
+        model.project.set_length_display(units).unwrap();
+        let table = paper_table(&model, id).unwrap();
+        assert_eq!(
+            table.columns,
+            [format!("Area ({area})"), format!("Perimeter ({perimeter})")]
+        );
+        assert_eq!(table.rows[0], [value, length]);
+        assert_eq!(table.footer, [format!("Area subtotal: {total} {area}")]);
+        assert_eq!(report(&model, id).unwrap(), csv);
+    }
+    model.project.set_length_display(Metres).unwrap();
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.group_by = vec![ScheduleGroupField::Name];
+    let grouped = quantity_report(&model, id).unwrap();
+    model.project.set_length_display(DecimalFeet).unwrap();
+    let table = paper_table(&model, id).unwrap();
+    assert!(
+        table
+            .columns
+            .ends_with(&["Area (ft²)".into(), "Perimeter (ft)".into()])
+    );
+    assert!(
+        table
+            .rows
+            .last()
+            .unwrap()
+            .ends_with(&["258.33".into(), "91.86".into()])
+    );
+    assert_eq!(quantity_report(&model, id).unwrap(), grouped);
+    let p = &mut model.schedules.get_mut(&id).unwrap().parameters;
+    p.itemize_groups = true;
+    p.column_formatting
+        .entry(ScheduleColumn::Area)
+        .or_default()
+        .precision = Some(1);
+    let table = paper_table(&model, id).unwrap();
+    assert!(table.rows.last().unwrap()[0].contains("Area: 258.3 ft²"));
+}
+
+#[test]
 fn collapsed_room_column_calculations_and_mixed_overrides_match_paper_and_csv() {
     use os_core::Point2;
     use os_model::{
@@ -1072,6 +1263,32 @@ fn collapsed_room_column_calculations_and_mixed_overrides_match_paper_and_csv() 
     .unwrap();
     let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
     assert!(pdf.contains("<31322E303020962031362E3030> Tj"));
+    model
+        .project
+        .set_length_display(os_model::LengthDisplay::DecimalFeet)
+        .unwrap();
+    let converted = paper_table(&model, id).unwrap();
+    assert_eq!(
+        converted.rows[0],
+        ["Office", "", "258.33", "39.37 – 52.49", "2"]
+    );
+    assert!(converted.rows[2][0].contains("Total Area (ft²): 258.33"));
+    assert_eq!(
+        parse(&collapsed_report_with_sources(&model, id, None).unwrap().0),
+        collapsed
+    );
+    let converted_page = os_render::sheet::append_schedule_table(
+        os_render::sheet::SheetPage::new(390., 170., vec![]).unwrap(),
+        os_render::sheet::PaperRect {
+            min_mm: Point2::new(8., 8.),
+            max_mm: Point2::new(382., 162.),
+        },
+        &converted,
+    )
+    .unwrap();
+    let pdf = String::from_utf8(converted_page.to_pdf().unwrap()).unwrap();
+    assert!(pdf.contains("<3235382E3333> Tj"));
+    assert!(pdf.contains("4172656120286674B229"));
 }
 
 #[test]

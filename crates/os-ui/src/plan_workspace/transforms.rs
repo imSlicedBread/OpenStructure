@@ -248,6 +248,7 @@ impl Draft {
             !installed
                 || mode != Mode::Mirror
                 || (!model.wall_type_assignments.contains_key(&id)
+                    && assembly::reflected_face_locks(model, id).next().is_none()
                     && !model
                         .openings
                         .values()
@@ -258,7 +259,7 @@ impl Draft {
                                     || r.pane_position != WindowPanePosition::Center
                             })
                         })),
-            "This mirror requires an atomic native batch; the installed Wall provider cannot change door swing, window pane sides or wall layer sides",
+            "Use the native Wall provider to mirror door swings, panes, wall layers or face locks in one edit",
         )
     }
 
@@ -662,6 +663,32 @@ fn wall_split_installed_provider_requires_native_atomic_batch() {
     let model = Model::new("Provider guard");
     assert!(Draft::provider_compatible(&model, Id::new(), Mode::Split, true, 1).is_err());
     assert!(Draft::provider_compatible(&model, Id::new(), Mode::Split, false, 1).is_ok());
+}
+
+#[test]
+fn opening_alignment_mirror_installed_wall_cannot_drop_companion_face_edits() {
+    use os_model::{AlignmentTarget, OpeningAlignment, OpeningAnchor};
+    let mut model = Model::new("Mirror guard");
+    let reference = Id::new();
+    let id = Id::new();
+    for target in [
+        AlignmentTarget::LeftFace,
+        AlignmentTarget::RightFace,
+        AlignmentTarget::WallAxis,
+    ] {
+        let lock = OpeningAlignment {
+            anchor: OpeningAnchor::Start,
+            reference,
+            target,
+        };
+        model.opening_clearances.insert(id, lock.clearance());
+        assert_eq!(
+            Draft::provider_compatible(&model, reference, Mode::Mirror, true, 1).is_ok(),
+            target == AlignmentTarget::WallAxis
+        );
+        assert!(Draft::provider_compatible(&model, reference, Mode::Mirror, false, 1).is_ok());
+        assert!(Draft::provider_compatible(&model, reference, Mode::Rotate, true, 1).is_ok());
+    }
 }
 
 #[test]

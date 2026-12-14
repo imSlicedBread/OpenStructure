@@ -327,7 +327,10 @@ impl DesktopApp {
         if text.trim().is_empty() {
             return;
         }
-        let Some(value) = text.trim().parse::<f64>().ok().filter(|v| v.is_finite()) else {
+        let Some(value) = crate::length_input::metres(&text)
+            .ok()
+            .filter(|v| v.is_finite())
+        else {
             ui.colored_label(theme::ERROR, "Enter a finite distance in metres.");
             return;
         };
@@ -575,7 +578,7 @@ impl DesktopApp {
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Thickness");
-                                ui.add(egui::DragValue::new(&mut layer.thickness).speed(0.001).range(0.00001..=10.0).suffix(" m"));
+                                ui.add(crate::length_input::drag(&mut layer.thickness).speed(0.001).range(0.00001..=10.0).suffix(" m"));
                                 egui::ComboBox::from_id_salt("function").selected_text(format!("{:?}",layer.function)).show_ui(ui, |ui| {
                                     for function in [LayerFunction::Structure,LayerFunction::Substrate,LayerFunction::Insulation,LayerFunction::Finish,LayerFunction::Other] { ui.selectable_value(&mut layer.function, function, format!("{function:?}")); }
                                 });

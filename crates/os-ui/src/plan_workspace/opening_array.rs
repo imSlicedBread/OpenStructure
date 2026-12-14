@@ -3,7 +3,42 @@ use super::*;
 use os_core::ensure;
 use os_model::{ClearanceEnd, OpeningClearance, OpeningTag};
 
+mod count;
+
+fn copy_tag(
+    tag: &OpeningTag,
+    path: os_model::WallPath,
+    offset: f64,
+    width: f64,
+    opening: &Opening,
+) -> os_model::OpeningTagParams {
+    let mut tag_parameters = tag.parameters.clone();
+    tag_parameters.opening = opening.id();
+    let source_station = offset + width * 0.5;
+    let target_station = opening.parameters.offset + width * 0.5;
+    let source_center = path.point(source_station);
+    let target_center = path.point(target_station);
+    let source_tangent = path.tangent(source_station);
+    let target_tangent = path.tangent(target_station);
+    let source_normal = Point2::new(-source_tangent.y, source_tangent.x);
+    let target_normal = Point2::new(-target_tangent.y, target_tangent.x);
+    let relative = Point2::new(
+        tag_parameters.position.x - source_center.x,
+        tag_parameters.position.y - source_center.y,
+    );
+    let along = relative.x * source_tangent.x + relative.y * source_tangent.y;
+    let across = relative.x * source_normal.x + relative.y * source_normal.y;
+    tag_parameters.position = Point2::new(
+        target_center.x + target_tangent.x * along + target_normal.x * across,
+        target_center.y + target_tangent.y * along + target_normal.y * across,
+    );
+
+    tag_parameters
+}
+
 pub(super) struct Draft {
+    series: Vec<count::Series>,
+    edit: Option<count::Edit>,
     guard: crate::opening_tools::OpeningRehost,
     context: PlanContext,
     pub count: usize,
@@ -11,11 +46,14 @@ pub(super) struct Draft {
     pub last_clearance: Option<String>,
     pub toward_end: bool,
     pub copy_tag: bool,
+    pub keep_gaps: bool,
+    pub lock_last: bool,
 }
 
 pub(super) struct Preview {
     pub openings: Vec<Opening>,
     tags: Vec<OpeningTag>,
+    locks: Vec<(Id, OpeningClearance)>,
     pub error: Option<String>,
     pub spacing: f64,
     pub gap: f64,
@@ -48,6 +86,8 @@ impl Draft {
             "A native wall host is required",
         )?;
         Ok(Self {
+            series: count::series(model, guard.id),
+            edit: None,
             guard,
             context: app.editor.native_plan_context(app.plans.active.unwrap())?,
             count: 2,
@@ -55,6 +95,8 @@ impl Draft {
             last_clearance: None,
             toward_end: true,
             copy_tag: false,
+            keep_gaps: false,
+            lock_last: false,
         })
     }
 
@@ -90,20 +132,29 @@ impl Draft {
         let wall = &host.parameters;
         let resolved = model.resolve_opening(source)?;
         let direction = if self.toward_end { 1.0 } else { -1.0 };
-        let last_offset = if let Some(text) = &self.last_clearance {
-            let distance = text
-                .trim()
-                .parse()
+        ensure(
+            !self.keep_gaps || self.count >= 3,
+            "Keep equal gaps requires at least three openings",
+        )?;
+        ensure(
+            !self.lock_last || self.last_clearance.is_some(),
+            "Choose Fit to wall end to lock the last jamb",
+        )?;
+        let last_lock = if let Some(text) = &self.last_clearance {
+            let distance = crate::length_input::metres(text)
                 .map_err(|_| Error::Invalid("Enter a last jamb clearance in metres".into()))?;
             let end = if self.toward_end {
                 ClearanceEnd::End
             } else {
                 ClearanceEnd::Start
             };
-            Some(OpeningClearance { end, distance }.offset(wall.length(), resolved.width)?)
+            Some(OpeningClearance { end, distance })
         } else {
             None
         };
+        let last_offset = last_lock
+            .map(|lock| lock.offset(wall.length(), resolved.width))
+            .transpose()?;
         let step = if let Some(last) = last_offset {
             let span = last - source.offset;
             ensure(
@@ -134,6 +185,7 @@ impl Draft {
         let mut preview = Preview {
             openings: Vec::with_capacity(self.count - 1),
             tags: Vec::new(),
+            locks: Vec::new(),
             error: None,
             spacing: step.abs(),
             gap: step.abs() - resolved.width,
@@ -173,26 +225,8 @@ impl Draft {
             }
             candidate.openings.insert(opening.id(), opening.clone());
             if let Some(tag) = tag {
-                let mut tag_parameters = tag.parameters.clone();
-                tag_parameters.opening = opening.id();
-                let source_station = source.offset + resolved.width * 0.5;
-                let target_station = opening.parameters.offset + resolved.width * 0.5;
-                let source_center = wall.path.point(source_station);
-                let target_center = wall.path.point(target_station);
-                let source_tangent = wall.path.tangent(source_station);
-                let target_tangent = wall.path.tangent(target_station);
-                let source_normal = Point2::new(-source_tangent.y, source_tangent.x);
-                let target_normal = Point2::new(-target_tangent.y, target_tangent.x);
-                let relative = Point2::new(
-                    tag_parameters.position.x - source_center.x,
-                    tag_parameters.position.y - source_center.y,
-                );
-                let along = relative.x * source_tangent.x + relative.y * source_tangent.y;
-                let across = relative.x * source_normal.x + relative.y * source_normal.y;
-                tag_parameters.position = Point2::new(
-                    target_center.x + target_tangent.x * along + target_normal.x * across,
-                    target_center.y + target_tangent.y * along + target_normal.y * across,
-                );
+                let tag_parameters =
+                    copy_tag(tag, wall.path, source.offset, resolved.width, &opening);
                 if let Err(e) = tag_parameters.validate_creation(&candidate) {
                     preview
                         .error
@@ -203,6 +237,32 @@ impl Draft {
                 preview.tags.push(tag);
             }
             preview.openings.push(opening);
+        }
+        if preview.error.is_none() && (self.keep_gaps || self.lock_last) {
+            let result = (|| -> Result<()> {
+                if self.keep_gaps {
+                    let members = std::iter::once(self.guard.id)
+                        .chain(preview.openings.iter().map(|o| o.id()))
+                        .collect();
+                    preview.locks.extend(
+                        candidate.equal_gap_locks(&members, os_model::GapExtent::OuterOpenings)?,
+                    );
+                }
+                if self.lock_last
+                    && let (Some(lock), Some(last)) = (last_lock, preview.openings.last())
+                {
+                    preview.locks.push((last.id(), lock));
+                }
+                candidate
+                    .opening_clearances
+                    .extend(preview.locks.iter().copied());
+                candidate.settle_opening_clearances(model)?;
+                for copy in &mut preview.openings {
+                    copy.parameters.offset = candidate.openings[&copy.id()].parameters.offset;
+                }
+                Ok(())
+            })();
+            preview.error = result.err().map(|e| e.to_string());
         }
         if let Err(e) = candidate.validate() {
             preview.error.get_or_insert_with(|| e.to_string());
@@ -263,6 +323,15 @@ impl DesktopApp {
             .as_ref()
             .ok_or_else(|| Error::Invalid("No opening array draft".into()))?;
         ensure(draft.current(self), "Opening array context is stale")?;
+        if let Some(edit) = &draft.edit {
+            let change = edit.checked(draft, self)?;
+            self.editor
+                .document
+                .execute("Edit array count", change.commands)?;
+            self.plans.opening_array = None;
+            self.select(Some(change.focus));
+            return self.editor.regenerate();
+        }
         let preview = draft.preview(self.editor.document.model())?;
         if let Some(error) = preview.error {
             return Err(Error::Invalid(error));
@@ -277,6 +346,15 @@ impl DesktopApp {
                 opening,
             })
             .chain(preview.tags.into_iter().map(Command::AddOpeningTag))
+            .chain(
+                preview
+                    .locks
+                    .into_iter()
+                    .map(|(id, lock)| Command::SetOpeningClearance {
+                        id,
+                        clearance: Some(lock),
+                    }),
+            )
             .collect();
         let candidate = self.editor.document.preview_commands(commands.clone())?;
         crate::opening_tools::validate_host_mesh(&candidate, draft.guard.host())?;
@@ -298,7 +376,24 @@ impl DesktopApp {
         egui::Window::new("Array along wall")
             .resizable(false)
             .show(ctx, |ui| {
-                ui.label("Independent copies on the selected opening’s wall");
+                if !draft.series.is_empty() {
+                    ui.horizontal(|ui|{
+                        if ui.selectable_label(draft.edit.is_none(),"New array").clicked(){draft.edit=None;}
+                        if ui.selectable_label(draft.edit.is_some(),"Edit array count").clicked() && draft.edit.is_none(){
+                            draft.edit=Some(count::Edit::new(&draft.series[0]));
+                        }
+                    });
+                }
+                if let Some(mut edit)=draft.edit.take(){
+                    let valid=edit.controls(&draft,self,ui);
+                    draft.edit=Some(edit);
+                    ui.horizontal(|ui|{
+                        apply=ui.add_enabled(valid,egui::Button::new("Apply count")).clicked();
+                        cancel=ui.button("Cancel array").clicked();
+                    });
+                    return;
+                }
+                ui.label("Copy along the selected opening’s wall");
                 ui.horizontal(|ui| {
                     ui.label("Count (including source)");
                     ui.add(egui::DragValue::new(&mut draft.count).range(2..=256));
@@ -309,6 +404,7 @@ impl DesktopApp {
                         .clicked()
                     {
                         draft.last_clearance = None;
+                        draft.lock_last=false;
                     }
                     if ui
                         .selectable_label(draft.last_clearance.is_some(), "Fit to wall end")
@@ -337,12 +433,20 @@ impl DesktopApp {
                     } else {
                         ui.label("Centre-to-centre spacing (m)");
                         ui.add(
-                            egui::DragValue::new(&mut draft.spacing)
+                            crate::length_input::drag(&mut draft.spacing)
                                 .speed(0.05)
                                 .max_decimals(3),
                         );
                     }
                 });
+                if draft.count < 3 {draft.keep_gaps=false;}
+                ui.add_enabled(draft.count>=3,egui::Checkbox::new(&mut draft.keep_gaps,"Keep equal gaps"))
+                    .on_disabled_hover_text("Set count to 3 or more.")
+                    .on_hover_text("Keep clear gaps equal when the source or last copy moves, or widths change.");
+                if draft.last_clearance.is_some(){
+                    ui.checkbox(&mut draft.lock_last,"Lock last jamb clearance")
+                        .on_hover_text("Keep the last copy this far from the selected wall end when the wall changes.");
+                }
                 if draft.source_tag(self.editor.document.model()).is_some() {
                     ui.checkbox(&mut draft.copy_tag, "Copy tag in this plan");
                 }
@@ -350,11 +454,11 @@ impl DesktopApp {
                     Ok(preview) => {
                         if draft.last_clearance.is_some() {
                             ui.label(format!(
-                                "Centre-to-centre spacing: {:.3} m",
-                                preview.spacing
+                                "Centre-to-centre spacing: {}",
+                                crate::plan_units::get(ui.ctx()).length(preview.spacing)
                             ));
                         }
-                        ui.label(format!("Clear gap: {:.3} m", preview.gap));
+                        ui.label(format!("Clear gap: {}", crate::plan_units::get(ui.ctx()).length(preview.gap)));
                         if let Some(error) = preview.error {
                             ui.colored_label(theme::ERROR, error);
                             false
@@ -379,7 +483,7 @@ impl DesktopApp {
         }
         if apply {
             let result = self.apply_opening_array();
-            self.report(result, "Opening array created.");
+            self.report(result, "Opening array applied.");
         }
     }
 }
@@ -391,16 +495,39 @@ pub(super) fn paint(
     camera: PlanCamera,
     rect: egui::Rect,
 ) {
-    let Ok(preview) = draft.preview(model) else {
-        return;
+    let creation;
+    let (openings, removed, tags, color) = if let Some(edit) = &draft.edit {
+        let Some(change) = edit.preview() else {
+            return;
+        };
+        (
+            change.proposed.as_slice(),
+            change.removed.as_slice(),
+            change.tags.as_slice(),
+            theme::ACCENT,
+        )
+    } else {
+        let Ok(preview) = draft.preview(model) else {
+            return;
+        };
+        creation = preview;
+        (
+            creation.openings.as_slice(),
+            &[][..],
+            creation.tags.as_slice(),
+            if creation.error.is_some() {
+                theme::ERROR
+            } else {
+                theme::ACCENT
+            },
+        )
     };
     let size = [f64::from(rect.width()), f64::from(rect.height())];
-    let color = if preview.error.is_some() {
-        theme::ERROR
-    } else {
-        theme::ACCENT
-    };
-    for opening in &preview.openings {
+    for (opening, color) in openings
+        .iter()
+        .map(|o| (o, color))
+        .chain(removed.iter().map(|o| (o, theme::ERROR)))
+    {
         let Ok(resolved) = model.resolve_opening(&opening.parameters) else {
             continue;
         };
@@ -434,9 +561,9 @@ pub(super) fn paint(
             }
         }
     }
-    if let Some(source_tag) = draft.source_tag(model).filter(|_| draft.copy_tag) {
+    if let Some(source_tag) = draft.source_tag(model).filter(|_| !tags.is_empty()) {
         let label = source_tag.parameters.label(model).0;
-        for tag in &preview.tags {
+        for tag in tags {
             if let Ok(point) = draft.context.basis.world_to_plane(tag.parameters.position)
                 && point_in_plan_crop(draft.context, point)
                 && let Ok(point) = camera.project(point, size)

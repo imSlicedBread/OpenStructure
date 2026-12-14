@@ -201,7 +201,7 @@ fn airlock(a: &mut Assembly, m: &Model, level: Id) -> Result<()> {
         .walls
         .values()
         .filter(|w| w.parameters.level == level)
-        .map(|w| (w.id(), w.parameters.path.clone()))
+        .map(|w| (w.id(), w.parameters.path))
         .collect();
     paths.extend(
         m.room_separation_lines
@@ -210,7 +210,7 @@ fn airlock(a: &mut Assembly, m: &Model, level: Id) -> Result<()> {
             .map(|s| (s.id(), straight(s.parameters.start, s.parameters.end))),
     );
     paths.extend(a.commands.iter().filter_map(|c| match c {
-        Command::AddWall(w) => Some((w.id(), w.parameters.path.clone())),
+        Command::AddWall(w) => Some((w.id(), w.parameters.path)),
         _ => None,
     }));
     let faces = os_geometry::rooms::derive_path_faces(&paths)

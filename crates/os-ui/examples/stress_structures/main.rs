@@ -2,10 +2,12 @@
 mod buildings;
 mod commercial;
 mod commercial_thresholds;
+mod courtyard;
 mod early_studies;
 mod fittings;
 mod gathering_spaces;
 mod interventions;
+mod light_studies;
 mod original_workrooms;
 mod portfolio;
 mod public_details;
@@ -17,8 +19,10 @@ mod residential_exteriors;
 mod residential_garden_rooms;
 mod residential_interiors;
 mod residential_porches;
+mod spans;
 mod working_spaces;
 
+use commercial_thresholds::craft;
 use fittings::{FramedGlass, RoofPlane, joinery, joinery_type};
 use os_core::{Id, Point2, Result, ensure};
 use os_document::Command;
@@ -65,7 +69,7 @@ impl Assembly {
             .iter()
             .filter_map(|cmd| match cmd {
                 Command::AddWall(w) if w.parameters.level == level => {
-                    Some((w.id(), w.parameters.path.clone()))
+                    Some((w.id(), w.parameters.path))
                 }
                 Command::AddRoomSeparationLine(s) if s.parameters.level == level => {
                     Some((s.id(), straight(s.parameters.start, s.parameters.end)))
@@ -346,6 +350,16 @@ fn verify_drawings(editor: &Editor) -> Result<()> {
                             "expected six resolved reading rooms of 35 square metres each",
                         )?;
                     }
+                    if model.project.parameters.name == "Folio Library"
+                        && view.parameters.name == "Gallery plan"
+                    {
+                        let gallery_area = 16.8 * 21.6 - 9.24 * 15.74 - 1.46 * 5.52;
+                        let total = rooms.iter().map(|r| r.area_m2).sum::<f64>();
+                        ensure(
+                            rooms.len() == 5 && (total - gallery_area).abs() < 1e-7,
+                            "gallery area must exclude both floor openings",
+                        )?;
+                    }
                 }
                 for ramp in model
                     .ramps
@@ -367,6 +381,8 @@ fn verify_drawings(editor: &Editor) -> Result<()> {
                 )?;
                 if !model.material_patterns.is_empty()
                     && view.parameters.name != "Upper bridge cross section"
+                    && craft::detail(&model.project.parameters.name)
+                        .is_none_or(|(_, cut)| view.parameters.name != cut.name)
                 {
                     let hatches = drawing.section_hatches(context)?;
                     for material in model
@@ -411,10 +427,18 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut editor = Editor::new()?;
     if refining {
         editor.open(Path::new(&args[1]))?;
+        if courtyard::ready(editor.document.model()) {
+            courtyard::refine(&mut editor)?;
+            return publish(&mut editor, path);
+        }
         if let Some(rounds) = commercial_thresholds::application::rounds(
             &editor.document.model().project.parameters.name,
         ) {
             commercial_thresholds::application::apply(&mut editor, &rounds, next_only)?;
+            return publish(&mut editor, path);
+        } else if craft::ready(editor.document.model()) {
+            craft::apply(&mut editor)?;
+            return publish(&mut editor, path);
         } else if next_only {
             return Err("--refine-next takes an architectural work sample".into());
         } else if let Some(details) =
@@ -432,6 +456,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         } else {
             early_studies::refine(&mut editor)?;
         }
+        craft::apply(&mut editor)?;
         return publish(&mut editor, path);
     }
     let ground = editor.document.model().levels.values().next().unwrap();
@@ -439,6 +464,35 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let building = ground.parameters.building;
     let mut assembly = Assembly::default();
     let (title, section_start, section_end, section_top) = match args[0].to_str() {
+        Some("folio") => {
+            light_studies::library(&mut assembly, ground_id, building)?;
+            ("Folio Library", p(0., -2.8), p(0., 22.3), 9.6)
+        }
+        Some("saltstep") => {
+            light_studies::baths(&mut assembly, ground_id)?;
+            ("Saltstep Baths", p(0., -8.6), p(0., 18.), 5.8)
+        }
+        Some("pinefold") => {
+            residential::pinefold(&mut assembly, ground_id)?;
+            ("Pinefold Retreat", p(-1., 4.10), p(18., 4.10), 6.65)
+        }
+        Some("sundial") => {
+            spans::forum(&mut assembly, ground_id);
+            ("Sundial Forum", p(-17., 0.), p(17., 0.), 9.)
+        }
+        Some("tideway") => {
+            spans::crossing(&mut assembly, ground_id);
+            ("Tideway Crossing", p(-26., -3.), p(26., -3.), 11.)
+        }
+        Some("helix") => {
+            spans::tower(&mut assembly, ground_id, building)?;
+            (
+                "Helix Winter Garden",
+                p(-13., 0.8),
+                p(13., 0.8),
+                spans::TOWER_TOP,
+            )
+        }
         Some("spindle-hall") => {
             commercial::development::mill(&mut assembly, ground_id)?;
             portfolio::apply_phase(
@@ -646,12 +700,40 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         settings.range.top = 5.6;
         editor.update_floor_plan(id, name, ground_id, settings)?;
     }
+    if args[0] == "saltstep" {
+        let name = "Canopy plan";
+        let id = editor.create_floor_plan(name, ground_id)?;
+        let mut settings = editor.document.model().views[&id].parameters.plan.unwrap();
+        settings.range.cut = 4.78;
+        settings.range.top = 5.60;
+        editor.update_floor_plan(id, name, ground_id, settings)?;
+    }
+    let section_bottom = match args[0].to_str() {
+        Some("tideway") => -3.0,
+        Some("saltstep" | "pinefold") => -1.8,
+        _ => -1.0,
+    };
     editor.create_section_view(
         "Long section",
         ground_id,
-        SectionViewSettings::new(section_start, section_end, -1.0, section_top),
+        SectionViewSettings::new(section_start, section_end, section_bottom, section_top),
     )?;
     let detail = match args[0].to_str() {
+        Some("folio") => Some(("Reading hall and galleries", p(-9., 10.8), p(9., 10.8), 9.6)),
+        Some("pinefold") => Some(("Deck and great room", p(13., -2.8), p(13., 8.8), 6.65)),
+        Some("saltstep") => Some(("Pool and side galleries", p(-8., 7.5), p(8., 7.5), 5.8)),
+        Some("sundial") => {
+            let angle = std::f64::consts::PI / 24.;
+            let at = |r: f64| p(r * angle.cos(), r * angle.sin());
+            Some(("Banks and skylights", at(-17.), at(17.), 9.))
+        }
+        Some("tideway") => Some(("Crown and promenade", p(0., -5.), p(0., 5.), 11.)),
+        Some("helix") => Some((
+            "Paired stair flights",
+            p(0., -13.),
+            p(0., 13.),
+            spans::TOWER_TOP,
+        )),
         Some("fold-street") => Some(("Pressroom to paper store", p(-0.7, 8.6), p(18.7, 8.6), 6.5)),
         Some("stillwater") => Some(("Foyer and sound lock", p(1.45, -2.2), p(1.45, 11.4), 5.8)),
         Some("cairn-loop") => Some(("Landing to map room", p(13.05, -2.7), p(13.05, 7.6), 5.2)),
@@ -715,10 +797,22 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         editor.create_section_view(
             name,
             ground_id,
-            SectionViewSettings::new(start, end, -1.0, top),
+            SectionViewSettings::new(start, end, section_bottom, top),
         )?;
     }
     let roof_detail = match args[0].to_str() {
+        Some("folio") => Some((
+            "Ridge light and oak rib",
+            p(-2.4, 10.8),
+            p(2.4, 10.8),
+            7.25,
+            9.5,
+        )),
+        Some("pinefold") => Some(("Forest eave", p(15.8, 0.12), p(17.9, 0.12), 2.0, 4.3)),
+        Some("saltstep") => Some(("Waterline and coping", p(1.9, 6.), p(3.8, 6.), -1.55, 0.42)),
+        Some("sundial") => Some(("Fold and pier", p(11., 0.), p(15., 0.), 3.2, 6.)),
+        Some("tideway") => Some(("Deck and hanger", p(3., -3.8), p(3., -1.5), -1., 1.6)),
+        Some("helix") => Some(("Terrace edge", p(5., 0.), p(12., 0.), 19.8, 24.)),
         Some("mews") => Some((
             "Court shelter cross section",
             p(-0.94, -3.60),
@@ -770,6 +864,16 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
     } else if base_only {
         return Err("--base takes an architectural work sample with design rounds".into());
+    } else if matches!(args[0].to_str(), Some("sundial" | "tideway" | "helix")) {
+        spans::check(&editor, title)?;
+    } else if args[0] == "saltstep" {
+        light_studies::check_baths(editor.document.model())?;
+    } else if args[0] == "pinefold" {
+        ensure(assembled.rooms.len() == 5, "Missing retreat room")?;
+    } else if args[0] == "folio" {
+        light_studies::check_library(editor.document.model())?;
+    } else {
+        craft::apply(&mut editor)?;
     }
     publish(&mut editor, path)
 }
@@ -802,6 +906,9 @@ fn publish(
     verify_drawings(&reopened)?;
     if title == "Compass Mews" {
         portfolio::check_shared_edit(&mut reopened)?;
+    }
+    if title == "Helix Winter Garden" {
+        spans::check_fin_edit(&mut reopened)?;
     }
     let meshes = reopened.scene.len();
     let triangles: usize = reopened

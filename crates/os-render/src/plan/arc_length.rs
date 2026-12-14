@@ -51,10 +51,13 @@ impl PlanArcLengthDimension {
         )
     }
     pub fn label(&self) -> String {
+        self.label_in(Default::default())
+    }
+    pub fn label_in(&self, units: super::LengthDisplay) -> String {
         if self.diagnostic.is_some() {
             "Arc length lost reference".into()
         } else {
-            format!("{:.3} m", self.value_m)
+            units.length(self.value_m)
         }
     }
     pub fn segments(&self, context: PlanContext) -> Result<Vec<(Point2, Point2)>> {
@@ -95,6 +98,15 @@ impl PlanArcLengthDimension {
         camera: PlanCamera,
         viewport: [f64; 2],
     ) -> Result<Option<[Point2; 2]>> {
+        self.label_bounds_in(context, camera, viewport, Default::default())
+    }
+    pub fn label_bounds_in(
+        &self,
+        context: PlanContext,
+        camera: PlanCamera,
+        viewport: [f64; 2],
+        units: super::LengthDisplay,
+    ) -> Result<Option<[Point2; 2]>> {
         let p = camera.project(
             if self.diagnostic.is_some() {
                 self.orphan_hint
@@ -103,7 +115,7 @@ impl PlanArcLengthDimension {
             },
             viewport,
         )?;
-        let half = self.label().chars().count() as f64 * 4.0;
+        let half = self.label_in(units).chars().count() as f64 * 4.0;
         let bounds = [
             Point2::new(p.x - half, p.y - 23.0),
             Point2::new(p.x + half, p.y - 7.0),
@@ -130,6 +142,24 @@ impl PlanArcLengthDimension {
         pointer: Point2,
         radius: f64,
     ) -> Result<bool> {
+        self.hit_in(
+            context,
+            camera,
+            viewport,
+            pointer,
+            radius,
+            Default::default(),
+        )
+    }
+    pub fn hit_in(
+        &self,
+        context: PlanContext,
+        camera: PlanCamera,
+        viewport: [f64; 2],
+        pointer: Point2,
+        radius: f64,
+        units: super::LengthDisplay,
+    ) -> Result<bool> {
         for (a, b) in self.segments(context)? {
             if point_segment_distance(
                 pointer,
@@ -141,7 +171,7 @@ impl PlanArcLengthDimension {
             }
         }
         Ok(self
-            .label_bounds(context, camera, viewport)?
+            .label_bounds_in(context, camera, viewport, units)?
             .is_some_and(|[a, b]| {
                 pointer.x >= a.x && pointer.x <= b.x && pointer.y >= a.y && pointer.y <= b.y
             }))

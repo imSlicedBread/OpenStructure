@@ -131,11 +131,87 @@ title, columns, rows and footer, keeping the top-left corner in place. A fit
 that overlaps another placement or crosses the paper frame or title block is
 rejected. Use **Apply layout** to save the fitted frame in one undo step.
 
-All rows and cells must fit. Height, column/heading width, unsupported WinAnsi
-text and output budgets fail explicitly; nothing is truncated or paginated.
+Every row must fit its assigned frame. Excess height, wide headings or cells,
+unsupported WinAnsi text and output budget overruns block publication.
 Text uses fixed 2.5 mm typography and conservative 1.05-em character advances.
 Reduce columns or shorten names in the schedule editor when necessary.
-Legends and splitting a table across sheets remain open.
+
+### Split a schedule across sheets
+
+Choose a saved schedule and **Split & Place**, or select an applied whole
+table and use **Split selected** to reuse its first placement UUID and anchor.
+The active sheet starts first. Select sheets in the desired order, or use
+**Add column on this sheet** for side-by-side segments. Select a sheet again
+to remove its entries. The preview lists the sheet, row range and frame size
+for each segment. Set the common left and top in paper millimetres.
+Additional columns on a sheet have a 6 mm gap.
+
+- **Split evenly** balances all displayed lines, giving extra lines to the
+  first segments. Reserve space for future rows in each frame (default two).
+- **Custom height** assigns whole 6 mm lines below 14 mm of repeated title
+  and column headings. The last segment takes all remaining lines, including
+  totals. Its initial frame grows if necessary.
+
+**Place segments** checks every affected page before saving a single undo
+step. Escape discards the proposal. Stale layouts, empty initial segments,
+collisions and title-block overlap prevent placement. The sheet opens at
+the first segment. Existing frame move, transfer, resize and fit tools work
+independently on each segment. **Fit schedule to content** fits that slice
+at its current anchor.
+
+Preview, ordered drawing sets, issue preflight and vector PDFs use the same
+row ranges and numbered titles. The whole schedule determines column widths.
+Group labels, subtotals, blank rows and Room Finish footer lines each occupy
+one line. Cell backgrounds stay attached to their source rows. A sheet copy
+repeats the same segment. Removing the last copy of an order redistributes
+its rows across the remaining orders. A lone segment shows the entire table.
+
+When rows change, the existing frames stay fixed. A segment can become empty
+and retain its headings. If rows or text outgrow a frame, enlarge it or use
+Fit before publishing that page. The editor does not create extra sheets,
+keep groups together at page breaks or repeat group labels automatically.
+CSV continues to cover the unsplit schedule.
+
+Tests in `sheet_layout/tests.rs`, `sheet_layout/split.rs`,
+`os-render/src/sheet/tables.rs` and `os-storage/tests/sheet_tables.rs`
+cover desktop controls, row redistribution, totals, PDF marks and archive
+migration. The door tests exercise cancellation, one-step undo/redo, additions
+and removals at 1280×800/100% and 1000×650/150%. The oversized window test
+checks that the two-page PDF contains all 60 window names once in schedule
+order. The Room Finish test verifies atomic rejection when a subtotal would
+cross the title block and live area changes after moving a partition.
+
+The interaction follows Autodesk's
+[split and place workflow](https://help.autodesk.com/cloudhelp/2022/ENU/Revit-DocumentPresent/files/GUID-6FD9B25B-C8F7-46EA-A7B9-0994E7B499EA.htm).
+
+### Edit breaks on the sheet
+
+Select a whole table or a segment on the sheet. The blue grips appear in
+the editor only. They stay off the printed page.
+
+- Click **Z** at the right edge to split the visible rows in half. Drag it
+  vertically to choose a different break. The new segment goes beside the
+  selected one when there is space. Split again to add another segment.
+- Drag the **bottom dot** up to pass rows to the following segment, or down
+  to bring rows back. The dot follows the last printed row. The square at
+  the corner still resizes the paper frame. The last segment takes the
+  remaining rows and has no dot.
+- Drag the **four arrows** above a segment onto the preceding or following
+  segment on the same sheet to merge them. The destination keeps its position
+  and identity. Remove other copies of the dragged segment before merging.
+- Choose **Balance rows** to distribute all lines evenly again.
+
+A manual edit fixes the current capacities of earlier segments. The preview
+updates the affected frames and their copies together. If a continuation
+would overlap a drawing or the title block, the attempted change is rejected.
+Escape during a drag restores the draft as it was before the press. Use
+**Apply layout** to save the affected sheets in one undo step. A reset or
+document change discards pending layout edits.
+
+See Autodesk's [schedule break controls](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-DocumentPresent/files/GUID-E122E017-CFC1-4FF5-9405-81956998101A.htm)
+and [adjacent segment merging](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-DocumentPresent/files/GUID-AAF57C5C-EB5B-4BE1-9A5E-59CB1B5CCFBB.htm).
+Desktop coverage lives in `sheet_layout/grip_tests.rs`. Automatic addition of
+continuation sheets and keeping groups together are still open.
 
 ## Checked graphics and export
 
@@ -169,6 +245,47 @@ does not create or issue a drawing record. A layout draft, document edit or
 provider change invalidates pending confirmation. Existing files require
 explicit replacement.
 
+## Opening tags and linear dimensions
+
+The [curved lobby](native-hosted-openings.md#try-the-curved-lobby) has a
+1:40 floor plan on A101. Its two jamb chains, one overall dimension and
+four opening tags resolve from the live model. For linear dimensions on
+plans without an annotation crop, the sheet centers the horizontal text
+along each measured span and offsets it clear of the dimension line.
+Reversing the witness order leaves the paper position unchanged.
+
+Strict output checks visible geometry against the available paper area
+before restricting leader clips to the viewport. Text inside a label uses
+the existing Helvetica advances. The viewport and title block retain their
+conservative overflow checks. Tests in `crates/os-render/src/sheet.rs`
+exercise uncropped plans, oversized source crops, overlong labels,
+off-sheet leaders and horizontal, vertical and oblique dimension text.
+
+## Two floor plans and an elevation
+
+[Temporary hide and isolation](native-temporary-visibility.md#saving-a-change)
+affect the interactive plan only. Preview and PDF use saved visibility.
+Use **Apply hides to view** to save supported exclusions before issuing.
+
+The [stacked bays example](native-hosted-openings.md#try-stacked-bays)
+places two 1:75 floor plans and a 1:50 street elevation on A102.
+The [saved underlay](native-plan-underlays.md) places the entry swing
+in gray beneath the upper center window. Only the upper floor's tags
+and dimension string appear on the Gallery plan. Floor and ceiling fills
+print before the reference strokes, cut walls and symbols. This keeps
+wall outlines, door swings and windows visible across a full slab.
+`plan_slabs_never_mask_wall_cuts_or_opening_symbols_in_preview_and_issue`
+checks the order in the sheet preview and strict PDF preparation.
+
+Poppler rendering of the A3 example showed the six opening marks and
+the two seven-span dimension strings. The vector coordinates gave 120 mm
+for each 9 m plan width and 180 mm for the facade. The 1 m entrance
+measured 13.333 mm in plan and 20 mm in elevation. With the reference
+enabled, the Gallery viewport had 127 gray strokes. Entry and Street
+elevation had none. Reopening the project and exporting with the final
+build reproduced the A3 PDF byte for byte. Physical print verification
+remains open.
+
 ## Automated evidence and limits
 
 `sheet_layout::tests` exercises a plan, two differently scaled elevations,
@@ -198,13 +315,13 @@ This is not a full production sheet/print system:
 - Fixed A3 landscape sheets. Viewport rotation, an independent crop editor,
   guide grids and custom title blocks remain open.
 - Elevations still derive from one straight wall, not whole-building occlusion.
-- Tables must fit on one page. Pagination and legends remain open.
+- Each segment must fit its frame. Automatic sheet creation and legends remain open.
 - Standard Helvetica/WinAnsi searchable vector text; fonts are not embedded.
   No independent native-window, external PDF-viewer or physical plot-scale
   qualification is claimed.
 
-No model schema, storage format or plugin API change is required. Existing
-SheetParams and placement UUIDs are reused. Historical schema 13→14 sheets and
+Manual schedule breaks use schema 114 and native API 94. Whole tables retain their
+placement UUIDs and omit segment metadata. Historical schema 13→14 sheets and
 16→17 schedule placements remain documented in [file format](file-format.md).
 
 ```powershell

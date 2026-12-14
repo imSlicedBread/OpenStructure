@@ -2743,6 +2743,242 @@ fn shared_length_formulas_and_accessory_drivers_round_trip_as_editable_graphs() 
 }
 
 #[test]
+fn equal_gaps_ifc_round_trip_preserves_order_and_rejects_missing_or_forged_anchors() {
+    use os_model::GapExtent;
+    for extent in [GapExtent::WallEnds, GapExtent::OuterOpenings] {
+        let mut model = hosted(OpeningKind::Window, true, DoorHinge::Start, DoorSwing::Left);
+        let host = *model.walls.keys().next().unwrap();
+        let mut parameters = model
+            .openings
+            .values()
+            .find(|o| o.parameters.host == host)
+            .unwrap()
+            .parameters
+            .clone();
+        parameters.offset = 3.7;
+        let third = Opening::new("core.opening", parameters);
+        model.openings.insert(third.id(), third);
+        let selection = model
+            .openings
+            .values()
+            .filter(|o| o.parameters.host == host)
+            .map(|o| o.id())
+            .collect();
+        let mut candidate = model.clone();
+        candidate.opening_clearances = model.equal_gap_locks(&selection, extent).unwrap();
+        candidate.settle_opening_clearances(&model).unwrap();
+        let ifc = exported(&candidate);
+        assert!(ifc.contains(";clearance=Gaps:0:"));
+        let imported = WallIfc.import(ifc.as_bytes()).unwrap();
+        assert_eq!(imported.opening_clearances, candidate.opening_clearances);
+        assert_eq!(imported.openings, candidate.openings);
+        for tamper in ["Gaps:1:", "Gaps:00:", "Gaps:999:", "Gaps:0:1:bad:"] {
+            rejected(&ifc.replacen("Gaps:0:", tamper, 1));
+        }
+    }
+}
+
+#[test]
+fn opening_alignment_ifc_uses_canonical_jamb_grid_axis_and_face_references() {
+    use os_model::{
+        AlignmentTarget as Target, OpeningAlignment, OpeningAnchor as Anchor, WallPath,
+    };
+    for (kind, typed) in [(OpeningKind::Door, false), (OpeningKind::Window, true)] {
+        for (target, tag, station) in [
+            (Target::Opening(Anchor::End), "End", 1.2),
+            (Target::Grid, "Grid", 1.2),
+            (Target::WallAxis, "Axis", 1.35),
+            (Target::LeftFace, "Left", 1.2),
+            (Target::RightFace, "Right", 1.5),
+        ] {
+            let mut m = hosted(kind, typed, DoorHinge::Start, DoorSwing::Left);
+            let host = *m.walls.keys().next().unwrap();
+            let other = *m.walls.keys().last().unwrap();
+            let follower = m
+                .openings
+                .values()
+                .find(|o| o.parameters.host == host && o.parameters.offset < 1.)
+                .unwrap()
+                .id();
+            let driver = m
+                .openings
+                .values()
+                .find(|o| o.parameters.host == other && o.parameters.offset < 1.)
+                .unwrap()
+                .id();
+            m.walls.get_mut(&host).unwrap().parameters.path = WallPath::Straight {
+                start: Point2::default(),
+                end: Point2::new(5., 0.),
+            };
+            let level = m.walls[&host].parameters.level;
+            let second = &mut m.walls.get_mut(&other).unwrap().parameters;
+            second.level = level;
+            second.path = if target.is_wall() {
+                WallPath::Straight {
+                    start: Point2::new(1.35, 3.),
+                    end: Point2::new(1.35, 8.),
+                }
+            } else {
+                WallPath::Straight {
+                    start: Point2::new(0., 3.),
+                    end: Point2::new(5., 3.),
+                }
+            };
+            let reference = match target {
+                Target::Opening(_) => driver,
+                Target::Grid => {
+                    let building = m.levels[&level].parameters.building;
+                    add_grid(&mut m, building, "A", [1.2, -2.], [1.2, 2.]);
+                    *m.grids.keys().next().unwrap()
+                }
+                _ => other,
+            };
+            let rule = OpeningAlignment {
+                anchor: Anchor::Start,
+                reference,
+                target,
+            };
+            m.openings.get_mut(&follower).unwrap().parameters.offset = station;
+            m.opening_clearances.insert(follower, rule.clearance());
+            let ifc = exported(&m);
+            let record = format!("Anchor:Start:{tag}:{reference}");
+            assert!(ifc.contains(&record));
+            let read = WallIfc.import(ifc.as_bytes()).unwrap();
+            assert_eq!(read.opening_clearances, m.opening_clearances);
+            assert_eq!(read.openings, m.openings);
+            for invalid in [
+                format!("Anchor:End:{tag}:{reference}"),
+                format!("Anchor:Start:{tag}:{}", Id::new()),
+                format!("Anchor:Center:Center:{reference}"),
+                format!("{record}:0"),
+                format!("Anchor:Middle:{tag}:{reference}"),
+            ] {
+                rejected(&ifc.replacen(&record, &invalid, 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_alignment_between_storeys_preserves_hosts_and_the_live_rule() {
+    use os_model::{AlignmentTarget, OpeningAlignment, OpeningAnchor};
+    for kind in [OpeningKind::Door, OpeningKind::Window] {
+        let mut m = hosted(kind, true, DoorHinge::Start, DoorSwing::Left);
+        let mut openings = m.openings.values().filter(|o| o.parameters.offset < 1.);
+        let (a, b) = (openings.next().unwrap(), openings.next().unwrap());
+        let (follower, reference) = (a.id(), b.id());
+        let (lower, upper) = (a.parameters.host, b.parameters.host);
+        assert_ne!(
+            m.walls[&lower].parameters.level,
+            m.walls[&upper].parameters.level
+        );
+        m.walls.get_mut(&lower).unwrap().parameters.path = m.walls[&upper].parameters.path;
+        m.opening_clearances.insert(
+            follower,
+            OpeningAlignment {
+                anchor: OpeningAnchor::End,
+                reference,
+                target: AlignmentTarget::Opening(OpeningAnchor::End),
+            }
+            .clearance(),
+        );
+        let ifc = exported(&m);
+        let imported = WallIfc.import(ifc.as_bytes()).unwrap();
+        assert_eq!(imported.opening_clearances, m.opening_clearances);
+        assert_eq!(imported.openings, m.openings);
+        for wall in [lower, upper] {
+            assert_eq!(
+                imported.walls[&wall].parameters.level,
+                m.walls[&wall].parameters.level
+            );
+        }
+        let mut moved = imported.clone();
+        moved
+            .openings
+            .get_mut(&reference)
+            .unwrap()
+            .parameters
+            .offset += 0.5;
+        assert_eq!(
+            moved.settle_opening_clearances(&imported).unwrap(),
+            [follower].into()
+        );
+        moved.validate().unwrap();
+        assert!((moved.openings[&follower].parameters.offset - 0.9).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn aligned_opening_clearance_round_trips_driver_and_rejects_forged_reference() {
+    for (kind, typed) in [(OpeningKind::Door, false), (OpeningKind::Window, true)] {
+        let mut model = hosted(kind, typed, DoorHinge::Start, DoorSwing::Left);
+        let mut openings = model.openings.values().filter(|o| o.parameters.offset < 1.);
+        let (a, b) = (openings.next().unwrap(), openings.next().unwrap());
+        let (follower, reference) = (a.id(), b.id());
+        let source = model.walls[&b.parameters.host].parameters.clone();
+        let wall = &mut model.walls.get_mut(&a.parameters.host).unwrap().parameters;
+        wall.level = source.level;
+        let tangent = source.path.tangent(0.);
+        wall.path = source
+            .path
+            .translated(Point2::new(-8. * tangent.y, 8. * tangent.x));
+        model
+            .opening_clearances
+            .insert(follower, os_model::OpeningClearance::aligned_to(reference));
+        let ifc = exported(&model);
+        let record = format!("Align:{reference}");
+        assert!(ifc.contains(&format!(";clearance={record}")));
+        let imported = WallIfc.import(ifc.as_bytes()).unwrap();
+        assert_eq!(imported.opening_clearances, model.opening_clearances);
+        assert_eq!(imported.openings, model.openings);
+        let mut moved = imported.clone();
+        moved
+            .openings
+            .get_mut(&reference)
+            .unwrap()
+            .parameters
+            .offset += 0.5;
+        assert_eq!(
+            moved.settle_opening_clearances(&imported).unwrap(),
+            [follower].into()
+        );
+        moved.validate().unwrap();
+        assert!((moved.openings[&follower].parameters.offset - 0.9).abs() < 1e-8);
+        for invalid in [
+            format!("Align:{follower}"),
+            format!("Align:{}", Id::new()),
+            format!("{record}:0"),
+            "Align:".into(),
+        ] {
+            rejected(&ifc.replacen(&record, &invalid, 1));
+        }
+    }
+}
+
+#[test]
+fn equal_clearance_round_trips_for_doors_and_windows_and_rejects_forged_offsets() {
+    for (kind, typed) in [(OpeningKind::Door, false), (OpeningKind::Window, true)] {
+        let mut model = hosted(kind, typed, DoorHinge::Start, DoorSwing::Left);
+        model.openings.retain(|_, o| o.parameters.offset < 1.);
+        for (&id, opening) in &mut model.openings {
+            let length = model.walls[&opening.parameters.host].parameters.length();
+            opening.parameters.offset = (length - 0.8) * 0.5;
+            model
+                .opening_clearances
+                .insert(id, os_model::OpeningClearance::EQUAL);
+        }
+        let ifc = exported(&model);
+        assert!(ifc.contains(";clearance=Equal:0.0"));
+        let imported = WallIfc.import(ifc.as_bytes()).unwrap();
+        assert_eq!(imported.opening_clearances, model.opening_clearances);
+        assert_eq!(imported.openings, model.openings);
+        for invalid in ["Equal:0.1", "Equal:-0.0", "Equal:0", "Start:0.1"] {
+            rejected(&ifc.replacen("Equal:0.0", invalid, 1));
+        }
+    }
+}
+
+#[test]
 fn host_end_clearance_locks_round_trip_and_follow_host_edits() {
     use os_model::{ClearanceEnd, OpeningClearance};
 
@@ -3116,7 +3352,10 @@ fn unsupported_void_fill_transforms_and_second_invalid_opening_are_atomic() {
 #[ignore = "requires OS_IFC_PYTHON pointing to Python with IfcOpenShell; independent schema/geometry gate"]
 fn independently_validate_hosted_ifc4_schema_geometry_and_identity() {
     use os_model::WindowOperation::{Casement, Fixed, PairedCasement, Sliding};
-    use os_model::{ClearanceEnd, OpeningClearance, OpeningState};
+    use os_model::{
+        AlignmentTarget as Target, ClearanceEnd, OpeningAlignment, OpeningAnchor as Anchor,
+        OpeningClearance, OpeningState,
+    };
 
     let python = std::env::var_os("OS_IFC_PYTHON").expect("set OS_IFC_PYTHON");
     let dir = std::env::temp_dir().join(format!("os-ifc-hosted-{}", Id::new()));
@@ -3351,6 +3590,135 @@ fn independently_validate_hosted_ifc4_schema_geometry_and_identity() {
                             m.opening_clearances
                                 .insert(id, OpeningClearance { end, distance });
                         }
+                    }
+                    if reversed {
+                        // Include one equal-end constraint in each reversed-host exchange.
+                        let opening = m
+                            .openings
+                            .values()
+                            .find(|o| o.parameters.offset == 2.4)
+                            .unwrap();
+                        let id = opening.id();
+                        let p = m.resolve_opening(&opening.parameters).unwrap();
+                        let length = m.walls[&p.host].parameters.length();
+                        m.openings.get_mut(&id).unwrap().parameters.offset =
+                            (length - p.width) * 0.5;
+                        m.opening_clearances.insert(id, OpeningClearance::EQUAL);
+                    } else {
+                        let host = *m.walls.keys().next().unwrap();
+                        let ids = m
+                            .openings
+                            .values()
+                            .filter(|o| o.parameters.host == host)
+                            .map(|o| o.id())
+                            .collect::<std::collections::BTreeSet<_>>();
+                        for id in &ids {
+                            m.opening_clearances.remove(id);
+                        }
+                        let before = m.clone();
+                        m.opening_clearances.extend(
+                            before
+                                .equal_gap_locks(&ids, os_model::GapExtent::WallEnds)
+                                .unwrap(),
+                        );
+                        if operation == Fixed
+                            && hinge == DoorHinge::Start
+                            && swing == DoorSwing::Left
+                            && paired_fraction.is_none()
+                        {
+                            // One opening on the opposite wall follows the last EQ member.
+                            let source = m.walls[&host].parameters.clone();
+                            let tangent = source.path.tangent(0.);
+                            let other = m.walls.values_mut().find(|w| w.id() != host).unwrap();
+                            // Keep both original storeys in typed cases. Legacy cases
+                            // exercise these same projections within a single storey.
+                            if !typed {
+                                other.parameters.level = source.level;
+                            }
+                            other.parameters.path = source
+                                .path
+                                .translated(Point2::new(-8. * tangent.y, 8. * tangent.x));
+                            let last = |on_source| {
+                                m.openings
+                                    .values()
+                                    .filter(|o| (o.parameters.host == host) == on_source)
+                                    .max_by(|a, b| {
+                                        a.parameters.offset.total_cmp(&b.parameters.offset)
+                                    })
+                                    .unwrap()
+                                    .id()
+                            };
+                            let (reference, follower) = (last(true), last(false));
+                            m.opening_clearances
+                                .insert(follower, OpeningClearance::aligned_to(reference));
+                            let first = |on_source| {
+                                m.openings
+                                    .values()
+                                    .filter(|o| (o.parameters.host == host) == on_source)
+                                    .min_by(|a, b| {
+                                        a.parameters.offset.total_cmp(&b.parameters.offset)
+                                    })
+                                    .unwrap()
+                                    .id()
+                            };
+                            let (first_reference, first_follower) = (first(true), first(false));
+                            let (target, reference) = if typed {
+                                (Target::Opening(Anchor::Start), first_reference)
+                            } else {
+                                let p = &m.openings[&first_follower].parameters;
+                                let wall = &m.walls[&p.host].parameters;
+                                let (a, b) = (
+                                    wall.path.offset_point(p.offset, -2.),
+                                    wall.path.offset_point(p.offset, 2.),
+                                );
+                                let building = m.levels[&wall.level].parameters.building;
+                                add_grid(&mut m, building, "Anchor A", [a.x, a.y], [b.x, b.y]);
+                                (Target::Grid, *m.grids.keys().next().unwrap())
+                            };
+                            m.opening_clearances.insert(
+                                first_follower,
+                                OpeningAlignment {
+                                    anchor: Anchor::Start,
+                                    reference,
+                                    target,
+                                }
+                                .clearance(),
+                            );
+                        } else if kind == OpeningKind::Door && paired_fraction.is_none() {
+                            // Place the second wall across an extension of the first.
+                            let source = m.walls[&host].parameters.clone();
+                            let other = m.walls.values_mut().find(|w| w.id() != host).unwrap();
+                            // Keep both original storeys in typed cases. Legacy cases
+                            // exercise these same projections within a single storey.
+                            if !typed {
+                                other.parameters.level = source.level;
+                            }
+                            other.parameters.path = os_model::WallPath::Straight {
+                                start: source.path.offset_point(-3., -1.25),
+                                end: source.path.offset_point(-3., 3.75),
+                            };
+                            let follower = m
+                                .openings
+                                .values()
+                                .find(|o| o.parameters.host != host && o.parameters.offset < 1.)
+                                .unwrap()
+                                .id();
+                            let target = match (hinge, swing) {
+                                (DoorHinge::Start, _) => Target::WallAxis,
+                                (_, DoorSwing::Left) => Target::LeftFace,
+                                _ => Target::RightFace,
+                            };
+                            m.opening_clearances.insert(
+                                follower,
+                                OpeningAlignment {
+                                    anchor: Anchor::Center,
+                                    reference: host,
+                                    target,
+                                }
+                                .clearance(),
+                            );
+                        }
+                        m.settle_opening_clearances(&before).unwrap();
                     }
                     let unplaced = if typed && reversed {
                         let original = m.opening_types.values().next().unwrap();
@@ -3676,7 +4044,24 @@ fn independently_validate_hosted_ifc4_schema_geometry_and_identity() {
                         let clearance = m
                             .opening_clearances
                             .get(&o.id())
-                            .map(|lock| format!("{:?}:{:?}", lock.end, lock.distance))
+                            .map(|lock| match lock.end {
+                                ClearanceEnd::AlignedTo(id) => format!("Align:{id}"),
+                                ClearanceEnd::Align(rule) => {
+                                    let target = match rule.target {
+                                        Target::Opening(Anchor::Start) => "Start",
+                                        Target::Grid => "Grid",
+                                        Target::WallAxis => "Axis",
+                                        Target::LeftFace => "Left",
+                                        Target::RightFace => "Right",
+                                        _ => panic!("unexpected independent alignment fixture"),
+                                    };
+                                    format!("Anchor:{:?}:{target}:{}", rule.anchor, rule.reference)
+                                }
+                                ClearanceEnd::EqualGaps(member) => {
+                                    format!("Gaps:{}:{}", member.index, member.count)
+                                }
+                                _ => format!("{:?}:{:?}", lock.end, lock.distance),
+                            })
                             .unwrap_or_default();
                         let grids = m
                             .grids

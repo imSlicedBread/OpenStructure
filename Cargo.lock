@@ -1824,6 +1824,7 @@ dependencies = [
  "os-render",
  "os-storage",
  "os-walls",
+ "serde",
  "serde_json",
  "tempfile",
 ]

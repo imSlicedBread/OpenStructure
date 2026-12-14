@@ -104,19 +104,7 @@ impl Draft {
     ) -> Result<Point2> {
         let raw = camera.unproject(pointer, size)?;
         let point = if snaps.enabled {
-            let query = os_render::snapping::SnapQuery {
-                camera,
-                viewport: size,
-                pointer,
-                radius_pixels: 12.0,
-                endpoints: snaps.endpoints,
-                midpoints: snaps.midpoints,
-                intersections: snaps.intersections,
-                perpendicular_from: self.base.filter(|_| snaps.perpendicular),
-                nearest: snaps.nearest,
-                axis_extensions: snaps.axis_extensions,
-                exclude_entity: Some(self.id),
-            };
+            let query = snaps.point_query(camera, size, pointer, self.base, Some(self.id));
             let excluded = BTreeSet::from([self.id]);
             drawing
                 .snap_excluding(self.context, query, &excluded)?

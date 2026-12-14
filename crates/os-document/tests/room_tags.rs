@@ -39,6 +39,49 @@ fn setup() -> (Document, RoomTag) {
     (Document::from_model(model).unwrap(), tag)
 }
 
+#[test]
+fn room_tag_area_setting_preserves_unrelated_metadata_and_rejects_unknown_values() {
+    for unknown in [false, true] {
+        let (mut doc, mut tag) = setup();
+        let id = tag.id();
+        tag.header
+            .properties
+            .insert("custom.note".into(), "example".into());
+        if unknown {
+            tag.header
+                .properties
+                .insert("core.room_tag.show_area".into(), "future".into());
+        }
+        doc.execute("Place", vec![Command::AddRoomTag(tag.clone())])
+            .unwrap();
+        doc.drain_events();
+        let history = doc.history_stats();
+        let before = doc.model().clone();
+        assert!(doc.set_room_tag_area(Id::new(), true).is_err());
+        if unknown {
+            assert!(doc.set_room_tag_area(id, true).is_err());
+        } else {
+            doc.set_room_tag_area(id, false).unwrap();
+        }
+        assert_eq!(doc.model(), &before);
+        assert_eq!(doc.history_stats(), history);
+        assert!(doc.drain_events().is_empty());
+        if !unknown {
+            doc.set_room_tag_area(id, true).unwrap();
+            assert!(
+                doc.drain_events()[0]
+                    .invalidated
+                    .contains(&tag.parameters.view)
+            );
+            doc.set_project_length_display(LengthDisplay::FeetInches)
+                .unwrap();
+            assert!(doc.drain_events()[0].invalidated.contains(&id));
+            doc.set_room_tag_area(id, false).unwrap();
+            assert_eq!(doc.model().room_tags[&id], tag);
+        }
+    }
+}
+
 fn assert_atomic_rejection(doc: &mut Document, commands: Vec<Command>) {
     doc.drain_events();
     let model = doc.model().clone();

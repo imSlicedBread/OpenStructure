@@ -1,4 +1,4 @@
-//! Fixed typography, single-rectangle tables. Every value must fit before marks are appended.
+//! Fixed typography and live schedule segments. Measure all columns before splitting rows.
 use super::*;
 use os_model::ScheduleColumnAlignment;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,16 +38,24 @@ const HELVETICA_WIDTHS: [u16; 224] = [
     278, 556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
 ];
 
+/// Width of the encoded PDF text. Unsupported characters still fail at export.
+pub(super) fn helvetica_advance_mm(text: &str, size_mm: f64) -> f64 {
+    let units: u64 = text
+        .chars()
+        .map(|ch| {
+            winansi_byte(ch).map_or(1050, |byte| {
+                u64::from(HELVETICA_WIDTHS[usize::from(byte) - 32])
+            })
+        })
+        .sum();
+    units as f64 * size_mm / 1000.0
+}
+
 fn text_x(alignment: ScheduleColumnAlignment, left: f64, width: f64, text: &str) -> f64 {
     if alignment == ScheduleColumnAlignment::Left {
         return left + PAD_MM;
     }
-    let units: u32 = text
-        .chars()
-        .filter_map(winansi_byte)
-        .map(|byte| u32::from(HELVETICA_WIDTHS[usize::from(byte) - 32]))
-        .sum();
-    let advance = f64::from(units) * TEXT_MM / 1000.0;
+    let advance = helvetica_advance_mm(text, TEXT_MM);
     match alignment {
         ScheduleColumnAlignment::Left => left + PAD_MM,
         ScheduleColumnAlignment::Center => left + (width - advance) / 2.0,
@@ -74,264 +82,414 @@ fn text_width(text: &str, context: &str) -> Result<f64> {
     Ok(text.chars().count() as f64 * TEXT_MM * 1.05)
 }
 
-struct TableLayout {
+/// One checked slice of a live schedule. Indices in the source table are preserved.
+pub struct SchedulePage<'a> {
+    table: &'a PaperTable,
+    heading: String,
+    rows: std::ops::Range<usize>,
+    footer: std::ops::Range<usize>,
     size_mm: Point2,
     widths: Vec<f64>,
     grid_width: f64,
     marks_needed: usize,
 }
 
-fn table_layout(table: &PaperTable) -> Result<TableLayout> {
+/// Paper height of a title, one header and the supplied number of data/total lines.
+pub fn schedule_height_mm(lines: usize) -> f64 {
+    TITLE_MM + ROW_MM * (1.0 + lines as f64)
+}
+
+/// Complete lines which fit below the repeated heading.
+pub fn schedule_row_capacity(height_mm: f64) -> usize {
+    ((height_mm - schedule_height_mm(0)) / ROW_MM).floor() as usize
+}
+
+/// Divide the ordered stream of body and footer rows exactly once. Custom
+/// segments have a fixed capacity except the last, which takes all excess.
+pub fn schedule_line_range(
+    lines: usize,
+    index: usize,
+    count: usize,
+    rows_per_segment: Option<u16>,
+) -> Result<std::ops::Range<usize>> {
     ensure(
-        !table.columns.is_empty() && table.columns.len() <= 8,
-        "schedule column overflow: requires 1 to 8 columns",
+        (1..=os_model::MAX_SHEETS).contains(&count)
+            && index < count
+            && rows_per_segment != Some(0)
+            && lines <= 10_000,
+        "invalid schedule segment or row count",
     )?;
+    let boundary = |i: usize| {
+        if i == count {
+            lines
+        } else if let Some(limit) = rows_per_segment {
+            (i * usize::from(limit)).min(lines)
+        } else {
+            i * (lines / count) + i.min(lines % count)
+        }
+    };
+    Ok(boundary(index)..boundary(index + 1))
+}
+
+/// Partition the complete live row stream, including footer lines. A manual
+/// break only consumes the indicated capacity. The last order takes the tail.
+pub fn schedule_segment_ranges(
+    lines: usize,
+    limits: &[Option<u16>],
+) -> Result<Vec<std::ops::Range<usize>>> {
+    let count = limits.len();
     ensure(
-        table.column_alignments.is_empty() || table.column_alignments.len() == table.columns.len(),
-        "schedule column alignment count must match the number of columns",
+        (1..=os_model::MAX_SHEETS).contains(&count) && lines <= 10_000,
+        "invalid schedule segment or row count",
     )?;
-    let row_count = table.rows.len().saturating_add(table.footer.len());
-    ensure(row_count <= 10_000, "schedule row budget exceeds 10000")?;
-    ensure(
-        table.rows.iter().all(|r| r.len() == table.columns.len()),
-        "schedule row has mismatched column count",
-    )?;
-    ensure(
-        table.spanning_rows.iter().all(|row| {
-            table
-                .rows
-                .get(*row)
-                .is_some_and(|cells| cells[1..].iter().all(String::is_empty))
-        }),
-        "invalid spanning schedule row",
-    )?;
-    ensure(
-        table.cell_backgrounds.keys().all(|&(row, column)| {
-            row < table.rows.len()
-                && column < table.columns.len()
-                && !table.spanning_rows.contains(&row)
-        }),
-        "invalid schedule cell background position",
-    )?;
-    let required_height = TITLE_MM + ROW_MM * (row_count + 1) as f64;
-    ensure(
-        !table.heading.trim().is_empty(),
-        "schedule heading is empty",
-    )?;
-    let mut spanning_width = text_width(&table.heading, "heading")?;
-    for (index, text) in table.footer.iter().enumerate() {
-        spanning_width = spanning_width.max(text_width(text, &format!("footer {}", index + 1))?);
+    if limits.iter().all(Option::is_none) {
+        return (0..count)
+            .map(|i| schedule_line_range(lines, i, count, None))
+            .collect();
     }
-    for &row in &table.spanning_rows {
-        spanning_width = spanning_width.max(text_width(
-            &table.rows[row][0],
-            &format!("row {}", row + 1),
-        )?);
+    let mut start = 0;
+    limits
+        .iter()
+        .enumerate()
+        .map(|(index, &limit)| {
+            let Some(limit @ 1..=10_000) = limit else {
+                return Err(Error::Invalid(
+                    "schedule segment limits must all be positive or all be automatic".into(),
+                ));
+            };
+            let end = if index + 1 == count {
+                lines
+            } else {
+                (start + usize::from(limit)).min(lines)
+            };
+            let range = start..end;
+            start = end;
+            Ok(range)
+        })
+        .collect()
+}
+
+impl PaperTable {
+    pub fn line_count(&self) -> usize {
+        self.rows.len().saturating_add(self.footer.len())
     }
-    spanning_width += 2.0 * PAD_MM;
-    let mut widths = Vec::with_capacity(table.columns.len());
-    for (index, column) in table.columns.iter().enumerate() {
-        let mut width = text_width(column, &format!("column {} heading", index + 1))?;
-        for (row, cells) in table.rows.iter().enumerate() {
-            if table.spanning_rows.contains(&row) {
-                continue;
-            }
-            width = width.max(text_width(
-                &cells[index],
-                &format!("row {} column {}", row + 1, index + 1),
+
+    pub fn segment(
+        &self,
+        index: usize,
+        count: usize,
+        rows_per_segment: Option<u16>,
+    ) -> Result<SchedulePage<'_>> {
+        let lines = schedule_line_range(self.line_count(), index, count, rows_per_segment)?;
+        self.layout_segment(index, count, lines)
+    }
+
+    pub fn segment_with_limits(
+        &self,
+        index: usize,
+        limits: &[Option<u16>],
+    ) -> Result<SchedulePage<'_>> {
+        let ranges = schedule_segment_ranges(self.line_count(), limits)?;
+        let lines = ranges
+            .get(index)
+            .ok_or_else(|| Error::Invalid("missing schedule segment".into()))?;
+        self.layout_segment(index, ranges.len(), lines.clone())
+    }
+
+    fn layout_segment(
+        &self,
+        index: usize,
+        count: usize,
+        lines: std::ops::Range<usize>,
+    ) -> Result<SchedulePage<'_>> {
+        let table = self;
+        let rows = lines.start.min(table.rows.len())..lines.end.min(table.rows.len());
+        let footer = lines.start.saturating_sub(table.rows.len())
+            ..lines.end.saturating_sub(table.rows.len());
+        ensure(
+            !table.columns.is_empty() && table.columns.len() <= 8,
+            "schedule column overflow: requires 1 to 8 columns",
+        )?;
+        ensure(
+            table.column_alignments.is_empty()
+                || table.column_alignments.len() == table.columns.len(),
+            "schedule column alignment count must match the number of columns",
+        )?;
+        let row_count = lines.len();
+        ensure(
+            table.rows.iter().all(|r| r.len() == table.columns.len()),
+            "schedule row has mismatched column count",
+        )?;
+        ensure(
+            table.spanning_rows.iter().all(|row| {
+                table
+                    .rows
+                    .get(*row)
+                    .is_some_and(|cells| cells[1..].iter().all(String::is_empty))
+            }),
+            "invalid spanning schedule row",
+        )?;
+        ensure(
+            table.cell_backgrounds.keys().all(|&(row, column)| {
+                row < table.rows.len()
+                    && column < table.columns.len()
+                    && !table.spanning_rows.contains(&row)
+            }),
+            "invalid schedule cell background position",
+        )?;
+        let required_height = schedule_height_mm(row_count);
+        ensure(
+            !table.heading.trim().is_empty(),
+            "schedule heading is empty",
+        )?;
+        let heading = if count == 1 {
+            table.heading.clone()
+        } else {
+            format!("{}  ({}/{count})", table.heading, index + 1)
+        };
+        // Reserve the same width even when the segment number gains a digit.
+        let mut spanning_width = text_width(&heading, "heading")?
+            + (count.ilog10() - (index + 1).ilog10()) as f64 * TEXT_MM * 1.05;
+        for (index, text) in table.footer.iter().enumerate() {
+            spanning_width =
+                spanning_width.max(text_width(text, &format!("footer {}", index + 1))?);
+        }
+        for &row in &table.spanning_rows {
+            spanning_width = spanning_width.max(text_width(
+                &table.rows[row][0],
+                &format!("row {}", row + 1),
             )?);
         }
-        widths.push(width + 2.0 * PAD_MM);
+        spanning_width += 2.0 * PAD_MM;
+        let mut widths = Vec::with_capacity(table.columns.len());
+        for (index, column) in table.columns.iter().enumerate() {
+            let mut width = text_width(column, &format!("column {} heading", index + 1))?;
+            for (row, cells) in table.rows.iter().enumerate() {
+                if table.spanning_rows.contains(&row) {
+                    continue;
+                }
+                width = width.max(text_width(
+                    &cells[index],
+                    &format!("row {} column {}", row + 1, index + 1),
+                )?);
+            }
+            widths.push(width + 2.0 * PAD_MM);
+        }
+        let grid_width: f64 = widths.iter().sum();
+        let marks_needed = 1
+            + table.columns.len() * (rows.len() + 1)
+            + row_count
+            + footer.len()
+            + 3
+            + table.columns.len()
+            + 1
+            + table.spanning_rows.range(rows.clone()).count() * (table.columns.len() - 1)
+            + table
+                .cell_backgrounds
+                .range((rows.start, 0)..(rows.end, 0))
+                .count();
+        ensure(
+            marks_needed <= MAX_SHEET_MARKS,
+            "schedule mark budget overflow",
+        )?;
+        Ok(SchedulePage {
+            table,
+            heading,
+            rows,
+            footer,
+            size_mm: Point2::new(grid_width.max(spanning_width), required_height),
+            widths,
+            grid_width,
+            marks_needed,
+        })
     }
-    let grid_width: f64 = widths.iter().sum();
-    let marks_needed = 1
-        + table.columns.len() * (table.rows.len() + 1)
-        + row_count
-        + table.footer.len()
-        + 3
-        + table.columns.len()
-        + 1
-        + table.spanning_rows.len() * (table.columns.len() - 1)
-        + table.cell_backgrounds.len();
-    ensure(
-        marks_needed <= MAX_SHEET_MARKS,
-        "schedule mark budget overflow",
-    )?;
-    Ok(TableLayout {
-        size_mm: Point2::new(grid_width.max(spanning_width), required_height),
-        widths,
-        grid_width,
-        marks_needed,
-    })
 }
 
 /// Minimum paper size in millimetres for the checked title, rows and footer.
 pub fn minimum_schedule_size(table: &PaperTable) -> Result<Point2> {
-    Ok(table_layout(table)?.size_mm)
+    Ok(table.segment(0, 1, None)?.size_mm())
 }
 
 pub fn append_schedule_table(
-    mut page: SheetPage,
+    page: SheetPage,
     rect: PaperRect,
     table: &PaperTable,
 ) -> Result<SheetPage> {
-    rect.validate()?;
-    ensure(
-        rect.max_mm.x <= page.width_mm && rect.max_mm.y <= page.height_mm,
-        "schedule table page overflow",
-    )?;
-    let TableLayout {
-        size_mm,
-        mut widths,
-        grid_width,
-        marks_needed,
-    } = table_layout(table)?;
-    let row_count = table.rows.len() + table.footer.len();
-    let width = rect.max_mm.x - rect.min_mm.x;
-    let height = rect.max_mm.y - rect.min_mm.y;
-    ensure(
-        size_mm.y <= height,
-        format!(
-            "schedule row overflow: {row_count} rows need {:.2} mm height; available {height:.2} mm",
-            size_mm.y
-        ),
-    )?;
-    ensure(
-        size_mm.x <= width,
-        format!(
-            "schedule column/heading overflow: need {:.2} mm width; available {width:.2} mm. Enlarge the table or reduce saved columns/text",
-            size_mm.x
-        ),
-    )?;
-    ensure(
-        page.marks.len().saturating_add(marks_needed) <= MAX_SHEET_MARKS,
-        "schedule mark budget overflow",
-    )?;
-    let extra = (width - grid_width) / widths.len() as f64;
-    for value in &mut widths {
-        *value += extra;
+    table.segment(0, 1, None)?.append(page, rect)
+}
+
+impl SchedulePage<'_> {
+    pub fn size_mm(&self) -> Point2 {
+        self.size_mm
     }
-    let mut marks = Vec::with_capacity(marks_needed);
-    for (&(row, column), &color) in &table.cell_backgrounds {
-        let left = rect.min_mm.x + widths[..column].iter().sum::<f64>();
-        let right = left + widths[column];
-        let top = rect.min_mm.y + TITLE_MM + (row + 1) as f64 * ROW_MM;
-        marks.push(path_mark(
-            vec![
-                Point2::new(left, top),
-                Point2::new(right, top),
-                Point2::new(right, top + ROW_MM),
-                Point2::new(left, top + ROW_MM),
-            ],
-            true,
-            None,
-            Some(color),
-            None,
-        ));
-    }
-    let mut label = |x, y, text: &str, color| -> Result<()> {
-        if !text.is_empty() {
-            push_page_text(&mut marks, Point2::new(x, y), text, TEXT_MM, color)?;
+
+    pub fn append(self, mut page: SheetPage, rect: PaperRect) -> Result<SheetPage> {
+        rect.validate()?;
+        ensure(
+            rect.max_mm.x <= page.width_mm && rect.max_mm.y <= page.height_mm,
+            "schedule table page overflow",
+        )?;
+        let Self {
+            table,
+            rows,
+            footer,
+            heading,
+            size_mm,
+            mut widths,
+            grid_width,
+            marks_needed,
+        } = self;
+        let row_count = rows.len() + footer.len();
+        let width = rect.max_mm.x - rect.min_mm.x;
+        let height = rect.max_mm.y - rect.min_mm.y;
+        ensure(
+            size_mm.y <= height,
+            format!(
+                "schedule row overflow: {row_count} rows need {:.2} mm height; available {height:.2} mm",
+                size_mm.y
+            ),
+        )?;
+        ensure(
+            size_mm.x <= width,
+            format!(
+                "schedule column/heading overflow: need {:.2} mm width; available {width:.2} mm. Enlarge the table or reduce saved columns/text",
+                size_mm.x
+            ),
+        )?;
+        ensure(
+            page.marks.len().saturating_add(marks_needed) <= MAX_SHEET_MARKS,
+            "schedule mark budget overflow",
+        )?;
+        let extra = (width - grid_width) / widths.len() as f64;
+        for value in &mut widths {
+            *value += extra;
         }
-        Ok(())
-    };
-    label(
-        rect.min_mm.x + PAD_MM,
-        rect.min_mm.y + 5.0,
-        &table.heading,
-        PaperColor::BLACK,
-    )?;
-    for (row, cells) in std::iter::once(&table.columns)
-        .chain(table.rows.iter())
-        .enumerate()
-    {
-        let mut x = rect.min_mm.x;
-        let spanning = row > 0 && table.spanning_rows.contains(&(row - 1));
-        for (index, cell) in cells.iter().enumerate() {
-            let alignment = if spanning {
-                ScheduleColumnAlignment::Left
-            } else {
-                table
-                    .column_alignments
-                    .get(index)
-                    .copied()
-                    .unwrap_or_default()
-            };
-            let color = row
-                .checked_sub(1)
-                .and_then(|row| table.cell_backgrounds.get(&(row, index)))
-                .map_or(PaperColor::BLACK, |fill| fill.contrasting_text());
-            label(
-                text_x(alignment, x, widths[index], cell),
-                rect.min_mm.y + TITLE_MM + row as f64 * ROW_MM + 4.0,
-                cell,
-                color,
-            )?;
-            x += widths[index];
+        let mut marks = Vec::with_capacity(marks_needed);
+        for (&(source, column), &color) in
+            table.cell_backgrounds.range((rows.start, 0)..(rows.end, 0))
+        {
+            let row = source - rows.start;
+            let left = rect.min_mm.x + widths[..column].iter().sum::<f64>();
+            let right = left + widths[column];
+            let top = rect.min_mm.y + TITLE_MM + (row + 1) as f64 * ROW_MM;
+            marks.push(path_mark(
+                vec![
+                    Point2::new(left, top),
+                    Point2::new(right, top),
+                    Point2::new(right, top + ROW_MM),
+                    Point2::new(left, top + ROW_MM),
+                ],
+                true,
+                None,
+                Some(color),
+                None,
+            ));
         }
-    }
-    let footer_top = rect.min_mm.y + TITLE_MM + (table.rows.len() + 1) as f64 * ROW_MM;
-    for (row, text) in table.footer.iter().enumerate() {
+        let mut label = |x, y, text: &str, color| -> Result<()> {
+            if !text.is_empty() {
+                push_page_text(&mut marks, Point2::new(x, y), text, TEXT_MM, color)?;
+            }
+            Ok(())
+        };
         label(
             rect.min_mm.x + PAD_MM,
-            footer_top + row as f64 * ROW_MM + 4.0,
-            text,
+            rect.min_mm.y + 5.0,
+            &heading,
             PaperColor::BLACK,
         )?;
-    }
-    let stroke = Some(PaperStroke {
-        color: PaperColor::BLACK,
-        width_mm: 0.18,
-        dashed: false,
-    });
-    let bottom = rect.min_mm.y + size_mm.y;
-    for y in std::iter::once(rect.min_mm.y)
-        .chain((0..=row_count + 1).map(|row| rect.min_mm.y + TITLE_MM + row as f64 * ROW_MM))
-    {
-        marks.push(path_mark(
-            vec![Point2::new(rect.min_mm.x, y), Point2::new(rect.max_mm.x, y)],
-            false,
-            stroke,
-            None,
-            None,
-        ));
-    }
-    let mut grid_runs = Vec::new();
-    let mut start = rect.min_mm.y + TITLE_MM;
-    for &row in &table.spanning_rows {
-        let top = rect.min_mm.y + TITLE_MM + (row + 1) as f64 * ROW_MM;
-        if start < top {
-            grid_runs.push((start, top));
+        for (row, cells) in std::iter::once(&table.columns)
+            .chain(table.rows[rows.clone()].iter())
+            .enumerate()
+        {
+            let mut x = rect.min_mm.x;
+            let spanning = row > 0 && table.spanning_rows.contains(&(rows.start + row - 1));
+            for (index, cell) in cells.iter().enumerate() {
+                let alignment = if spanning {
+                    ScheduleColumnAlignment::Left
+                } else {
+                    table
+                        .column_alignments
+                        .get(index)
+                        .copied()
+                        .unwrap_or_default()
+                };
+                let color = row
+                    .checked_sub(1)
+                    .and_then(|row| table.cell_backgrounds.get(&(rows.start + row, index)))
+                    .map_or(PaperColor::BLACK, |fill| fill.contrasting_text());
+                label(
+                    text_x(alignment, x, widths[index], cell),
+                    rect.min_mm.y + TITLE_MM + row as f64 * ROW_MM + 4.0,
+                    cell,
+                    color,
+                )?;
+                x += widths[index];
+            }
         }
-        start = top + ROW_MM;
-    }
-    if start < footer_top {
-        grid_runs.push((start, footer_top));
-    }
-    let border = [(rect.min_mm.y, bottom)];
-    let mut x = rect.min_mm.x;
-    for index in 0..=widths.len() {
-        let runs = if index == 0 || index == widths.len() {
-            &border[..]
-        } else {
-            grid_runs.as_slice()
-        };
-        for &(top, end) in runs {
+        let footer_top = rect.min_mm.y + TITLE_MM + (rows.len() + 1) as f64 * ROW_MM;
+        for (row, text) in table.footer[footer].iter().enumerate() {
+            label(
+                rect.min_mm.x + PAD_MM,
+                footer_top + row as f64 * ROW_MM + 4.0,
+                text,
+                PaperColor::BLACK,
+            )?;
+        }
+        let stroke = Some(PaperStroke {
+            color: PaperColor::BLACK,
+            width_mm: 0.18,
+            dashed: false,
+        });
+        let bottom = rect.min_mm.y + size_mm.y;
+        for y in std::iter::once(rect.min_mm.y)
+            .chain((0..=row_count + 1).map(|row| rect.min_mm.y + TITLE_MM + row as f64 * ROW_MM))
+        {
             marks.push(path_mark(
-                vec![Point2::new(x, top), Point2::new(x, end)],
+                vec![Point2::new(rect.min_mm.x, y), Point2::new(rect.max_mm.x, y)],
                 false,
                 stroke,
                 None,
                 None,
             ));
         }
-        if index < widths.len() {
-            x += widths[index];
+        let mut grid_runs = Vec::new();
+        let mut start = rect.min_mm.y + TITLE_MM;
+        for &source in table.spanning_rows.range(rows.clone()) {
+            let row = source - rows.start;
+            let top = rect.min_mm.y + TITLE_MM + (row + 1) as f64 * ROW_MM;
+            if start < top {
+                grid_runs.push((start, top));
+            }
+            start = top + ROW_MM;
         }
+        if start < footer_top {
+            grid_runs.push((start, footer_top));
+        }
+        let border = [(rect.min_mm.y, bottom)];
+        let mut x = rect.min_mm.x;
+        for index in 0..=widths.len() {
+            let runs = if index == 0 || index == widths.len() {
+                &border[..]
+            } else {
+                grid_runs.as_slice()
+            };
+            for &(top, end) in runs {
+                marks.push(path_mark(
+                    vec![Point2::new(x, top), Point2::new(x, end)],
+                    false,
+                    stroke,
+                    None,
+                    None,
+                ));
+            }
+            if index < widths.len() {
+                x += widths[index];
+            }
+        }
+        page.marks.extend(marks);
+        page.validate()?;
+        Ok(page)
     }
-    page.marks.extend(marks);
-    page.validate()?;
-    Ok(page)
 }
 
 #[cfg(test)]
@@ -348,6 +506,145 @@ mod tests {
             footer: vec![],
         }
     }
+
+    #[test]
+    fn independent_breaks_preserve_rows_and_put_excess_in_last_segment() {
+        let limits = [Some(3), Some(1), Some(4), Some(2)];
+        assert_eq!(
+            schedule_segment_ranges(13, &limits).unwrap(),
+            [0..3, 3..4, 4..8, 8..13]
+        );
+        assert_eq!(
+            schedule_segment_ranges(2, &limits).unwrap(),
+            [0..2, 2..2, 2..2, 2..2]
+        );
+        for len in 0..=64 {
+            for repeated in [None, Some(3)] {
+                let parts = schedule_segment_ranges(len, &[repeated; 4]).unwrap();
+                for (i, range) in parts.into_iter().enumerate() {
+                    assert_eq!(range, schedule_line_range(len, i, 4, repeated).unwrap());
+                }
+            }
+        }
+        let mut data = table();
+        data.rows = (0..7).map(|i| vec![format!("D{i}")]).collect();
+        data.footer = vec!["Subtotal".into(), "Total".into()];
+        let third = data.segment_with_limits(2, &limits).unwrap();
+        assert_eq!(third.rows, 4..7);
+        assert_eq!(third.footer, 0..1);
+        assert_eq!(data.segment_with_limits(3, &limits).unwrap().footer, 1..2);
+        for invalid in [&[][..], &[None, Some(1)], &[Some(0)], &[Some(10_001)]] {
+            assert!(data.segment_with_limits(0, invalid).is_err());
+        }
+        assert!(data.segment_with_limits(4, &limits).is_err());
+    }
+
+    #[test]
+    fn split_schedule_balances_or_limits_rows_and_never_drops_tail() {
+        for count in 1..=8 {
+            for len in 0..=80 {
+                for limit in [None, Some(1), Some(9), Some(40)] {
+                    let parts = (0..count)
+                        .map(|i| schedule_line_range(len, i, count, limit).unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        parts.iter().cloned().flatten().collect::<Vec<_>>(),
+                        (0..len).collect::<Vec<_>>()
+                    );
+                    if let Some(cap) = limit {
+                        assert!(
+                            parts[..count - 1]
+                                .iter()
+                                .all(|range| range.len() <= usize::from(cap))
+                        );
+                    } else {
+                        assert!(parts[0].len() <= parts[count - 1].len() + 1);
+                    }
+                }
+            }
+        }
+        assert_eq!(schedule_line_range(12, 2, 3, Some(3)).unwrap(), 6..12);
+        assert_eq!(schedule_row_capacity(25.99), 1);
+        assert_eq!(schedule_row_capacity(schedule_height_mm(37)), 37);
+        for args in [(0, 0, None), (1, 1, None), (0, 2, Some(0)), (0, 1001, None)] {
+            assert!(schedule_line_range(2, args.0, args.1, args.2).is_err());
+        }
+        assert!(schedule_line_range(10001, 0, 2, None).is_err());
+    }
+
+    #[test]
+    fn split_schedule_repeats_headings_preserves_width_and_rebases_spans_fills_and_footer() {
+        let mut data = table();
+        data.columns.push("Level".into());
+        data.rows = vec![
+            vec!["Very wide first floor entry".into(), "L1".into()],
+            vec!["D02".into(), "L1".into()],
+            vec!["Level 2".into(), String::new()],
+            vec!["D03".into(), "L2".into()],
+        ];
+        data.footer = vec!["Grand total 3".into()];
+        data.spanning_rows.insert(2);
+        data.cell_backgrounds.insert((3, 1), PaperColor::BLACK);
+        let first = data.segment(0, 2, Some(2)).unwrap();
+        let second = data.segment(1, 2, Some(2)).unwrap();
+        assert_eq!(first.widths, second.widths);
+        assert_eq!(first.size_mm.y, 26.);
+        assert_eq!(second.size_mm.y, 32.);
+        for (index, part) in [first, second].into_iter().enumerate() {
+            let rect = PaperRect {
+                min_mm: Point2::new(10., 10.),
+                max_mm: Point2::new(210., 42.),
+            };
+            let page = part
+                .append(SheetPage::new(230., 60., vec![]).unwrap(), rect)
+                .unwrap();
+            let labels: Vec<_> = page
+                .marks()
+                .iter()
+                .filter_map(|m| match &m.kind {
+                    PaperMarkKind::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if index == 0 {
+                assert_eq!(
+                    labels,
+                    [
+                        "Doors  (1/2)",
+                        "Name",
+                        "Level",
+                        "Very wide first floor entry",
+                        "L1",
+                        "D02",
+                        "L1"
+                    ]
+                );
+            } else {
+                assert_eq!(
+                    labels,
+                    [
+                        "Doors  (2/2)",
+                        "Name",
+                        "Level",
+                        "Level 2",
+                        "D03",
+                        "L2",
+                        "Grand total 3"
+                    ]
+                );
+                assert!(page.marks().iter().any(|m| matches!(&m.kind, PaperMarkKind::Text {color:PaperColor::WHITE, text,..} if text=="L2")));
+                assert!(page.marks().iter().any(|m| matches!(&m.kind, PaperMarkKind::Path { fill: Some(PaperColor::BLACK),points_mm,.. } if points_mm[0].y==30.)));
+                assert!(!page.marks().iter().any(|m| matches!(&m.kind, PaperMarkKind::Path {points_mm:p,..} if p.len()==2 && p[0].x==p[1].x && p[0].x>10. && p[0].x<210. && p[0].y<30. && p[1].y>24.)));
+            }
+            page.to_pdf().unwrap();
+        }
+        // A footer can itself need a continuation, with no duplicated body rows.
+        let last = data.segment(2, 3, Some(2)).unwrap();
+        assert!(last.rows.is_empty());
+        assert_eq!(last.footer, 0..1);
+        assert_eq!(last.size_mm.y, 20.);
+    }
+
     #[test]
     fn cell_fills_render_below_contrasting_text_and_reject_spanning_targets() {
         let mut table = table();

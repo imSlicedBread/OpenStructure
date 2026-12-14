@@ -179,7 +179,8 @@ fn passage_light(a: &mut Assembly, m: &Model, level: Id) -> Result<()> {
         .find(|r| r.parameters.name == "L-shaped main roof")
         .ok_or_else(|| Error::Invalid("Missing L-shaped roof".into()))?;
     let well = rectangle(0.98, 4.09, 6.18, 4.87);
-    let outer = rectangle(0.88, 3.99, 6.28, 4.97);
+    let curb_end_x = 6_280.0 / 1_000.0;
+    let outer = rectangle(0.88, 3.99, curb_end_x, 4.97);
     let mut roof = host.parameters.clone();
     roof.holes.push(well.clone());
     a.commands.push(Command::UpdateRoof {

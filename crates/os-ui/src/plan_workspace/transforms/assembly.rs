@@ -406,9 +406,22 @@ impl Draft {
     }
 
     pub(in crate::plan_workspace) fn assembly_preview(&self, point: Point2) -> Result<PlanDrawing> {
+        // Even a single reference wall can reposition a remote opening.
+        // Derive its host cut and symbol from the same solved candidate.
         ensure(
-            self.assembly.is_some(),
-            "Single walls use the existing preview",
+            self.assembly.is_some()
+                || (matches!(self.mode, Mode::Rotate | Mode::Mirror | Mode::Align)
+                    && self.original.opening_clearances.values().any(|lock| {
+                        lock.alignment().is_some_and(|reference| {
+                            reference == self.id
+                                || self
+                                    .original
+                                    .openings
+                                    .get(&reference)
+                                    .is_some_and(|o| o.parameters.host == self.id)
+                        })
+                    })),
+            "This wall has no dependent assembly preview",
         )?;
         let candidate = self.candidate(point)?;
         let mut staged = Editor::new()?;
@@ -441,19 +454,7 @@ impl Draft {
                 .filter(|o| self.ids.contains(&o.parameters.host))
                 .map(|o| o.id()),
         );
-        let query = os_render::snapping::SnapQuery {
-            camera,
-            viewport: size,
-            pointer,
-            radius_pixels: 12.,
-            endpoints: snaps.endpoints,
-            midpoints: snaps.midpoints,
-            intersections: snaps.intersections,
-            perpendicular_from: self.axis.filter(|_| snaps.perpendicular),
-            nearest: snaps.nearest,
-            axis_extensions: snaps.axis_extensions,
-            exclude_entity: None,
-        };
+        let query = snaps.point_query(camera, size, pointer, self.axis, None);
         Ok(drawing
             .snap_excluding(self.context, query, &excluded)?
             .candidate_excluding(self.context, query, &excluded)?
@@ -461,9 +462,34 @@ impl Draft {
     }
 }
 
-/// Reflection preserves endpoint identity and axial stations, and changes only
-/// instance handedness. Shared definitions, pins and lite-side inheritance stay.
+/// Reflection preserves station order but reverses the normal. An opening
+/// that follows a physical face must change sides when its reference wall
+/// is mirrored, even if the opening's own host is outside the selection.
+pub(super) fn reflected_face_locks(model: &Model, wall: Id) -> impl Iterator<Item = Command> + '_ {
+    use os_model::AlignmentTarget::{LeftFace, RightFace};
+    model
+        .opening_clearances
+        .iter()
+        .filter_map(move |(&id, lock)| {
+            let mut rule = lock.alignment_rule()?;
+            if rule.reference != wall {
+                return None;
+            }
+            rule.target = match rule.target {
+                LeftFace => RightFace,
+                RightFace => LeftFace,
+                _ => return None,
+            };
+            Some(Command::SetOpeningClearance {
+                id,
+                clearance: Some(rule.clearance()),
+            })
+        })
+}
+
+/// Keep the reference, its followers and the instance handedness in one edit.
 pub(super) fn mirror_dependents(model: &Model, id: Id, commands: &mut Vec<Command>) -> Result<()> {
+    commands.extend(reflected_face_locks(model, id));
     if let Some(mut assignment) = model.wall_type_assignments.get(&id).copied() {
         assignment.flipped = !assignment.flipped;
         commands.push(Command::AssignWallType {

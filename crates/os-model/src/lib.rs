@@ -3,7 +3,8 @@ use os_core::{Id, Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: u32 = 112;
+pub const SCHEMA_VERSION: u32 = 119;
+mod pins;
 mod project_links;
 pub use project_links::*;
 mod project_link_mapping;
@@ -98,7 +99,11 @@ mod opening_family;
 pub use opening_family::*;
 mod extensions;
 mod grids;
+mod length_display;
 mod memory;
+pub use length_display::LengthDisplay;
+mod plan_underlay;
+pub use plan_underlay::*;
 mod plans;
 pub use extensions::*;
 pub use grids::*;
@@ -770,6 +775,7 @@ impl Model {
             }
         }
         self.validate_groups(&mut ids)?;
+        self.validate_position_pins()?;
         for h in headers {
             for targets in h.relationships.values() {
                 for target in targets {
@@ -922,6 +928,12 @@ impl Model {
             }
             if let Some(perspective) = e.parameters.perspective {
                 perspective.resolve_phase(self)?;
+            }
+            if let Some(underlay) = e.parameters.plan.and_then(|plan| plan.underlay) {
+                let level = e.parameters.level.ok_or_else(|| {
+                    os_core::Error::Invalid("Underlay needs an associated plan level".into())
+                })?;
+                underlay.limits(self, level)?;
             }
             if let Some(phase) = e.parameters.plan.and_then(|plan| plan.target_phase) {
                 ensure(

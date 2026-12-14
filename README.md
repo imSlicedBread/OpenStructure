@@ -11,9 +11,9 @@ The project aims to provide a practical alternative for parametric building desi
 OpenStructure has a 13-package Rust workspace with a native egui/eframe desktop,
 typed semantic model, atomic edits and bounded snapshot undo/redo, versioned
 `.osb` storage, restricted IFC4 exchange, and a depth-buffered 3D viewport with
-matching entity selection. The current native model is schema 112, with nested
-project links, phase-aware views and saved schedules with grouping, calculations
-and conditional formatting.
+matching entity selection. The current native model is schema 119, with nested
+project links, phase-aware views, plan underlays and saved schedules with
+grouping, calculations and conditional formatting.
 
 Native authoring now includes straight and circular walls, bounded straight-wall
 joins, hosted doors and windows, floors, ceilings, roofs, stairs, columns,
@@ -45,7 +45,7 @@ The [B/C development baseline](docs/bc-baseline-audit.md) is verified on Windows
 The optional `external-plugins` build supports explicit directory installation,
 a minimal plugin manager, a bounded Wasm runtime, descriptor-driven tools,
 background commands/geometry, cancellation/stale-result protection, and staged
-project opening. Native full-model plugins require API 92/schema 112. Generic API
+project opening. Native full-model plugins require API 99/schema 119. Generic API
 2/container 2 remain unchanged. Independently built [Rust Wall](examples/rust-wall/README.md)
 and [Rust column](examples/rust-column/README.md) examples exercise authoring,
 geometry, history, native storage and missing-provider preservation without
@@ -63,7 +63,7 @@ Typed opening properties independently inherit, pin or reset dimensions.
 Selected jamb handles resize with the opposite jamb fixed, and the center grip
 moves the whole opening. Paired doors and paired casement windows support
 independent leaf and sash angle editing in plan. Drafts update the canvas preview.
-Native full-model plugins require API 92/schema 112. Generic API 2 and container 2
+Native full-model plugins require API 99/schema 119. Generic API 2 and container 2
 remain unchanged.
 Schema 35 adds independent floor/wall/ceiling project material assignments to rooms,
 live material-name-plus-code schedule cells, and subdued floor RGB fills in resolved

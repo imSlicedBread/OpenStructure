@@ -6,6 +6,11 @@ horizontal rotation in radians, scale denominator, native-wall/extension visibil
 and optional rectangular crop in view-plane metres. Existing unassigned legacy
 plans require an explicit level selection; opening the form does not guess one.
 
+**Underlay base** selects a level in the same building. **Underlay top**
+defaults to the next higher level or **Unbounded**. Choose **Look down**
+or **Look up**. The [saved reference](native-plan-underlays.md) appears
+on the plan and its sheet. Choose **No underlay** to clear it.
+
 **Apply plan settings** validates all enabled fields and submits one UpdateView
 transaction. Incomplete/nonfinite input, invalid ranges/crops/names/references and
 stale document/view drafts retain the form with an error and do not commit.

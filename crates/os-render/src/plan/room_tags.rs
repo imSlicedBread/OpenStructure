@@ -9,6 +9,7 @@ pub struct PlanRoomTag {
     /// Plan-plane metres, transformed from world XY by the snapshot producer.
     pub anchor: Point2,
     pub label: String,
+    pub shows_area: bool,
     pub diagnostic: Option<String>,
 }
 
@@ -22,7 +23,8 @@ impl PlanRoomTag {
                 && self.anchor.x.abs() <= 2e6
                 && self.anchor.y.abs() <= 2e6
                 && !self.label.is_empty()
-                && self.label.len() <= 520
+                // Two 256-byte fields plus separators and the formatted area.
+                && self.label.len() <= 576
                 && !self.label.chars().any(char::is_control)
                 && self.diagnostic.as_ref().is_none_or(|d| {
                     !d.is_empty() && d.len() <= 256 && !d.chars().any(char::is_control)

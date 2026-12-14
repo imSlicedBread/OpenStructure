@@ -1,5 +1,5 @@
 use super::*;
-use crate::sheet::{AnnotationGraphic, PaperMarkKind, PaperViewport, annotation_graphics};
+use crate::sheet::{AnnotationGraphic, PaperMarkKind, PaperViewport, annotation_graphics_in};
 
 impl PlanDrawing {
     /// A navigation-independent paper mapping, also used by native hit testing.
@@ -20,11 +20,12 @@ impl PlanDrawing {
         let bounds = context
             .annotation_crop
             .ok_or_else(|| os_core::Error::Invalid("annotation crop is disabled".into()))?;
-        annotation_graphics(
+        annotation_graphics_in(
             context,
             self,
             Self::annotation_viewport(context, center),
             bounds,
+            self.screen_units,
         )
     }
     pub fn annotation_hits(

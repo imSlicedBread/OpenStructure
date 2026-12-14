@@ -1,9 +1,12 @@
 use super::*;
 mod phase_scene;
+mod section_box;
+mod visibility;
 pub(super) use phase_scene::derive as derive_link_phase;
 #[cfg(test)]
 pub(crate) use phase_scene::tests::fixture as split_phase_fixture;
 pub(super) use phase_scene::{SplitPhaseScene, physical_wall_membership, physically_present};
+pub(super) use visibility::{SavedBox, Visibility};
 
 use os_model::SectionPhase;
 
@@ -16,6 +19,8 @@ pub(super) struct ViewportCache {
     size: [f32; 2],
     scale: f32,
     pub(super) selected: Option<Id>,
+    selected_members: BTreeSet<Id>,
+    shaded_edges: bool,
     pub(super) frame: os_render::RasterFrame,
     pub(super) texture: egui::TextureHandle,
 }
@@ -84,6 +89,10 @@ impl DesktopApp {
     }
 
     pub(super) fn sync_standalone_view(&mut self) {
+        self.model_visibility.sync(
+            &self.editor,
+            self.plans.active_sheet.is_none() && (self.plans.active.is_none() || self.plans.split),
+        );
         let doc = &self.editor.document;
         if self.standalone_phase_session != doc.session_id()
             || self.standalone_view.is_some_and(|id| {
@@ -309,11 +318,16 @@ impl DesktopApp {
                         self.standalone_view_picker(ui);
                         self.standalone_phase_picker_button(ui);
                     } else {
-                        ui.label(
-                            egui::RichText::new("Model view")
-                                .size(12.0)
-                                .color(theme::MUTED),
-                        );
+                        let title = self
+                            .inspection_title()
+                            .unwrap_or_else(|| "Model view".into());
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&title).size(12.0).color(theme::MUTED),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(title);
                     }
                 });
                 if roster_open {
@@ -322,6 +336,42 @@ impl DesktopApp {
             });
         self.refresh_split_phase_scene();
         self.refresh_project_link_layer();
+        self.model_visibility.sync(&self.editor, true);
+        let view_key = self.model_view_id();
+        self.sync_floor_cutaway(view_key);
+        if let Some(mode) = self.model_visibility.current(view_key) {
+            mode.refresh(&self.editor.document);
+        }
+        egui::TopBottomPanel::bottom("view_controls")
+            .exact_height(30.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .inner_margin(egui::Margin::symmetric(8, 3)),
+            )
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Fit model")
+                        .on_hover_text("Frame visible geometry.")
+                        .clicked()
+                    {
+                        self.fit_requested = true;
+                    }
+                    self.model_visibility_controls(ui, view_key);
+                    ui.separator();
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "Drag to orbit · Scroll to zoom · Ctrl-click to add",
+                            )
+                            .size(12.0)
+                            .color(theme::MUTED),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
         let links = self.links.layer.as_ref();
         if let Some(layer) = links.filter(|layer| !layer.diagnostics.is_empty()) {
             ui.colored_label(theme::ERROR, &layer.diagnostics[0])
@@ -395,33 +445,6 @@ impl DesktopApp {
                     );
                 });
         }
-        egui::TopBottomPanel::bottom("view_controls")
-            .exact_height(30.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .inner_margin(egui::Margin::symmetric(8, 3)),
-            )
-            .show_inside(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Fit model")
-                        .on_hover_text("Frame all walls.")
-                        .clicked()
-                    {
-                        self.fit_requested = true;
-                    }
-                    ui.separator();
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new("Drag to orbit · Scroll to zoom · Click to select")
-                                .size(12.0)
-                                .color(theme::MUTED),
-                        )
-                        .truncate(),
-                    );
-                });
-            });
         let (canvas, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
         let rect = canvas.rect;
         if rect.width() < 1.0 || rect.height() < 1.0 {
@@ -434,50 +457,84 @@ impl DesktopApp {
             egui::Sense::click_and_drag(),
         );
         painter.rect_filled(rect, 0.0, theme::CANVAS);
-        if response.dragged() {
-            let delta = ctx.input(|i| i.pointer.delta());
-            self.camera.orbit(delta.x, delta.y);
-        }
-        if response.hovered() {
-            self.camera.zoom(ctx.input(|i| i.smooth_scroll_delta.y));
-        }
+        let (mode, box_tool) = self.model_visibility.parts(view_key);
+        let shaded_edges = mode.as_ref().is_some_and(|m| m.edges);
+        let (camera, mask, fit, section) = match mode {
+            Some(mode) => (
+                &mut mode.camera,
+                Some(&mode.mask),
+                std::mem::take(&mut mode.fit),
+                mode.section.as_mut(),
+            ),
+            None => (&mut self.camera, None, false, None),
+        };
         let scene = self
             .split_phase_scene
             .as_ref()
             .map_or(&self.editor.scene, |cache| &cache.scene);
-        let visible = |id: &Id| {
-            omitted_walls == 0
-                || model
-                    .openings
-                    .get(id)
-                    .is_none_or(|opening| scene.contains_key(&opening.parameters.host))
-        };
         let scene_identity = self.split_phase_scene.as_ref().map(|cache| cache.identity);
-        let scene_is_empty =
-            !scene.keys().any(visible) && links.is_none_or(|layer| layer.scene.is_empty());
-        if self.fit_requested {
-            let filtered;
-            let scene = if omitted_walls > 0 || links.is_some_and(|layer| !layer.scene.is_empty()) {
-                filtered = scene
-                    .iter()
-                    .filter(|(id, _)| visible(id))
-                    .map(|(id, mesh)| (*id, mesh.clone()))
-                    .chain(
-                        links
-                            .into_iter()
-                            .flat_map(|layer| layer.scene.iter())
-                            .map(|(id, m)| (*id, m.clone())),
-                    )
-                    .collect::<Scene>();
-                &filtered
+        let isolated = mask.is_some_and(|m| m.isolated());
+        let temporary = mask.is_some();
+        // Links have read-only placement-qualified identities. Leave them
+        // untouched for hides and exclude the full layer for local isolation.
+        let links = links.filter(|_| !isolated);
+        let visible = || {
+            scene
+                .iter()
+                .filter(|(id, _)| {
+                    (omitted_walls == 0 || visibility::present(model, scene, id))
+                        && mask.is_none_or(|m| m.allows(**id))
+                })
+                .chain(links.into_iter().flat_map(|layer| layer.scene.iter()))
+        };
+        let scene_is_empty = visible().next().is_none();
+        let link_identity = links.map(|l| l.identity);
+        let mut captured = false;
+        let boxed = if let Some(view) = section {
+            let key = section_box::SceneKey::new(
+                *view,
+                self.editor.document.revision(),
+                scene_identity,
+                link_identity,
+                visible(),
+            );
+            let (claimed, bounds) = box_tool.input(view, key, *camera, rect, &response);
+            captured = claimed;
+            Some((key, bounds, view.grips))
+        } else {
+            *box_tool = Default::default();
+            None
+        };
+        if !captured && response.dragged() {
+            let delta = ctx.input(|i| i.pointer.delta());
+            if boxed.is_some() {
+                camera.yaw -= f64::from(delta.x) * 0.008;
+                camera.pitch = (camera.pitch + f64::from(delta.y) * 0.008)
+                    .clamp(0., std::f64::consts::FRAC_PI_2);
             } else {
-                scene
-            };
-            self.camera.fit(scene, rect.width(), rect.height());
+                camera.orbit(delta.x, delta.y);
+            }
+        }
+        if !captured && response.hovered() {
+            camera.zoom(ctx.input(|i| i.smooth_scroll_delta.y));
+        }
+        if self.fit_requested || fit {
+            if let Some((_, bounds, _)) = boxed {
+                bounds.fit(camera, rect.width(), rect.height());
+            } else {
+                camera.fit_meshes(visible().map(|(_, mesh)| mesh), rect.width(), rect.height());
+            }
             self.fit_requested = false;
         }
-        let pos = |p: os_render::ProjectedPoint| egui::pos2(rect.left() + p.x, rect.top() + p.y);
-        let project = |v| pos(self.camera.project(v, rect.width(), rect.height()));
+        let pos = |p: os_render::ProjectedPoint| {
+            let x = if boxed.is_some() {
+                section_box::screen_x(p.x, rect.width())
+            } else {
+                p.x
+            };
+            egui::pos2(rect.left() + x, rect.top() + p.y)
+        };
+        let project = |v| pos(camera.project(v, rect.width(), rect.height()));
         for i in -10..=10 {
             let i = f64::from(i);
             for (a, b) in [
@@ -509,20 +566,35 @@ impl DesktopApp {
                 egui::Stroke::new(2.0_f32, color),
             );
         }
-        let mut triangles =
-            os_render::project_scene(scene, &self.camera, rect.width(), rect.height());
-        if omitted_walls > 0 {
-            triangles.retain(|triangle| visible(&triangle.entity));
-        }
-        if let Some(layer) = links {
-            triangles.extend(os_render::project_scene(
-                &layer.scene,
-                &self.camera,
-                rect.width(),
-                rect.height(),
-            ));
-        }
-        let link_identity = links.map(|l| l.identity);
+        let mut notice = None;
+        let triangles = if let Some((key, bounds, _)) = boxed {
+            match box_tool.clipped(key, bounds, visible()) {
+                Ok(section) => {
+                    let mut items = section.project(camera, rect.width(), rect.height());
+                    for t in &mut items {
+                        for p in &mut t.points {
+                            p.x = section_box::screen_x(p.x, rect.width());
+                        }
+                    }
+                    if items.is_empty() {
+                        notice = Some("No geometry inside box".to_owned());
+                    } else if section.open_surfaces() > 0 {
+                        notice = Some(format!(
+                            "{} open meshes without cut fill",
+                            section.open_surfaces()
+                        ));
+                    }
+                    items
+                }
+                Err(err) => {
+                    notice = Some(err.to_string());
+                    Vec::new()
+                }
+            }
+        } else {
+            os_render::project_meshes(visible(), camera, rect.width(), rect.height())
+        };
+        let selected_members = visibility::members(model, &self.selected_ids);
         let size = [rect.width(), rect.height()];
         let scale = ctx.pixels_per_point();
         let document_key = (
@@ -537,6 +609,8 @@ impl DesktopApp {
                 || c.size != size
                 || c.scale != scale
                 || c.selected != self.selected
+                || c.selected_members != selected_members
+                || c.shaded_edges != shaded_edges
         });
         if changed {
             let colors = self
@@ -553,15 +627,18 @@ impl DesktopApp {
                         .map(|(id, color)| (*id, *color)),
                 )
                 .collect();
-            match os_render::RasterFrame::render_with_materials(
+            match os_render::RasterFrame::render_with_selection(
                 &triangles,
                 size,
                 scale,
-                self.selected,
+                |id| selected_members.contains(&id),
                 os_render::RasterStyle::default(),
                 &colors,
             ) {
-                Ok(frame) => {
+                Ok(mut frame) => {
+                    if shaded_edges {
+                        frame.shade_visible_edges(camera.pixels_per_metre);
+                    }
                     let pixels = frame
                         .rgba
                         .iter()
@@ -587,6 +664,8 @@ impl DesktopApp {
                         size,
                         scale,
                         selected: self.selected,
+                        selected_members,
+                        shaded_edges,
                         frame,
                         texture,
                     });
@@ -611,7 +690,26 @@ impl DesktopApp {
                 egui::Color32::WHITE,
             );
         }
-        if response.clicked()
+        if let Some((_, bounds, true)) = boxed {
+            box_tool.paint(bounds, *camera, &painter, rect, &response);
+        }
+        if let Some(message) = notice {
+            let label = painter.layout(
+                message,
+                egui::FontId::proportional(12.),
+                theme::ERROR,
+                (rect.width() - 20.).max(1.),
+            );
+            let at = rect.left_top() + egui::vec2(10., 30.);
+            painter.rect_filled(
+                egui::Rect::from_min_size(at, label.size()).expand(3.),
+                2.,
+                theme::SURFACE,
+            );
+            painter.galley(at, label, theme::ERROR);
+        }
+        if !captured
+            && response.clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let selected = self.viewport_cache.as_ref().and_then(|c| {
@@ -632,12 +730,58 @@ impl DesktopApp {
                     Ok(()),
                     &format!("Read-only linked element {entity} · link {instance}"),
                 );
+            } else if let Some(id) = selected
+                && ctx.input(|i| i.modifiers.command || i.modifiers.ctrl || i.events.iter().any(|event|
+                    matches!(event, egui::Event::PointerButton {button:egui::PointerButton::Primary, pressed:false, modifiers, ..}
+                        if modifiers.command || modifiers.ctrl)))
+            {
+                let owner = model
+                    .group_instance_for_member(id)
+                    .map_or(id, |group| group.id());
+                let mut ids = if self.project_opening_selection {BTreeSet::new()}else{self.selected_ids.clone()};
+                if !ids.remove(&owner) {
+                    ids.insert(owner);
+                }
+                self.set_selection_set(ids);
             } else {
                 self.select(selected);
             }
+            if let Some(view) = self.plans.active
+                && !self.selected_ids.is_empty()
+            {
+                self.model_visibility.picked_from_split =
+                    Some((view, self.editor.document.revision()));
+            }
             ctx.request_repaint();
         }
-        if scene_is_empty && omitted_walls == 0 {
+        if temporary {
+            painter.rect_stroke(
+                rect.shrink(1.),
+                0.,
+                egui::Stroke::new(2., theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+            let badge = match (boxed.is_some(), isolated) {
+                (true, true) => "Section box · isolate",
+                (true, false) => "Section box",
+                (false, true) => "3D isolate",
+                (false, false) => "3D hide",
+            };
+            let label = painter.layout_no_wrap(
+                badge.into(),
+                egui::FontId::proportional(12.),
+                theme::SURFACE,
+            );
+            let corner = rect.left_top() + egui::vec2(11., 6.);
+            painter.rect_filled(
+                egui::Rect::from_min_size(corner, label.size()).expand2(egui::vec2(8., 4.)),
+                2.,
+                theme::ACCENT,
+            );
+            painter.galley(corner, label, theme::SURFACE);
+        }
+        self.model_shortcuts(ctx, view_key, &response);
+        if boxed.is_none() && scene_is_empty && (omitted_walls == 0 || temporary) {
             let welcome = egui::Rect::from_center_size(
                 rect.center(),
                 egui::vec2((rect.width() - 32.0).min(390.0), 116.0),
@@ -652,7 +796,9 @@ impl DesktopApp {
             painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    if self.split_phase_scene.is_some() {
+                    if temporary {
+                        "No geometry visible in 3D\nUse Reset 3D to restore this view."
+                    } else if self.split_phase_scene.is_some() {
                         "No physically present geometry in this phase"
                     } else if self.editor.document.model().extensions.is_empty() {
                         "Start your model\n\nArchitecture / Wall\nEnter endpoints in Properties, then Create wall"

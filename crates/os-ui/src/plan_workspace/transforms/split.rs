@@ -29,8 +29,7 @@ impl Draft {
                 .path
                 .project(self.context.basis.plane_to_world(point)?)
         } else {
-            input
-                .parse()
+            crate::length_input::metres(input)
                 .map_err(|_| Error::Invalid("Enter a split station in metres".into()))?
         };
         let (start_path, end_path) = original.path.split_at(station)?;
@@ -188,6 +187,18 @@ impl Draft {
         {
             let resolved = self.original.resolve_opening(&opening.parameters)?;
             let lock = self.original.opening_clearances.get(&opening.id());
+            ensure(
+                lock.is_none_or(|lock| lock.alignment().is_none()),
+                "Unlock alignment before splitting this wall",
+            )?;
+            ensure(
+                lock.is_none_or(|lock| lock.gap_member().is_none()),
+                "Release equal spacing before splitting this wall",
+            )?;
+            ensure(
+                lock.is_none_or(|lock| lock.end != os_model::ClearanceEnd::Equal),
+                "Unlock equal end clearances before splitting this wall",
+            )?;
             if resolved.offset + resolved.width <= station - 0.001 {
                 ensure(
                     lock.is_none_or(|lock| lock.end == os_model::ClearanceEnd::Start),

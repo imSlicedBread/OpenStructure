@@ -4,12 +4,13 @@ use fittings::Fittings;
 use os_core::Error;
 
 pub(super) mod application;
+pub(super) mod craft;
 mod warehouse_floors;
 mod warehouse_yards;
 mod workrooms;
 
 pub(super) struct Detail {
-    name: &'static str,
+    pub(super) name: &'static str,
     ends: [Point2; 2],
     heights: [f64; 2],
     build: fn(&mut Assembly, &Model, Id) -> Result<()>,
@@ -64,7 +65,7 @@ impl Detail {
         let m = editor.document.model();
         ensure(
             !m.views.values().any(|v| v.parameters.name == self.name),
-            "This commercial detail is already present",
+            "This detail is already present",
         )?;
         let level = m
             .levels

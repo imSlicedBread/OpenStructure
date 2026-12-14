@@ -299,13 +299,18 @@ fn wheel_bench(a: &mut Assembly, m: &Model, level: Id) -> Result<()> {
         [0.04, 0.04, 0.128],
         &[[c.x, c.y, 0.95]],
     );
+    let rest_radius = 318.0 / 1_000.0;
     for i in 0..3 {
         let t = f64::from(i) * std::f64::consts::TAU / 3.;
         f.members(
             &format!("rim rest {}", i + 1),
             yellow,
             [0.075, 0.075, 0.16],
-            &[[c.x + 0.318 * t.cos(), c.y + 0.318 * t.sin(), 0.91]],
+            &[[
+                c.x + rest_radius * t.cos(),
+                c.y + rest_radius * t.sin(),
+                0.91,
+            ]],
         );
     }
     f.a.layer(
@@ -398,7 +403,7 @@ fn focus_room(a: &mut Assembly, m: &Model, level: Id) -> Result<()> {
         .walls
         .values()
         .filter(|w| w.parameters.level == level)
-        .map(|w| (w.id(), w.parameters.path.clone()))
+        .map(|w| (w.id(), w.parameters.path))
         .collect();
     paths.extend(
         m.room_separation_lines
@@ -406,7 +411,7 @@ fn focus_room(a: &mut Assembly, m: &Model, level: Id) -> Result<()> {
             .filter(|s| s.parameters.level == level)
             .map(|s| (s.id(), straight(s.parameters.start, s.parameters.end))),
     );
-    paths.push((host, partition.parameters.path.clone()));
+    paths.push((host, partition.parameters.path));
     a.commands.push(Command::AddWall(partition));
     let light = a.opening_type(
         "Focus room / clerestory",

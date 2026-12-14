@@ -1,0 +1,1307 @@
+{
+  "group_definitions": {},
+  "group_instances": {},
+  "text_notes": {},
+  "section_callouts": {},
+  "plan_callouts": {},
+  "schema_version": 118,
+  "project": {
+    "header": {
+      "id": "6328029c-fa3e-403c-9a81-11caeda8b07c",
+      "type_id": "core.project",
+      "schema_version": 118,
+      "properties": {},
+      "relationships": {}
+    },
+    "parameters": {
+      "name": "Stacked bays"
+    }
+  },
+  "sites": {
+    "51f9363d-7e23-4ca7-a7b6-0f5291c06098": {
+      "header": {
+        "id": "51f9363d-7e23-4ca7-a7b6-0f5291c06098",
+        "type_id": "core.site",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Site",
+        "project": "6328029c-fa3e-403c-9a81-11caeda8b07c"
+      }
+    }
+  },
+  "buildings": {
+    "58e6cb79-82df-4272-baac-aa4c1923412c": {
+      "header": {
+        "id": "58e6cb79-82df-4272-baac-aa4c1923412c",
+        "type_id": "core.building",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Building",
+        "site": "51f9363d-7e23-4ca7-a7b6-0f5291c06098"
+      }
+    }
+  },
+  "levels": {
+    "2afc1846-336e-4724-aa1d-8b14cc1c8e01": {
+      "header": {
+        "id": "2afc1846-336e-4724-aa1d-8b14cc1c8e01",
+        "type_id": "core.level",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Gallery",
+        "elevation": 3.2,
+        "building": "58e6cb79-82df-4272-baac-aa4c1923412c"
+      }
+    },
+    "a1a24ab1-830f-4539-9a15-d77086816d02": {
+      "header": {
+        "id": "a1a24ab1-830f-4539-9a15-d77086816d02",
+        "type_id": "core.level",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Ground",
+        "elevation": 0.0,
+        "building": "58e6cb79-82df-4272-baac-aa4c1923412c"
+      }
+    }
+  },
+  "walls": {
+    "11ebdb41-3341-40ec-97de-1cf936786348": {
+      "header": {
+        "id": "11ebdb41-3341-40ec-97de-1cf936786348",
+        "type_id": "org.openstructure.walls.wall",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "East",
+        "path": {
+          "kind": "Straight",
+          "start": {
+            "x": 4.4,
+            "y": -2.2
+          },
+          "end": {
+            "x": 4.4,
+            "y": 2.2
+          }
+        },
+        "thickness": 0.2,
+        "height": 3.0,
+        "level": "2afc1846-336e-4724-aa1d-8b14cc1c8e01",
+        "material": null
+      }
+    },
+    "92e735fc-47f7-4644-99e0-d8d2308550aa": {
+      "header": {
+        "id": "92e735fc-47f7-4644-99e0-d8d2308550aa",
+        "type_id": "org.openstructure.walls.wall",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Street",
+        "path": {
+          "kind": "Straight",
+          "start": {
+            "x": -4.5,
+            "y": -2.3
+          },
+          "end": {
+            "x": 4.5,
+            "y": -2.3
+          }
+        },
+        "thickness": 0.2,
+        "height": 3.0,
+        "level": "2afc1846-336e-4724-aa1d-8b14cc1c8e01",
+        "material": null
+      }
+    },
+    "995d7665-f578-419e-a09a-83cdde69a469": {
+      "header": {
+        "id": "995d7665-f578-419e-a09a-83cdde69a469",
+        "type_id": "org.openstructure.walls.wall",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "West",
+        "path": {
+          "kind": "Straight",
+          "start": {
+            "x": -4.4,
+            "y": -2.2
+          },
+          "end": {
+            "x": -4.4,
+            "y": 2.2
+          }
+        },
+        "thickness": 0.2,
+        "height": 3.0,
+        "level": "a1a24ab1-830f-4539-9a15-d77086816d02",
+        "material": null
+      }
+    },
+    "c9e7bfbb-d5b7-49f7-8243-7ac4b4ac2888": {
+      "header": {
+        "id": "c9e7bfbb-d5b7-49f7-8243-7ac4b4ac2888",
+        "type_id": "org.openstructure.walls.wall",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Courtyard",
+        "path": {
+          "kind": "Straight",
+          "start": {
+            "x": -4.5,
+            "y": 2.3
+          },
+          "end": {
+            "x": 4.5,
+            "y": 2.3
+          }
+        },
+        "thickness": 0.2,
+        "height": 3.0,
+        "level": "a1a24ab1-830f-4539-9a15-d77086816d02",
+        "material": null
+      }
+    },
+    "ce302853-ae6b-4bae-9836-7a376f0407f8": {
+      "header": {
+        "id": "ce302853-ae6b-4bae-9836-7a376f0407f8",
+        "type_id": "org.openstructure.walls.wall",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "West",
+        "path": {
+          "kind": "Straight",
+          "start": {
+            "x": -4.4,
+            "y": -2.2
+          },
+          "end": {
+            "x": -4.4,
+            "y": 2.2
+          }
+        },
+        "thickness": 0.2,
+        "height": 3.0,
+        "level": "2afc1846-336e-4724-aa1d-8b14cc1c8e01",
+        "material": null
+      }
+    },
+    "d1743af9-870a-4368-9878-fd9373dd6274": {
+      "header": {
+        "id": "d1743af9-870a-4368-9878-fd9373dd6274",
+        "type_id": "org.openstructure.walls.wall",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "East",
+        "path": {
+          "kind": "Straight",
+          "start": {
+            "x": 4.4,
+            "y": -2.2
+          },
+          "end": {
+            "x": 4.4,
+            "y": 2.2
+          }
+        },
+        "thickness": 0.2,
+        "height": 3.0,
+        "level": "a1a24ab1-830f-4539-9a15-d77086816d02",
+        "material": null
+      }
+    },
+    "e19a155b-9855-47c8-baa8-c75846d23d0a": {
+      "header": {
+        "id": "e19a155b-9855-47c8-baa8-c75846d23d0a",
+        "type_id": "org.openstructure.walls.wall",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Street",
+        "path": {
+          "kind": "Straight",
+          "start": {
+            "x": -4.5,
+            "y": -2.3
+          },
+          "end": {
+            "x": 4.5,
+            "y": -2.3
+          }
+        },
+        "thickness": 0.2,
+        "height": 3.0,
+        "level": "a1a24ab1-830f-4539-9a15-d77086816d02",
+        "material": null
+      }
+    },
+    "e1d2a8f7-6fef-4e94-af78-d8f41951b973": {
+      "header": {
+        "id": "e1d2a8f7-6fef-4e94-af78-d8f41951b973",
+        "type_id": "org.openstructure.walls.wall",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Courtyard",
+        "path": {
+          "kind": "Straight",
+          "start": {
+            "x": -4.5,
+            "y": 2.3
+          },
+          "end": {
+            "x": 4.5,
+            "y": 2.3
+          }
+        },
+        "thickness": 0.2,
+        "height": 3.0,
+        "level": "2afc1846-336e-4724-aa1d-8b14cc1c8e01",
+        "material": null
+      }
+    }
+  },
+  "wall_types": {},
+  "wall_type_assignments": {},
+  "wall_joins": {},
+  "floors": {
+    "66d99840-5e1a-41a6-a076-16dbb11817d7": {
+      "header": {
+        "id": "66d99840-5e1a-41a6-a076-16dbb11817d7",
+        "type_id": "core.floor",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Entry slab",
+        "level": "a1a24ab1-830f-4539-9a15-d77086816d02",
+        "material": null,
+        "boundary": [
+          {
+            "x": -4.5,
+            "y": -2.4
+          },
+          {
+            "x": 4.5,
+            "y": -2.4
+          },
+          {
+            "x": 4.5,
+            "y": 2.4
+          },
+          {
+            "x": -4.5,
+            "y": 2.4
+          }
+        ],
+        "holes": [],
+        "thickness": 0.2,
+        "top_offset": 0.0
+      }
+    },
+    "ed5a6deb-af3c-45d5-8556-c9263c03816c": {
+      "header": {
+        "id": "ed5a6deb-af3c-45d5-8556-c9263c03816c",
+        "type_id": "core.floor",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Gallery slab",
+        "level": "2afc1846-336e-4724-aa1d-8b14cc1c8e01",
+        "material": null,
+        "boundary": [
+          {
+            "x": -4.5,
+            "y": -2.4
+          },
+          {
+            "x": 4.5,
+            "y": -2.4
+          },
+          {
+            "x": 4.5,
+            "y": 2.4
+          },
+          {
+            "x": -4.5,
+            "y": 2.4
+          }
+        ],
+        "holes": [],
+        "thickness": 0.2,
+        "top_offset": 0.0
+      }
+    }
+  },
+  "stairs": {},
+  "ramps": {},
+  "railings": {},
+  "railing_types": {},
+  "curtain_systems": {},
+  "curtain_panel_types": {},
+  "curtain_mullion_types": {},
+  "roofs": {},
+  "ceilings": {},
+  "columns": {},
+  "casework_types": {},
+  "casework": {},
+  "openings": {
+    "00a8351f-a6ba-4210-9969-cf93f957dc44": {
+      "header": {
+        "id": "00a8351f-a6ba-4210-9969-cf93f957dc44",
+        "type_id": "core.opening",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "open_state": "Default",
+        "name": "W12",
+        "host": "92e735fc-47f7-4644-99e0-d8d2308550aa",
+        "offset": 3.7,
+        "definition": {
+          "Typed": {
+            "type_id": "aa328792-4961-49cf-a664-658ba5e7a328"
+          }
+        },
+        "width_override": null,
+        "height_override": null,
+        "sill_override": null,
+        "pane_position_override": null,
+        "lite_side_override": null,
+        "hinge": "Start",
+        "swing": "Left"
+      }
+    },
+    "44118913-154c-4a50-ac7b-7eabc1553f18": {
+      "header": {
+        "id": "44118913-154c-4a50-ac7b-7eabc1553f18",
+        "type_id": "core.opening",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "open_state": "Default",
+        "name": "W02",
+        "host": "e19a155b-9855-47c8-baa8-c75846d23d0a",
+        "offset": 6.6000000000000005,
+        "definition": {
+          "Typed": {
+            "type_id": "aa328792-4961-49cf-a664-658ba5e7a328"
+          }
+        },
+        "width_override": null,
+        "height_override": null,
+        "sill_override": null,
+        "pane_position_override": null,
+        "lite_side_override": null,
+        "hinge": "Start",
+        "swing": "Left"
+      }
+    },
+    "57cca6aa-fead-4265-b8fe-f8bc4657d9d7": {
+      "header": {
+        "id": "57cca6aa-fead-4265-b8fe-f8bc4657d9d7",
+        "type_id": "core.opening",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "open_state": "Default",
+        "name": "W13",
+        "host": "92e735fc-47f7-4644-99e0-d8d2308550aa",
+        "offset": 6.600000000000001,
+        "definition": {
+          "Typed": {
+            "type_id": "aa328792-4961-49cf-a664-658ba5e7a328"
+          }
+        },
+        "width_override": null,
+        "height_override": null,
+        "sill_override": null,
+        "pane_position_override": null,
+        "lite_side_override": null,
+        "hinge": "Start",
+        "swing": "Left"
+      }
+    },
+    "6583fbff-9200-484e-9ae8-bdd31bcde411": {
+      "header": {
+        "id": "6583fbff-9200-484e-9ae8-bdd31bcde411",
+        "type_id": "core.opening",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "open_state": "Default",
+        "name": "D01",
+        "host": "e19a155b-9855-47c8-baa8-c75846d23d0a",
+        "offset": 4.0,
+        "definition": {
+          "Typed": {
+            "type_id": "9154eaed-d358-4dc1-bda9-9004ac9dc934"
+          }
+        },
+        "width_override": null,
+        "height_override": null,
+        "sill_override": null,
+        "pane_position_override": null,
+        "lite_side_override": null,
+        "hinge": "Start",
+        "swing": "Left"
+      }
+    },
+    "74b7ea04-dc06-4bba-8b1b-484e4cfb45e5": {
+      "header": {
+        "id": "74b7ea04-dc06-4bba-8b1b-484e4cfb45e5",
+        "type_id": "core.opening",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "open_state": "Default",
+        "name": "W01",
+        "host": "e19a155b-9855-47c8-baa8-c75846d23d0a",
+        "offset": 0.8,
+        "definition": {
+          "Typed": {
+            "type_id": "aa328792-4961-49cf-a664-658ba5e7a328"
+          }
+        },
+        "width_override": null,
+        "height_override": null,
+        "sill_override": null,
+        "pane_position_override": null,
+        "lite_side_override": null,
+        "hinge": "Start",
+        "swing": "Left"
+      }
+    },
+    "c829cec0-39ad-4533-b05c-ac4c59fcf16f": {
+      "header": {
+        "id": "c829cec0-39ad-4533-b05c-ac4c59fcf16f",
+        "type_id": "core.opening",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "open_state": "Default",
+        "name": "W11",
+        "host": "92e735fc-47f7-4644-99e0-d8d2308550aa",
+        "offset": 0.7999999999999998,
+        "definition": {
+          "Typed": {
+            "type_id": "aa328792-4961-49cf-a664-658ba5e7a328"
+          }
+        },
+        "width_override": null,
+        "height_override": null,
+        "sill_override": null,
+        "pane_position_override": null,
+        "lite_side_override": null,
+        "hinge": "Start",
+        "swing": "Left"
+      }
+    }
+  },
+  "opening_marks": {
+    "00a8351f-a6ba-4210-9969-cf93f957dc44": "W12",
+    "44118913-154c-4a50-ac7b-7eabc1553f18": "W02",
+    "57cca6aa-fead-4265-b8fe-f8bc4657d9d7": "W13",
+    "6583fbff-9200-484e-9ae8-bdd31bcde411": "D01",
+    "74b7ea04-dc06-4bba-8b1b-484e4cfb45e5": "W01",
+    "c829cec0-39ad-4533-b05c-ac4c59fcf16f": "W11"
+  },
+  "opening_clearances": {
+    "00a8351f-a6ba-4210-9969-cf93f957dc44": {
+      "end": {
+        "AlignedTo": "6583fbff-9200-484e-9ae8-bdd31bcde411"
+      },
+      "distance": 0.0
+    },
+    "57cca6aa-fead-4265-b8fe-f8bc4657d9d7": {
+      "end": {
+        "Align": {
+          "anchor": "End",
+          "reference": "44118913-154c-4a50-ac7b-7eabc1553f18",
+          "target": {
+            "Opening": "End"
+          }
+        }
+      },
+      "distance": 0.0
+    },
+    "c829cec0-39ad-4533-b05c-ac4c59fcf16f": {
+      "end": {
+        "Align": {
+          "anchor": "Start",
+          "reference": "74b7ea04-dc06-4bba-8b1b-484e4cfb45e5",
+          "target": {
+            "Opening": "Start"
+          }
+        }
+      },
+      "distance": 0.0
+    }
+  },
+  "opening_types": {
+    "9154eaed-d358-4dc1-bda9-9004ac9dc934": {
+      "header": {
+        "id": "9154eaed-d358-4dc1-bda9-9004ac9dc934",
+        "type_id": "core.opening_type",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "window_operation": "Fixed",
+        "family": {
+          "version": 11,
+          "extrusions": [],
+          "door_leaves": "Single",
+          "host_cut": "Rectangular",
+          "operation": "ProfileExtrusion",
+          "profile": [
+            {
+              "x": 0.0,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 1.0
+            },
+            {
+              "x": 0.0,
+              "y": 1.0
+            }
+          ],
+          "cut_profile": [
+            {
+              "x": 0.0,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 1.0
+            },
+            {
+              "x": 0.0,
+              "y": 1.0
+            }
+          ],
+          "depth": 0.025,
+          "frame_width": 0.07,
+          "frame_depth": 0.1,
+          "panel_material": null,
+          "frame_material": null,
+          "side_lite": null
+        },
+        "name": "Entrance",
+        "kind": "Door",
+        "width": 1.0,
+        "height": 2.2,
+        "sill": 0.0,
+        "pane_position": "Center"
+      }
+    },
+    "aa328792-4961-49cf-a664-658ba5e7a328": {
+      "header": {
+        "id": "aa328792-4961-49cf-a664-658ba5e7a328",
+        "type_id": "core.opening_type",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "window_operation": {
+          "PairedCasement": {
+            "start_fraction": 0.5,
+            "mullion_width": 0.055
+          }
+        },
+        "family": {
+          "version": 11,
+          "extrusions": [],
+          "door_leaves": "Single",
+          "host_cut": "Rectangular",
+          "operation": "ProfileExtrusion",
+          "profile": [
+            {
+              "x": 0.0,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 1.0
+            },
+            {
+              "x": 0.0,
+              "y": 1.0
+            }
+          ],
+          "cut_profile": [
+            {
+              "x": 0.0,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 1.0
+            },
+            {
+              "x": 0.0,
+              "y": 1.0
+            }
+          ],
+          "depth": 0.025,
+          "frame_width": 0.07,
+          "frame_depth": 0.1,
+          "panel_material": null,
+          "frame_material": null,
+          "side_lite": null
+        },
+        "name": "Studio",
+        "kind": "Window",
+        "width": 1.6,
+        "height": 1.4,
+        "sill": 0.8,
+        "pane_position": "Center"
+      }
+    }
+  },
+  "length_parameters": {},
+  "opening_type_length_bindings": {},
+  "rooms": {},
+  "room_separation_lines": {},
+  "phases": {
+    "24fa70df-c4fe-40b6-b0dd-5bc7384903d9": {
+      "header": {
+        "id": "24fa70df-c4fe-40b6-b0dd-5bc7384903d9",
+        "type_id": "core.phase",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Existing",
+        "order": 0
+      }
+    },
+    "60f513dc-8d4e-4918-bb09-1294a6625d58": {
+      "header": {
+        "id": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+        "type_id": "core.phase",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "New Construction",
+        "order": 1
+      }
+    }
+  },
+  "element_lifecycles": {
+    "00a8351f-a6ba-4210-9969-cf93f957dc44": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "11ebdb41-3341-40ec-97de-1cf936786348": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "44118913-154c-4a50-ac7b-7eabc1553f18": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "57cca6aa-fead-4265-b8fe-f8bc4657d9d7": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "6583fbff-9200-484e-9ae8-bdd31bcde411": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "66d99840-5e1a-41a6-a076-16dbb11817d7": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "74b7ea04-dc06-4bba-8b1b-484e4cfb45e5": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "92e735fc-47f7-4644-99e0-d8d2308550aa": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "995d7665-f578-419e-a09a-83cdde69a469": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "c829cec0-39ad-4533-b05c-ac4c59fcf16f": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "c9e7bfbb-d5b7-49f7-8243-7ac4b4ac2888": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "ce302853-ae6b-4bae-9836-7a376f0407f8": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "d1743af9-870a-4368-9878-fd9373dd6274": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "e19a155b-9855-47c8-baa8-c75846d23d0a": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "e1d2a8f7-6fef-4e94-af78-d8f41951b973": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    },
+    "ed5a6deb-af3c-45d5-8556-c9263c03816c": {
+      "created_in": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+      "demolished_in": null
+    }
+  },
+  "room_tags": {},
+  "opening_tags": {
+    "3c9f953e-181f-41b3-9c14-94287a050d29": {
+      "header": {
+        "id": "3c9f953e-181f-41b3-9c14-94287a050d29",
+        "type_id": "core.opening_tag",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "view": "3facb7a3-7ae6-47fb-afb9-4edd8488bb3e",
+        "opening": "74b7ea04-dc06-4bba-8b1b-484e4cfb45e5",
+        "position": {
+          "x": -2.52,
+          "y": -0.55
+        },
+        "label_preset": "Mark"
+      }
+    },
+    "45f252f2-054a-4a10-a43c-36892a7e8d6d": {
+      "header": {
+        "id": "45f252f2-054a-4a10-a43c-36892a7e8d6d",
+        "type_id": "core.opening_tag",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "view": "1ea244c3-f279-454b-98fc-12efde6b814f",
+        "opening": "00a8351f-a6ba-4210-9969-cf93f957dc44",
+        "position": {
+          "x": 0.38,
+          "y": -0.55
+        },
+        "label_preset": "Mark"
+      }
+    },
+    "4d9873d1-cdb6-4b3b-aca5-7b313b043f26": {
+      "header": {
+        "id": "4d9873d1-cdb6-4b3b-aca5-7b313b043f26",
+        "type_id": "core.opening_tag",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "view": "1ea244c3-f279-454b-98fc-12efde6b814f",
+        "opening": "57cca6aa-fead-4265-b8fe-f8bc4657d9d7",
+        "position": {
+          "x": 3.28,
+          "y": -0.55
+        },
+        "label_preset": "Mark"
+      }
+    },
+    "57a5f5a3-4293-4ad8-b114-6003818f4cba": {
+      "header": {
+        "id": "57a5f5a3-4293-4ad8-b114-6003818f4cba",
+        "type_id": "core.opening_tag",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "view": "3facb7a3-7ae6-47fb-afb9-4edd8488bb3e",
+        "opening": "6583fbff-9200-484e-9ae8-bdd31bcde411",
+        "position": {
+          "x": 0.38,
+          "y": -0.55
+        },
+        "label_preset": "Mark"
+      }
+    },
+    "795524eb-f7b3-415f-bcb5-793d82a056f0": {
+      "header": {
+        "id": "795524eb-f7b3-415f-bcb5-793d82a056f0",
+        "type_id": "core.opening_tag",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "view": "1ea244c3-f279-454b-98fc-12efde6b814f",
+        "opening": "c829cec0-39ad-4533-b05c-ac4c59fcf16f",
+        "position": {
+          "x": -2.52,
+          "y": -0.55
+        },
+        "label_preset": "Mark"
+      }
+    },
+    "ad7ebca1-87d1-4ef4-94c7-8215ccd2e9aa": {
+      "header": {
+        "id": "ad7ebca1-87d1-4ef4-94c7-8215ccd2e9aa",
+        "type_id": "core.opening_tag",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "view": "3facb7a3-7ae6-47fb-afb9-4edd8488bb3e",
+        "opening": "44118913-154c-4a50-ac7b-7eabc1553f18",
+        "position": {
+          "x": 3.28,
+          "y": -0.55
+        },
+        "label_preset": "Mark"
+      }
+    }
+  },
+  "detail_lines": {},
+  "dimensions": {
+    "01fd6e58-2b7f-4194-b72e-8a5c098c7960": {
+      "header": {
+        "id": "01fd6e58-2b7f-4194-b72e-8a5c098c7960",
+        "type_id": "core.dimension",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "layout": "Chain",
+        "additional": [
+          {
+            "OpeningJamb": {
+              "opening": "c829cec0-39ad-4533-b05c-ac4c59fcf16f",
+              "jamb": "End"
+            }
+          },
+          {
+            "OpeningJamb": {
+              "opening": "00a8351f-a6ba-4210-9969-cf93f957dc44",
+              "jamb": "Start"
+            }
+          },
+          {
+            "OpeningJamb": {
+              "opening": "00a8351f-a6ba-4210-9969-cf93f957dc44",
+              "jamb": "End"
+            }
+          },
+          {
+            "OpeningJamb": {
+              "opening": "57cca6aa-fead-4265-b8fe-f8bc4657d9d7",
+              "jamb": "Start"
+            }
+          },
+          {
+            "OpeningJamb": {
+              "opening": "57cca6aa-fead-4265-b8fe-f8bc4657d9d7",
+              "jamb": "End"
+            }
+          },
+          {
+            "WallEndpoint": {
+              "wall": "92e735fc-47f7-4644-99e0-d8d2308550aa",
+              "endpoint": "End"
+            }
+          }
+        ],
+        "baseline_spacing_m": 0.25,
+        "view": "1ea244c3-f279-454b-98fc-12efde6b814f",
+        "first": {
+          "WallEndpoint": {
+            "wall": "92e735fc-47f7-4644-99e0-d8d2308550aa",
+            "endpoint": "Start"
+          }
+        },
+        "second": {
+          "OpeningJamb": {
+            "opening": "c829cec0-39ad-4533-b05c-ac4c59fcf16f",
+            "jamb": "Start"
+          }
+        },
+        "offset_m": -0.68,
+        "orphan_hint": {
+          "x": 0.0,
+          "y": -2.98
+        }
+      }
+    },
+    "40523064-34ce-4456-aca9-6e7cb52927af": {
+      "header": {
+        "id": "40523064-34ce-4456-aca9-6e7cb52927af",
+        "type_id": "core.dimension",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "layout": "Chain",
+        "additional": [
+          {
+            "OpeningJamb": {
+              "opening": "74b7ea04-dc06-4bba-8b1b-484e4cfb45e5",
+              "jamb": "End"
+            }
+          },
+          {
+            "OpeningJamb": {
+              "opening": "6583fbff-9200-484e-9ae8-bdd31bcde411",
+              "jamb": "Start"
+            }
+          },
+          {
+            "OpeningJamb": {
+              "opening": "6583fbff-9200-484e-9ae8-bdd31bcde411",
+              "jamb": "End"
+            }
+          },
+          {
+            "OpeningJamb": {
+              "opening": "44118913-154c-4a50-ac7b-7eabc1553f18",
+              "jamb": "Start"
+            }
+          },
+          {
+            "OpeningJamb": {
+              "opening": "44118913-154c-4a50-ac7b-7eabc1553f18",
+              "jamb": "End"
+            }
+          },
+          {
+            "WallEndpoint": {
+              "wall": "e19a155b-9855-47c8-baa8-c75846d23d0a",
+              "endpoint": "End"
+            }
+          }
+        ],
+        "baseline_spacing_m": 0.25,
+        "view": "3facb7a3-7ae6-47fb-afb9-4edd8488bb3e",
+        "first": {
+          "WallEndpoint": {
+            "wall": "e19a155b-9855-47c8-baa8-c75846d23d0a",
+            "endpoint": "Start"
+          }
+        },
+        "second": {
+          "OpeningJamb": {
+            "opening": "74b7ea04-dc06-4bba-8b1b-484e4cfb45e5",
+            "jamb": "Start"
+          }
+        },
+        "offset_m": -0.68,
+        "orphan_hint": {
+          "x": 0.0,
+          "y": -2.98
+        }
+      }
+    }
+  },
+  "grids": {},
+  "materials": {},
+  "views": {
+    "1ea244c3-f279-454b-98fc-12efde6b814f": {
+      "header": {
+        "id": "1ea244c3-f279-454b-98fc-12efde6b814f",
+        "type_id": "core.view",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Gallery",
+        "kind": "Plan",
+        "level": "2afc1846-336e-4724-aa1d-8b14cc1c8e01",
+        "settings_revision": 1,
+        "plan": {
+          "schema_version": 4,
+          "target_phase": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+          "phase_filter": "ShowAll",
+          "view_type": "FloorPlan",
+          "range": {
+            "top": 2.5,
+            "cut": 1.2,
+            "bottom": 0.0,
+            "depth": -0.15
+          },
+          "basis": {
+            "origin": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation": 0.0
+          },
+          "crop": null,
+          "scale_denominator": 75.0,
+          "visibility": {
+            "walls": true,
+            "doors": true,
+            "windows": true,
+            "ceilings": true,
+            "extensions": true
+          }
+        }
+      }
+    },
+    "3adaf74c-76c3-4524-ae0a-fb101abb14e6": {
+      "header": {
+        "id": "3adaf74c-76c3-4524-ae0a-fb101abb14e6",
+        "type_id": "core.view",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Street elevation",
+        "kind": "Facade",
+        "level": "a1a24ab1-830f-4539-9a15-d77086816d02",
+        "settings_revision": 0,
+        "plan": null,
+        "facade": {
+          "schema_version": 2,
+          "phase": {
+            "mode": "latest"
+          },
+          "origin": {
+            "x": -5.0,
+            "y": -4.0
+          },
+          "axis": {
+            "x": 1.0,
+            "y": 0.0
+          },
+          "side": "Right",
+          "marker_length": 10.0,
+          "min_station": 0.0,
+          "max_station": 10.0,
+          "bottom_elevation": -0.5,
+          "top_elevation": 6.7,
+          "near_depth": 0.0,
+          "far_depth": 2.1
+        }
+      }
+    },
+    "3facb7a3-7ae6-47fb-afb9-4edd8488bb3e": {
+      "header": {
+        "id": "3facb7a3-7ae6-47fb-afb9-4edd8488bb3e",
+        "type_id": "core.view",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "name": "Entry",
+        "kind": "Plan",
+        "level": "a1a24ab1-830f-4539-9a15-d77086816d02",
+        "settings_revision": 1,
+        "plan": {
+          "schema_version": 4,
+          "target_phase": "60f513dc-8d4e-4918-bb09-1294a6625d58",
+          "phase_filter": "ShowAll",
+          "view_type": "FloorPlan",
+          "range": {
+            "top": 2.5,
+            "cut": 1.2,
+            "bottom": 0.0,
+            "depth": -0.15
+          },
+          "basis": {
+            "origin": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation": 0.0
+          },
+          "crop": null,
+          "scale_denominator": 75.0,
+          "visibility": {
+            "walls": true,
+            "doors": true,
+            "windows": true,
+            "ceilings": true,
+            "extensions": true
+          }
+        }
+      }
+    },
+    "ada838df-775c-4bc2-994c-bd22c1dd4c7c": {
+      "header": {
+        "id": "ada838df-775c-4bc2-994c-bd22c1dd4c7c",
+        "type_id": "core.view",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "perspective": {
+          "phase": {
+            "mode": "legacy_unphased"
+          }
+        },
+        "name": "3D",
+        "kind": "Perspective",
+        "level": null,
+        "settings_revision": 0,
+        "plan": null
+      }
+    }
+  },
+  "plan_graphics_templates": {},
+  "plan_graphics": {},
+  "plan_element_graphics_overrides": {},
+  "plan_graphics_rules": {},
+  "plan_hidden_openings": {},
+  "sheets": {
+    "b3b2c482-1251-430e-b973-85c018225e03": {
+      "header": {
+        "id": "b3b2c482-1251-430e-b973-85c018225e03",
+        "type_id": "core.sheet",
+        "schema_version": 118,
+        "properties": {},
+        "relationships": {}
+      },
+      "parameters": {
+        "number": "A102",
+        "name": "Stacked bays / Street elevation",
+        "paper_size": "A3Landscape",
+        "viewports": [
+          {
+            "detail_number": "1",
+            "id": "69229651-406d-48e3-aa32-7a3deb011688",
+            "view": "3facb7a3-7ae6-47fb-afb9-4edd8488bb3e",
+            "model_center_m": {
+              "x": 0.0,
+              "y": -0.8
+            },
+            "paper_center_mm": {
+              "x": 105.0,
+              "y": 65.0
+            },
+            "width_mm": 186.0,
+            "height_mm": 106.0,
+            "scale_denominator": 75.0,
+            "title_override": null
+          },
+          {
+            "detail_number": "2",
+            "id": "4452cb5e-398e-45e3-b996-226cce4de629",
+            "view": "1ea244c3-f279-454b-98fc-12efde6b814f",
+            "model_center_m": {
+              "x": 0.0,
+              "y": -0.8
+            },
+            "paper_center_mm": {
+              "x": 105.0,
+              "y": 187.0
+            },
+            "width_mm": 186.0,
+            "height_mm": 106.0,
+            "scale_denominator": 75.0,
+            "title_override": null
+          },
+          {
+            "detail_number": "3",
+            "id": "1b983c93-8d2d-45cc-9d47-21710db9f6c6",
+            "view": "3adaf74c-76c3-4524-ae0a-fb101abb14e6",
+            "model_center_m": {
+              "x": 5.0,
+              "y": 3.1
+            },
+            "paper_center_mm": {
+              "x": 309.0,
+              "y": 126.0
+            },
+            "width_mm": 186.0,
+            "height_mm": 160.0,
+            "scale_denominator": 50.0,
+            "title_override": null
+          }
+        ],
+        "schedule_placements": []
+      }
+    }
+  },
+  "schedules": {},
+  "extensions": {},
+  "plugin_requirements": {}
+}

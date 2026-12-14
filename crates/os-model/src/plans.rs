@@ -158,6 +158,12 @@ pub struct PlanSettings {
     pub target_phase: Option<os_core::Id>,
     pub phase_filter: crate::PhaseFilter,
     pub view_type: PlanViewType,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "underlay_if_present"
+    )]
+    pub underlay: Option<crate::PlanUnderlay>,
     pub range: PlanViewRange,
     pub basis: PlanViewBasis,
     pub crop: Option<PlanViewCrop>,
@@ -175,6 +181,7 @@ impl Default for PlanSettings {
             target_phase: None,
             phase_filter: crate::PhaseFilter::ShowAll,
             view_type: PlanViewType::FloorPlan,
+            underlay: None,
             range: PlanViewRange::default(),
             basis: PlanViewBasis::default(),
             crop: None,
@@ -183,6 +190,12 @@ impl Default for PlanSettings {
             visibility: PlanVisibility::default(),
         }
     }
+}
+
+fn underlay_if_present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<crate::PlanUnderlay>, D::Error> {
+    crate::PlanUnderlay::deserialize(d).map(Some)
 }
 
 fn required_phase<'de, D: serde::Deserializer<'de>>(

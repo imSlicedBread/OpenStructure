@@ -358,6 +358,226 @@ fn wall_set_move_previews_and_commits_same_station_replacements_in_each_phase() 
 }
 
 #[test]
+fn wall_coordinates_translate_sets_with_hosted_doors_and_undo() {
+    for (size, scale) in PROFILES {
+        for copy in [false, true] {
+            let mut h = Harness::new(size, scale);
+            let mut model = h.app.editor.document.model().clone();
+            let wall = h.wall;
+            let other = add_wall(&mut model, wall, Point2::new(-1., 1.), Point2::new(1., 1.));
+            let door = legacy_door(wall);
+            let id = door.id();
+            model.openings.insert(id, door);
+            load(&mut h, model, &[wall, other]);
+            h.app.plans.split = true;
+            h.frame(vec![]);
+            let before = h.app.editor.document.model().clone();
+            let scene = h.app.editor.scene.clone();
+            let history = h.app.editor.document.history_stats();
+            if copy {
+                h.app.begin_wall_set_copy();
+            } else {
+                h.app.begin_wall_set_move();
+            }
+            xy_control(&mut h, "X,Y");
+            xy_control(&mut h, "World XY");
+            xy_text(&mut h, "0.25, 0.5");
+            xy_enter(&mut h);
+            assert_eq!(
+                h.app.plans.wall_set_move.as_ref().unwrap().gesture.start,
+                Some(Point2::new(0.25, 0.5))
+            );
+            if copy {
+                xy_control(&mut h, "ΔXY");
+                xy_text(&mut h, "0.5, -2");
+            } else {
+                xy_text(&mut h, "0.75, -1.5");
+            }
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.scene, scene);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            xy_control(&mut h, "Apply XY");
+            h.settle();
+            assert!(
+                h.app.plans.wall_set_move.is_none(),
+                "Uncommitted at {size:?} copy={copy}, status {}",
+                h.app.status
+            );
+            let after = h.app.editor.document.model().clone();
+            assert_eq!(after.openings.len(), if copy { 2 } else { 1 });
+            assert_eq!(after.walls.len(), if copy { 4 } else { 2 });
+            let moved = after
+                .openings
+                .values()
+                .find(|o| (o.id() != id) == copy)
+                .unwrap();
+            assert_eq!(
+                moved.parameters.offset,
+                before.openings[&id].parameters.offset
+            );
+            assert_point_near(
+                after.walls[&moved.parameters.host].parameters.start(),
+                Point2::new(-0.5, -2.),
+            );
+            assert!(
+                after
+                    .walls
+                    .values()
+                    .any(|w| w.parameters.start().distance(Point2::new(-0.5, -1.)) < 1e-9)
+            );
+            if copy {
+                assert_eq!(after.walls[&wall], before.walls[&wall]);
+            }
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            assert_ne!(h.app.editor.scene, scene);
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+            h.app.history(true);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &after);
+        }
+    }
+}
+
+#[test]
+fn wall_coordinates_linear_and_radial_arrays_use_exact_spacing_and_pivot() {
+    for (size, scale) in PROFILES {
+        for radial in [false, true] {
+            let mut h = Harness::new(size, scale);
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            h.app.begin_wall_assembly_array();
+            let draft = h.app.plans.wall_set_move.as_mut().unwrap();
+            draft.set_array_count(3).unwrap();
+            draft.radial_degrees = "90".into();
+            if radial {
+                xy_control(&mut h, "Radial");
+            }
+            xy_control(&mut h, "X,Y");
+            if radial {
+                xy_control(&mut h, "World XY");
+                xy_text(&mut h, "0, 2");
+            } else {
+                xy_text(&mut h, "0,0");
+                xy_control(&mut h, "Set point");
+                xy_control(&mut h, "ΔXY");
+                xy_text(&mut h, "0, 1.5");
+            }
+            assert_eq!(h.app.editor.document.model(), &before);
+            if radial {
+                xy_control(&mut h, "Apply array");
+            } else {
+                xy_enter(&mut h);
+            }
+            h.settle();
+            let after = h.app.editor.document.model();
+            assert_eq!(after.walls.len(), 3, "{}", h.app.status);
+            let starts = if radial {
+                [Point2::new(2., 1.), Point2::new(1., 4.)]
+            } else {
+                [Point2::new(-1., 1.5), Point2::new(-1., 3.)]
+            };
+            for start in starts {
+                assert!(
+                    after
+                        .walls
+                        .values()
+                        .any(|w| w.parameters.start().distance(start) < 1e-8)
+                );
+            }
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+        }
+    }
+}
+
+#[test]
+fn wall_coordinates_do_not_bypass_crop_or_fall_back_to_mouse() {
+    let mut h = Harness::new(PROFILES[1].0, PROFILES[1].1);
+    let mut model = h.app.editor.document.model().clone();
+    model
+        .views
+        .get_mut(&h.view)
+        .unwrap()
+        .parameters
+        .plan
+        .as_mut()
+        .unwrap()
+        .crop = Some(os_model::PlanViewCrop {
+        min: Point2::new(-2., -2.),
+        max: Point2::new(2., 2.),
+    });
+    let wall = h.wall;
+    load(&mut h, model, &[wall]);
+    let before = h.app.editor.document.model().clone();
+    h.app.begin_wall_set_copy();
+    xy_control(&mut h, "X,Y");
+    xy_text(&mut h, "0,0");
+    xy_enter(&mut h);
+    xy_text(&mut h, "0,3");
+    xy_enter(&mut h);
+    h.click(h.point(Point2::new(0., 0.5)));
+    assert!(h.app.plans.wall_set_move.is_some());
+    assert_eq!(h.app.editor.document.model(), &before);
+    xy_control(&mut h, "X,Y");
+    h.click(h.point(Point2::new(0., 0.5)));
+    h.settle();
+    assert_eq!(
+        h.app.editor.document.model().walls.len(),
+        2,
+        "{}",
+        h.app.status
+    );
+    h.app.history(false);
+    assert_eq!(h.app.editor.document.model(), &before);
+}
+
+#[test]
+fn wall_coordinates_invalid_array_stays_editable_and_mode_change_clears_point() {
+    let mut h = Harness::new(PROFILES[0].0, PROFILES[0].1);
+    let before = h.app.editor.document.model().clone();
+    let history = h.app.editor.document.history_stats();
+    h.app.begin_wall_assembly_array();
+    xy_control(&mut h, "X,Y");
+    xy_text(&mut h, "0,0");
+    xy_enter(&mut h);
+    xy_control(&mut h, "ΔXY");
+    xy_text(&mut h, "0,");
+    xy_enter(&mut h);
+    assert!(
+        h.app
+            .plans
+            .wall_set_move
+            .as_ref()
+            .unwrap()
+            .gesture
+            .start
+            .is_some()
+    );
+    xy_control(&mut h, "Radial");
+    let draft = h.app.plans.wall_set_move.as_ref().unwrap();
+    assert!(draft.radial && draft.gesture.start.is_none() && !draft.gesture.uses_coordinates());
+    xy_control(&mut h, "X,Y");
+    xy_text(&mut h, "0,0");
+    h.app.plans.wall_set_move.as_mut().unwrap().radial_degrees = "0".into();
+    xy_enter(&mut h);
+    assert!(h.app.plans.wall_set_move.is_some());
+    h.frame(vec![escape()]);
+    assert!(h.app.plans.wall_set_move.is_none());
+    assert_eq!(h.app.editor.document.model(), &before);
+    assert_eq!(h.app.editor.document.history_stats(), history);
+}
+
+#[test]
 fn wall_set_move_exact_metric_vector_and_join_atomicity() {
     let mut h = Harness::new(PROFILES[0].0, PROFILES[0].1);
     let mut model = h.app.editor.document.model().clone();
@@ -681,6 +901,9 @@ fn wall_set_move_snaps_to_other_entities_but_excludes_the_selected_set() {
             midpoints: false,
             nearest: false,
             axis_extensions: false,
+            tangents: false,
+            centers: false,
+            quadrants: false,
         };
         let screen_point = |world: Point2| {
             let plane = context.basis.world_to_plane(world).unwrap();

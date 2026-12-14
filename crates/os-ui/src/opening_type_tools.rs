@@ -156,9 +156,7 @@ impl OpeningTypeDraft {
 
     fn parameters(&self) -> Result<OpeningTypeParams> {
         let parse = |index: usize| {
-            self.values[index]
-                .trim()
-                .parse::<f64>()
+            crate::length_input::metres(&self.values[index])
                 .map_err(|_| Error::Invalid(format!("{} needs a number", TYPE_FIELDS[index])))
         };
         Ok(OpeningTypeParams {
@@ -561,13 +559,13 @@ impl DesktopApp {
                     }
                 });
                 if let os_model::DoorLeaves::Paired { active_fraction } = draft.family.door_leaves
-                    && let Ok(width) = draft.values[0].parse::<f64>()
+                    && let Ok(width) = crate::length_input::metres(&draft.values[0])
                     && let Ok((start, end)) = draft.family.primary_interval(width)
                 {
                     let mut active_width = (end - start) * active_fraction;
                     ui.horizontal(|ui| {
                         ui.label("Active leaf width (m)");
-                        if ui.add(egui::DragValue::new(&mut active_width).speed(0.001)).changed() {
+                        if ui.add(crate::length_input::drag(&mut active_width).speed(0.001)).changed() {
                             draft.family.door_leaves = os_model::DoorLeaves::Paired { active_fraction: active_width / (end - start) };
                         }
                         if ui.button("Equal leaves").clicked() {
@@ -597,7 +595,7 @@ impl DesktopApp {
                         ui.label("Start sash width fraction");
                         ui.add(egui::DragValue::new(start_fraction).speed(0.01).range(0.01..=0.99));
                         ui.label("Center mullion (m)");
-                        ui.add(egui::DragValue::new(mullion_width).speed(0.001).range(0.001..=0.3));
+                        ui.add(crate::length_input::drag(mullion_width).speed(0.001).range(0.001..=0.3));
                     });
                 }
                 ui.small("Paired casements require rectangular profiles on straight hosts. Edit each sash angle in instance Properties or Adjust opening pose.");

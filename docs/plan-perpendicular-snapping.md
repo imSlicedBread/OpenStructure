@@ -1,5 +1,9 @@
 # Perpendicular snapping from a gesture anchor
 
+[Circular wall snapping](plan-snap-controls.md) also checks both radial
+directions from the anchor against the signed sweep. **SP** requests this
+mode for one anchored wall point.
+
 2026-09-12: the shared snap query accepts an optional finite view-plane anchor.
 For each semantic segment it projects the anchor onto the supporting line and
 offers the foot only when it lies within that finite segment, inside the crop,
@@ -11,8 +15,8 @@ The target retains entity UUID and feature key. The anchor is part of query
 identity, so changing it invalidates an earlier result. Unit-direction/local
 arithmetic avoids squared world coordinates; nonfinite anchors/projection
 arithmetic reject the query. Work is linear in the existing bounded scene.
-Priority is endpoint, intersection, perpendicular, midpoint, grid-axis nearest,
-then ordinary nearest. This is acquisition, not an associative constraint.
+Perpendicular follows endpoint and intersection in the default priority.
+The resulting point creates no persistent constraint.
 
 The wall tool supplies its current start/base/fixed endpoint as the anchor.
 The Snaps menu exposes **Perpendicular from anchor**, enabled by default and
@@ -30,6 +34,6 @@ Exact numeric input remains authoritative. The setting is session-only.
 - Full all-feature offline workspace tests, strict Clippy, formatting and default
   workspace build pass.
 
-Native-window inspection, curves, inferred anchors before the first click,
+Native-window inspection, noncircular curves, inferred anchors before the first click,
 independent plugin snap contributions and persistent geometric constraints
 remain open. D and the production snapping group are not complete.

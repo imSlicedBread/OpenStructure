@@ -20,6 +20,12 @@ pub(crate) struct Dimension {
     pub end: bool,
     pub reference: Reference,
     pub distance: f64,
+    equal: bool,
+    series: bool,
+    driven: bool,
+    aligned: bool,
+    anchor_gaps: Option<u16>,
+    equal_gap: f64,
     station: f64,
     witnesses: [egui::Pos2; 2],
     points: [egui::Pos2; 2],
@@ -29,6 +35,7 @@ pub(crate) struct Dimension {
 
 pub(crate) struct Draft {
     pub lock_endpoint: bool,
+    keep_centered: bool,
     was_locked: bool,
     snapshot: OpeningRehost,
     dimension: Dimension,
@@ -41,7 +48,7 @@ pub(crate) struct Draft {
     focus: bool,
 }
 
-fn project(
+pub(crate) fn project(
     point: Point2,
     context: PlanContext,
     camera: PlanCamera,
@@ -196,6 +203,11 @@ fn screen_fits(
         .is_ok_and(|p| project(p, context, camera, canvas).is_some())
 }
 
+enum Subject<'a> {
+    Selected(Id),
+    Preview(&'a ResolvedOpening, &'a [PlanLine]),
+}
+
 pub(crate) fn dimensions(
     editor: &Editor,
     id: Id,
@@ -204,11 +216,55 @@ pub(crate) fn dimensions(
     camera: PlanCamera,
     canvas: egui::Rect,
 ) -> Vec<Dimension> {
+    layout(
+        editor,
+        Subject::Selected(id),
+        drawing,
+        context,
+        camera,
+        canvas,
+    )
+}
+
+pub(crate) fn preview_dimensions(
+    editor: &Editor,
+    opening: &ResolvedOpening,
+    symbol: &[PlanLine],
+    drawing: &PlanDrawing,
+    context: PlanContext,
+    camera: PlanCamera,
+    canvas: egui::Rect,
+) -> Vec<Dimension> {
+    layout(
+        editor,
+        Subject::Preview(opening, symbol),
+        drawing,
+        context,
+        camera,
+        canvas,
+    )
+}
+
+fn layout(
+    editor: &Editor,
+    subject: Subject<'_>,
+    drawing: &PlanDrawing,
+    context: PlanContext,
+    camera: PlanCamera,
+    canvas: egui::Rect,
+) -> Vec<Dimension> {
     let derive = || -> Option<Vec<Dimension>> {
         let model = editor.document.model();
-        let p = model
-            .resolve_opening(&model.openings.get(&id)?.parameters)
-            .ok()?;
+        let resolved;
+        let (id, p, extra) = match subject {
+            Subject::Selected(id) => {
+                resolved = model
+                    .resolve_opening(&model.openings.get(&id)?.parameters)
+                    .ok()?;
+                (id, &resolved, &[][..])
+            }
+            Subject::Preview(p, symbol) => (symbol.first()?.entity, p, symbol),
+        };
         let wall = &model.resolve_wall(p.host).ok()?.parameters;
         if !context.show_walls || model.views[&context.view_id].parameters.level != Some(wall.level)
         {
@@ -216,7 +272,7 @@ pub(crate) fn dimensions(
         }
         let lines = drawing.provider_lines(context).ok()?;
         let mut by_entity = std::collections::BTreeMap::<Id, Vec<&PlanLine>>::new();
-        for line in lines {
+        for line in lines.iter().chain(extra) {
             by_entity.entry(line.entity).or_default().push(line);
         }
         let jamb_lines = |id| by_entity.get(&id).map(Vec::as_slice).unwrap_or_default();
@@ -239,7 +295,12 @@ pub(crate) fn dimensions(
                 canvas,
             )?
         };
-        let flips = flip_rects(editor, id, drawing, context, camera, canvas).unwrap_or_default();
+        let flips = match subject {
+            Subject::Selected(_) => {
+                flip_rects(editor, id, drawing, context, camera, canvas).unwrap_or_default()
+            }
+            Subject::Preview(..) => Vec::new(),
+        };
         let mut result = Vec::new();
         for side in [false, true] {
             let selected_station = stations[usize::from(side)];
@@ -337,10 +398,72 @@ pub(crate) fn dimensions(
             let Some((points, rect, graphic)) = layout else {
                 continue;
             };
+            // Label only actual consecutive references. A hidden intervening
+            // jamb or an unrelated opening must never masquerade as an EQ gap.
+            let member = model
+                .opening_clearances
+                .get(&id)
+                .and_then(|lock| lock.gap_member());
+            let series = member.is_some_and(|member| {
+                let outer = if side {
+                    member.index + 1 == member.count
+                } else {
+                    member.index == 0
+                };
+                match reference {
+                    Reference::Endpoint(_) => outer && member.anchors.is_none(),
+                    Reference::Jamb(other, _) if outer => member
+                        .anchors
+                        .is_some_and(|anchors| anchors[usize::from(side)] == other),
+                    Reference::Jamb(other, _) => model
+                        .opening_clearances
+                        .get(&other)
+                        .and_then(|c| c.gap_member())
+                        .is_some_and(|next| {
+                            next.anchors == member.anchors
+                                && next.index
+                                    == if side {
+                                        member.index + 1
+                                    } else {
+                                        member.index - 1
+                                    }
+                        }),
+                }
+            });
+            let anchor_gaps = match reference {
+                Reference::Jamb(other, _) => model
+                    .opening_clearances
+                    .get(&other)
+                    .and_then(|c| c.gap_member())
+                    .filter(|next| {
+                        next.anchors.is_some_and(|[first, last]| {
+                            if side {
+                                first == id && next.index == 0
+                            } else {
+                                last == id && next.index + 1 == next.count
+                            }
+                        })
+                    })
+                    .map(|next| next.count + 1),
+                Reference::Endpoint(_) => None,
+            };
             result.push(Dimension {
                 end: side,
+                series: series || anchor_gaps.is_some(),
+                driven: member.is_some(),
+                aligned: model
+                    .opening_clearances
+                    .get(&id)
+                    .is_some_and(|lock| lock.alignment().is_some()),
+                anchor_gaps,
                 reference,
                 distance: (selected_station - station).abs(),
+                equal_gap: os_model::OpeningClearance::EQUAL
+                    .offset(wall.length(), p.width)
+                    .ok()?,
+                equal: matches!(reference, Reference::Endpoint(_))
+                    && model.opening_clearances.get(&id)
+                        == Some(&os_model::OpeningClearance::EQUAL),
                 station,
                 witnesses: [source, target],
                 points,
@@ -375,12 +498,10 @@ impl Draft {
             self.current(editor, view, selected, drawing),
             "Opening spacing is stale",
         )?;
-        let distance = if self.was_locked && !self.lock_endpoint {
+        let distance = if self.keep_centered || (self.was_locked && !self.lock_endpoint) {
             self.dimension.distance
         } else {
-            self.value
-                .trim()
-                .parse::<f64>()
+            crate::length_input::metres(&self.value)
                 .map_err(|_| Error::Invalid("Enter a distance in metres".into()))?
         };
         ensure(
@@ -399,6 +520,17 @@ impl Draft {
         .find(|d| d.end == self.dimension.end && d.reference == self.dimension.reference)
         .ok_or_else(|| Error::Invalid("Spacing reference changed".into()))?;
         let model = editor.document.model();
+        ensure(
+            !dimension.aligned,
+            "Unlock alignment in opening properties before changing this gap",
+        )?;
+        ensure(
+            model
+                .opening_clearances
+                .get(&self.snapshot.id)
+                .is_none_or(|c| c.gap_member().is_none()),
+            "Release equal spacing in opening properties before changing this gap",
+        )?;
         if let Reference::Endpoint(end) = dimension.reference {
             let end = if end {
                 os_model::ClearanceEnd::End
@@ -406,12 +538,19 @@ impl Draft {
                 os_model::ClearanceEnd::Start
             };
             let existing = model.opening_clearances.get(&self.snapshot.id);
-            let command = if self.lock_endpoint {
+            let command = if self.keep_centered {
+                Some(Command::SetOpeningClearance {
+                    id: self.snapshot.id,
+                    clearance: Some(os_model::OpeningClearance::EQUAL),
+                })
+            } else if self.lock_endpoint {
                 Some(Command::SetOpeningClearance {
                     id: self.snapshot.id,
                     clearance: Some(os_model::OpeningClearance { end, distance }),
                 })
-            } else if existing.is_some_and(|lock| lock.end == end) {
+            } else if existing
+                .is_some_and(|lock| lock.end == end || lock.end == os_model::ClearanceEnd::Equal)
+            {
                 Some(Command::SetOpeningClearance {
                     id: self.snapshot.id,
                     clearance: None,
@@ -436,7 +575,12 @@ impl Draft {
         if distance == dimension.distance {
             return Ok(());
         }
-        parameters.offset = if dimension.end {
+        parameters.offset = if let Some(gaps) = dimension.anchor_gaps {
+            // The facing jamb moves with the anchor. Vary the span by the
+            // requested change times the number of equal gaps, in host order.
+            let delta = f64::from(gaps) * (distance - dimension.distance);
+            parameters.offset + if dimension.end { -delta } else { delta }
+        } else if dimension.end {
             dimension.station - distance - width
         } else {
             dimension.station + distance
@@ -450,7 +594,21 @@ impl Draft {
             .get_mut(&self.snapshot.id)
             .unwrap()
             .parameters = parameters.clone();
+        candidate.settle_opening_clearances(model)?;
         candidate.validate()?;
+        if let Reference::Jamb(other, jamb_end) = dimension.reference {
+            let other = candidate.resolve_opening(&candidate.openings[&other].parameters)?;
+            let target = other.offset + if jamb_end { other.width } else { 0. };
+            let actual = if dimension.end {
+                target - parameters.offset - width
+            } else {
+                parameters.offset - target
+            };
+            ensure(
+                (actual - distance).abs() <= 1e-8,
+                "Spacing reference moved. Edit a visible EQ gap at its anchor",
+            )?;
+        }
         validate_host_mesh(&candidate, parameters.host)?;
         panel_mesh(&candidate, self.snapshot.id)?;
         editor.command(
@@ -525,25 +683,26 @@ pub(crate) fn input(
         && ui.rect_contains_pointer(dimension.rect)
         && let Ok(snapshot) = OpeningRehost::begin(editor, Some(context.view_id), selected, drawing)
     {
+        let lock_endpoint = match dimension.reference {
+            Reference::Endpoint(end) => {
+                let expected = if end {
+                    os_model::ClearanceEnd::End
+                } else {
+                    os_model::ClearanceEnd::Start
+                };
+                editor
+                    .document
+                    .model()
+                    .opening_clearances
+                    .get(&snapshot.id)
+                    .is_some_and(|c| c.end == expected)
+            }
+            Reference::Jamb(..) => false,
+        };
         *draft = Some(Draft {
-            was_locked: match dimension.reference {
-                Reference::Endpoint(end) => editor
-                    .document
-                    .model()
-                    .opening_clearances
-                    .get(&snapshot.id)
-                    .is_some_and(|c| (c.end == os_model::ClearanceEnd::End) == end),
-                Reference::Jamb(..) => false,
-            },
-            lock_endpoint: match dimension.reference {
-                Reference::Endpoint(end) => editor
-                    .document
-                    .model()
-                    .opening_clearances
-                    .get(&snapshot.id)
-                    .is_some_and(|c| (c.end == os_model::ClearanceEnd::End) == end),
-                Reference::Jamb(..) => false,
-            },
+            was_locked: lock_endpoint || dimension.equal,
+            lock_endpoint,
+            keep_centered: dimension.equal,
             snapshot,
             dimension: dimension.clone(),
             camera,
@@ -572,12 +731,9 @@ pub(crate) fn input(
     (controls, owned || *claimed || draft.is_some())
 }
 
-pub(crate) fn paint(
-    ui: &egui::Ui,
-    painter: &egui::Painter,
-    controls: &[Dimension],
-    draft: &mut Option<Draft>,
-) -> bool {
+/// Preview rows have no edit targets. Selection opts into hits separately.
+pub(crate) fn paint_rows(painter: &egui::Painter, controls: &[Dimension]) {
+    let units = crate::plan_units::get(painter.ctx());
     for d in controls {
         for (source, target) in d.witnesses.into_iter().zip(d.points) {
             painter.line_segment([source, target], egui::Stroke::new(1., theme::ACCENT));
@@ -600,19 +756,37 @@ pub(crate) fn paint(
             );
         }
         painter.rect_filled(d.rect, 3., theme::CANVAS);
-        painter.text(
-            d.rect.center(),
-            egui::Align2::CENTER_CENTER,
-            match d.graphic {
-                Graphic::Straight => format!("{:.3} m", d.distance),
-                Graphic::Arc(_) => format!("Arc {:.3} m", d.distance),
-            },
-            egui::FontId::proportional(12.),
-            theme::ACCENT,
-        );
-        if ui.rect_contains_pointer(d.rect) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let prefix = if d.equal || d.series { "EQ " } else { "" };
+        let arc = if matches!(d.graphic, Graphic::Arc(_)) {
+            "Arc "
+        } else {
+            ""
+        };
+        let text = format!("{prefix}{arc}{}", units.length(d.distance));
+        let layout = |size| {
+            painter.layout_no_wrap(
+                text.clone(),
+                egui::FontId::proportional(size),
+                theme::ACCENT,
+            )
+        };
+        let mut label = layout(12.);
+        if label.size().x > d.rect.width() - 4. {
+            label = layout(12. * (d.rect.width() - 4.) / label.size().x);
         }
+        painter.galley(d.rect.center() - label.size() * 0.5, label, theme::ACCENT);
+    }
+}
+
+pub(crate) fn paint(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    controls: &[Dimension],
+    draft: &mut Option<Draft>,
+) -> bool {
+    paint_rows(painter, controls);
+    if controls.iter().any(|d| ui.rect_contains_pointer(d.rect)) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let mut commit = false;
     if let Some(d) = draft.as_mut().filter(|d| d.editing) {
@@ -627,20 +801,50 @@ pub(crate) fn paint(
                         (Graphic::Straight, true) => "Clear spacing to End (m)",
                         (Graphic::Straight, false) => "Clear spacing to Start (m)",
                     });
-                    let unlocking = d.was_locked && !d.lock_endpoint;
-                    let response = ui.add_enabled(!unlocking,
-                        egui::TextEdit::singleline(&mut d.value)
+                    if d.dimension.driven || d.dimension.aligned {
+                        let prefix = if d.dimension.series { "EQ · " } else { "" };
+                        ui.label(format!("{prefix}{}",crate::plan_units::get(ui.ctx()).length(d.dimension.distance)));
+                        ui.small(if d.dimension.aligned {
+                            "Unlock alignment in opening properties to edit this gap."
+                        } else {
+                            "Release equal spacing in opening properties to edit this gap."
+                        });
+                        ui.label("Escape closes");
+                        return;
+                    }
+                    let unlocking = d.was_locked && !d.lock_endpoint && !d.keep_centered;
+                    let mut display;
+                    let value = if d.keep_centered || unlocking {
+                        let gap = if d.keep_centered { d.dimension.equal_gap } else { d.dimension.distance };
+                        display = format!("{gap:.3}");
+                        &mut display
+                    } else {
+                        &mut d.value
+                    };
+                    let response = ui.add_enabled(!unlocking && !d.keep_centered,
+                        egui::TextEdit::singleline(value)
                             .desired_width(150.)
                             .char_limit(64),
                     );
                     if unlocking { ui.small("Unlock keeps the current position."); }
                     match d.dimension.reference {
                         Reference::Endpoint(end) => {
-                            ui.checkbox(&mut d.lock_endpoint, if end { "Lock to host End" } else { "Lock to host Start" });
+                            if ui.checkbox(&mut d.lock_endpoint, if end { "Lock to host End" } else { "Lock to host Start" }).changed() && d.lock_endpoint {
+                                d.keep_centered = false;
+                            }
+                            if ui.checkbox(&mut d.keep_centered, "Keep centered (EQ)").changed() && d.keep_centered {
+                                d.lock_endpoint = false;
+                            }
                         }
-                        Reference::Jamb(..) => { ui.small("Measured to a neighbor jamb; endpoint locking is available in Properties."); }
+                        Reference::Jamb(..) => {
+                            if let Some(count) = d.dimension.anchor_gaps {
+                                ui.small(format!("Move this anchor to set all {count} equal gaps."));
+                            } else {
+                                ui.small("Measured to a neighbor jamb; endpoint locking is available in Properties.");
+                            }
+                        }
                     }
-                    if d.focus {
+                    if d.focus && response.enabled() {
                         response.request_focus();
                         d.focus = false;
                     }

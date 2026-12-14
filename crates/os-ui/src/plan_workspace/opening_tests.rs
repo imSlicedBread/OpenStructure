@@ -25,6 +25,9 @@ mod opening_batch_edit_tests;
 #[path = "placement_orientation_tests.rs"]
 mod placement_orientation_tests;
 
+#[path = "placement_snap_tests.rs"]
+mod placement_snap_tests;
+
 #[path = "placement_width_tests.rs"]
 mod placement_width_tests;
 
@@ -1762,6 +1765,80 @@ impl Harness {
         assert!(!self.app.plans.opening_move_claimed);
         assert!(self.app.plans.endpoint_drag.is_none());
         assert!(self.app.wall_gesture.is_none());
+    }
+}
+
+#[test]
+fn temporary_visibility_isolated_opening_stays_editable_in_split_and_keeps_undo() {
+    use super::temporary::Action;
+    for (size, scale) in PROFILES {
+        for kind in KINDS {
+            let (mut h, id) = Harness::movable(kind, false, false, size, scale);
+            h.app.plans.split = true;
+            h.app
+                .plans
+                .cameras
+                .get_mut(&h.view)
+                .unwrap()
+                .pixels_per_metre = 24.;
+            h.app.plans.snaps.enabled = false;
+            h.settle();
+            let model = h.app.editor.document.model().clone();
+            let scene = h.app.editor.scene.clone();
+            let ctx = h.app.editor.native_plan_context(h.view).unwrap();
+            h.app.change_temporary(Action::Isolate).unwrap();
+            h.settle();
+            assert!(
+                h.app
+                    .plans
+                    .drawing
+                    .as_ref()
+                    .unwrap()
+                    .items(ctx)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(h.app.editor.scene, scene);
+            assert_eq!(h.handles(), 1);
+            let to = h.press_move(id, 2.5);
+            assert_eq!(h.app.editor.document.model(), &model);
+            assert_eq!(h.app.editor.scene, scene);
+            h.frame(vec![button(to, false)]);
+            h.settle();
+            h.move_clean();
+            assert_eq!(h.app.editor.document.history_stats().undo_entries, 1);
+            assert_ne!(h.app.editor.scene[&h.wall], scene[&h.wall]);
+            assert_ne!(h.app.editor.scene[&id], scene[&id]);
+            assert!(
+                (h.app.editor.document.model().openings[&id]
+                    .parameters
+                    .offset
+                    - 2.5)
+                    .abs()
+                    < 1e-5
+            );
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &model);
+            assert_eq!(h.app.editor.scene, scene);
+            let c = h.app.editor.native_plan_context(h.view).unwrap();
+            assert_eq!(
+                h.app
+                    .plans
+                    .drawing
+                    .as_ref()
+                    .unwrap()
+                    .visible_plan_entities(c)
+                    .unwrap(),
+                [id].into()
+            );
+            h.app.history(true);
+            h.settle();
+            assert!(h.app.plans.drawing.as_ref().unwrap().is_temporary());
+            h.app.change_temporary(Action::Reset).unwrap();
+            h.settle();
+            assert!(!h.app.plans.drawing.as_ref().unwrap().is_temporary());
+        }
     }
 }
 

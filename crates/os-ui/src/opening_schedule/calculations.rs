@@ -25,6 +25,7 @@ pub(super) fn result<T>(
     (value.is_finite() && max.is_none_or(f64::is_finite)).then_some((value, max))
 }
 
+#[cfg(test)]
 pub(super) fn value<T>(
     members: &[&T],
     column: ScheduleColumn,
@@ -32,13 +33,31 @@ pub(super) fn value<T>(
     measure: fn(&T, ScheduleColumn) -> Option<f64>,
     precision: Option<usize>,
 ) -> Option<String> {
-    let precision = precision.or_else(|| column.measurement_precision())?;
+    value_in(
+        members,
+        column,
+        calculation,
+        measure,
+        precision,
+        Units::default(),
+    )
+}
+pub(super) fn value_in<T>(
+    members: &[&T],
+    column: ScheduleColumn,
+    calculation: ScheduleCalculation,
+    measure: fn(&T, ScheduleColumn) -> Option<f64>,
+    precision: Option<usize>,
+    units: Units,
+) -> Option<String> {
+    column.measurement_precision()?;
     let (value, max) = result(members, column, calculation, measure)?;
-    Some(if let Some(max) = max {
-        format!("{value:.precision$} – {max:.precision$}")
-    } else {
-        format!("{value:.precision$}")
-    })
+    let mut text = units.formatted(column, value, precision);
+    if let Some(max) = max {
+        text.push_str(" – ");
+        text.push_str(&units.formatted(column, max, precision));
+    }
+    Some(text)
 }
 
 pub(super) fn append_totals<T>(
@@ -46,6 +65,7 @@ pub(super) fn append_totals<T>(
     members: &[&T],
     definition: &ScheduleParams,
     measure: fn(&T, ScheduleColumn) -> Option<f64>,
+    units: Units,
 ) {
     if !definition.collapse_groups {
         return;
@@ -53,18 +73,19 @@ pub(super) fn append_totals<T>(
     for &column in &definition.columns {
         let calculation = definition.calculation(column);
         if calculation != ScheduleCalculation::None
-            && let Some(value) = value(
+            && let Some(value) = value_in(
                 members,
                 column,
                 calculation,
                 measure,
                 definition.column_precision(column),
+                units,
             )
         {
             text.push_str(&format!(
                 " · {} {}: {value}",
                 calculation.label(),
-                column.label()
+                units.title(column.label())
             ));
         }
     }

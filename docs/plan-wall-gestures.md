@@ -1,9 +1,14 @@
 # D: two-point native wall gestures
 
+[Next wall point](plan-snap-controls.md) lets a wall draft acquire a specific
+target for one pick. After the first point, **ST** and **SP** use it as the
+anchor. The existing exact length and angle controls still take precedence.
+
 The active plan now offers **Draw wall in plan**. It snapshots Properties wall
 defaults (including height/thickness), uses the plan's associated level, and waits
 for start/end clicks. The canvas shows a transient axis preview and semantic
-endpoint/midpoint/nearest snap markers. Dragging pans; scrolling zooms.
+snap markers. Dragging a selected endpoint resizes the wall. Dragging the
+canvas pans and scrolling zooms.
 
 Optional **Length (m)** and **Angle (deg)** constrain the endpoint. Angle is
 counterclockwise from the persisted view-plane +X axis. Blank fields use the
@@ -37,6 +42,6 @@ Wasm synchronously or claim independent API-2 pointer-tool acceptance. The exter
 Wall numeric workflow remains unchanged. No format/API versions, dependencies or
 unsafe-code policies changed.
 
-D remains incomplete: grids and grid/axis constraints, move/resize, exact offsets,
-richer previews, UI snap overrides, independent plugin plan tools and broader
-native acceptance remain required.
+Later [wall edits](plan-wall-edit-gestures.md) and [snap controls](plan-snap-controls.md)
+cover move, resize, offsets and temporary overrides. Broader native acceptance,
+constraint tools and independent plugin plan tools remain open.

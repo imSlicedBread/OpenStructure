@@ -3,7 +3,7 @@
 Schema 69→70 adds project-owned `MaterialPattern` definitions and an optional
 pattern reference on each material. Existing materials migrate to no pattern
 and retain solid cut fills. This increment introduced native API 51 / model
-schema 70; current native full-model providers require API 92 / schema 112. Generic plugin API 2
+schema 70; current native full-model providers require API 99 / schema 119. Generic plugin API 2
 and container 2 are unchanged. See
 [`file-format.md`](file-format.md) and [`plugin-api.md`](plugin-api.md).
 

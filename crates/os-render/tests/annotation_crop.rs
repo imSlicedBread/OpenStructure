@@ -61,6 +61,7 @@ fn fixture() -> (PlanContext, PlanDrawing, [Id; 4]) {
             view: c.view_id,
             opening: Id::new(),
             anchor: Point2::new(-1.7, 0.),
+            leader_style: Default::default(),
             leader_source: Some(Point2::default()),
             label: "D1".into(),
             diagnostic: None,
@@ -69,6 +70,46 @@ fn fixture() -> (PlanContext, PlanDrawing, [Id; 4]) {
         .with_snap_segments(vec![])
         .unwrap();
     (c, d, ids)
+}
+
+#[test]
+fn opening_tag_annotation_crop_respects_leader_style() {
+    use os_model::OpeningTagLeader::*;
+    let (c, d, _) = fixture();
+    let mut tag = d.opening_tags(c).unwrap()[0].clone();
+    tag.anchor = Point2::new(1.2, 1.2);
+    for (style, count) in [(Straight, 5), (Elbow, 6), (Hidden, 4)] {
+        tag.leader_style = style;
+        let drawing = PlanDrawing::from_prisms(c, &Default::default(), vec![])
+            .unwrap()
+            .with_opening_tags(vec![tag.clone()])
+            .unwrap();
+        let vp = PaperViewport {
+            center_mm: Point2::new(210., 148.5),
+            width_mm: 400.,
+            height_mm: 280.,
+            model_center_m: Point2::default(),
+            scale_denominator: 50.,
+        };
+        let graphics = annotation_graphics(c, &drawing, vp, c.annotation_crop.unwrap()).unwrap();
+        assert_eq!(
+            graphics[0]
+                .marks
+                .iter()
+                .filter(|m| matches!(m.kind, PaperMarkKind::Path { .. }))
+                .count(),
+            count
+        );
+        let glyphs: String = graphics[0]
+            .marks
+            .iter()
+            .filter_map(|m| match &m.kind {
+                PaperMarkKind::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(glyphs, "D1");
+    }
 }
 
 #[test]

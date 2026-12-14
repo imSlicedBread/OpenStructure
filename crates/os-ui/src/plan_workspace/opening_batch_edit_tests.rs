@@ -1199,6 +1199,212 @@ fn batch_adjust_dimensions_preserves_mixed_widths_and_zero_pins_both_dpis() {
 }
 
 #[test]
+fn equal_gaps_properties_preview_apply_release_and_stale_selection_at_both_dpis() {
+    for profile in 0..2 {
+        for kind in KINDS {
+            for path in [0, 2, 1, -1] {
+                let (mut h, ids) = fixture(profile, kind, true, path);
+                let before = h.app.editor.document.model().clone();
+                let history = h.app.editor.document.history_stats();
+                let scene = h.app.editor.scene.clone();
+                let drawing = h.app.plans.drawing.as_ref().unwrap().identity();
+                h.text_click("Equal spacing…");
+                let preview = h
+                    .app
+                    .plans
+                    .opening_batch_edit
+                    .as_ref()
+                    .unwrap()
+                    .preview
+                    .as_ref()
+                    .unwrap();
+                let plan = preview.plan.as_ref().unwrap();
+                assert_eq!(plan.symbols, ids.iter().copied().collect());
+                let width = |id| {
+                    before
+                        .resolve_opening(&before.openings[&id].parameters)
+                        .unwrap()
+                        .width
+                };
+                let gap =
+                    (before.walls[&h.wall].parameters.length() - width(ids[0]) - width(ids[1]))
+                        / 3.;
+                assert!((preview.equal_gap.unwrap() - gap).abs() < 1e-9);
+                assert!(h.has_text("EQ · 3 gaps"));
+                assert_eq!(h.app.editor.document.model(), &before);
+                assert_eq!(h.app.editor.document.history_stats(), history);
+                assert_eq!(h.app.editor.scene, scene);
+                assert_eq!(h.app.plans.drawing.as_ref().unwrap().identity(), drawing);
+                h.frame(vec![escape()]);
+                assert!(h.app.plans.opening_batch_edit.is_none());
+                assert_eq!(h.app.editor.document.model(), &before);
+                h.settle();
+                h.text_click("Equal spacing…");
+                h.text_click("Apply spacing");
+                h.settle();
+                let linked = h.app.editor.document.model().clone();
+                assert_eq!(linked.opening_clearances.len(), 2);
+                assert_eq!(
+                    h.app.editor.document.history_stats().undo_entries,
+                    history.undo_entries + 1
+                );
+                let mut station = gap;
+                for &id in &ids {
+                    let mut expected = before.openings[&id].clone();
+                    let p = &linked.openings[&id].parameters;
+                    assert!((p.offset - station).abs() < 1e-9);
+                    expected.parameters.offset = p.offset;
+                    assert_eq!(linked.openings[&id], expected);
+                    assert_ne!(h.app.editor.scene[&id], scene[&id]);
+                    station += width(id) + gap;
+                }
+                assert_eq!(linked.opening_tags, before.opening_tags);
+                assert_ne!(h.app.editor.scene[&h.wall], scene[&h.wall]);
+                h.app.history(false);
+                h.settle();
+                assert_eq!(h.app.editor.document.model(), &before);
+                assert_eq!(h.app.editor.scene, scene);
+                h.app.history(true);
+                h.settle();
+                assert_eq!(h.app.editor.document.model(), &linked);
+                h.app.select_area(ids.iter().copied().collect());
+                h.settle();
+                h.text_click("Equal spacing…");
+                assert!(h.has_text("Release 2 opening locks"));
+                h.app.select(Some(ids[0]));
+                assert!(h.app.apply_opening_batch_edit().is_err());
+                assert_eq!(h.app.editor.document.model(), &linked);
+                h.app.select_area(ids.iter().copied().collect());
+                h.settle();
+                h.text_click("Equal spacing…");
+                h.text_click("Apply spacing");
+                h.settle();
+                let released = h.app.editor.document.model();
+                assert!(released.opening_clearances.is_empty());
+                assert_eq!(released.openings, linked.openings);
+                h.app.history(false);
+                assert_eq!(h.app.editor.document.model(), &linked);
+            }
+        }
+    }
+}
+
+#[test]
+fn equal_gaps_mix_doors_and_windows_between_movable_anchors() {
+    for profile in 0..2 {
+        let (mut h, mut ids) = fixture(profile, OpeningKind::Window, false, 0);
+        let mut model = h.app.editor.document.model().clone();
+        let [first, last] = [ids[0], ids[1]];
+        model.openings.get_mut(&first).unwrap().parameters.offset = 0.8;
+        model.openings.get_mut(&last).unwrap().parameters.offset = 5.5;
+        let mut p = model.openings[&first].parameters.clone();
+        p.offset = 3.;
+        p.definition = OpeningDefinition::Legacy {
+            kind: OpeningKind::Door,
+            width: 0.7,
+            height: 2.1,
+            sill: 0.,
+        };
+        p.width_override = None;
+        let middle = Opening::new("core.opening", p);
+        let id = middle.id();
+        ids.push(id);
+        model.openings.insert(id, middle);
+        reload_openings(&mut h, model.clone(), &ids);
+        h.app.select_area(ids.iter().copied().collect());
+        h.settle();
+        h.text_click("Equal spacing…");
+        h.text_click("Between outer openings");
+        assert!(h.has_text("EQ · 2 gaps of 1.400 m"));
+        assert_eq!(h.app.editor.document.model(), &model);
+        h.text_click("Apply spacing");
+        h.settle();
+        let linked = h.app.editor.document.model().clone();
+        assert_eq!(linked.opening_clearances.len(), 1);
+        assert_eq!(
+            linked.opening_clearances[&id].gap_member().unwrap().anchors,
+            Some([first, last])
+        );
+        assert_eq!(linked.openings[&first], model.openings[&first]);
+        assert_eq!(linked.openings[&last], model.openings[&last]);
+        assert!((linked.openings[&id].parameters.offset - 3.4).abs() < 1e-9);
+        h.app.plans.split = false;
+        h.app.select(Some(first));
+        h.app.plans.snaps.enabled = false;
+        h.settle();
+        let scene = h.app.editor.scene.clone();
+        let history = h.app.editor.document.history_stats();
+        let target = h.press_move(first, 1.2);
+        let draft = h.app.plans.opening_move.as_ref().unwrap();
+        let preview = draft.preview(&h.app.editor).unwrap();
+        assert!(preview.is_native_line(id));
+        assert!(preview.is_native_line(first));
+        assert!(!preview.is_native_line(last));
+        assert_eq!(h.app.editor.document.model(), &linked);
+        assert_eq!(h.app.editor.scene, scene);
+        h.frame(vec![button(target, false)]);
+        h.settle();
+        let placed = h.app.editor.document.model();
+        assert!((placed.openings[&id].parameters.offset - 3.6).abs() < 1e-5);
+        assert_ne!(h.app.editor.scene[&id], scene[&id]);
+        assert_eq!(placed.openings[&last], model.openings[&last]);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &linked);
+    }
+}
+
+#[test]
+fn equal_gaps_plan_jamb_tracks_pointer_and_moves_neighbor_without_live_mutation() {
+    for profile in 0..2 {
+        for anchor in [0., 1.] {
+            let (mut h, ids) = fixture(profile, OpeningKind::Window, false, 0);
+            h.text_click("Equal spacing…");
+            h.text_click("Apply spacing");
+            h.settle();
+            h.app.plans.split = false;
+            let id = ids[0];
+            h.app.select(Some(id));
+            h.settle();
+            h.use_move_anchor(anchor);
+            let before = h.app.editor.document.model().clone();
+            let scene = h.app.editor.scene.clone();
+            let p = before
+                .resolve_opening(&before.openings[&id].parameters)
+                .unwrap();
+            let delta = if anchor == 0. { -0.2 } else { 0.4 };
+            let to = h.press_move(id, p.offset + delta);
+            let preview = h
+                .app
+                .plans
+                .opening_move
+                .as_ref()
+                .unwrap()
+                .preview(&h.app.editor)
+                .unwrap();
+            assert!(preview.is_native_line(ids[1]));
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.scene, scene);
+            h.frame(vec![button(to, false)]);
+            h.settle();
+            let m = h.app.editor.document.model();
+            let q = m.resolve_opening(&m.openings[&id].parameters).unwrap();
+            assert!((q.width - p.width - 0.6).abs() < 1e-5, "{q:?}");
+            assert!((q.offset - p.offset + 0.2).abs() < 1e-5);
+            assert!(
+                (q.offset + anchor * q.width - (p.offset + anchor * p.width + delta)).abs() < 1e-5
+            );
+            assert_ne!(h.app.editor.scene[&ids[1]], scene[&ids[1]]);
+            h.app.history(false);
+            assert_eq!(h.app.editor.document.model(), &before);
+        }
+    }
+}
+
+#[test]
 fn batch_space_evenly_preserves_outer_windows_and_rejects_locked_middle_both_dpis() {
     for profile in 0..PROFILES.len() {
         for path in [0, -1] {

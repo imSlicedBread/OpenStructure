@@ -25,6 +25,16 @@ pub fn annotation_graphics(
     viewport: PaperViewport,
     bounds: PlanCrop,
 ) -> Result<Vec<AnnotationGraphic>> {
+    annotation_graphics_in(context, drawing, viewport, bounds, drawing.project_units)
+}
+
+pub(crate) fn annotation_graphics_in(
+    context: PlanContext,
+    drawing: &PlanDrawing,
+    viewport: PaperViewport,
+    bounds: PlanCrop,
+    units: crate::plan::LengthDisplay,
+) -> Result<Vec<AnnotationGraphic>> {
     drawing.items(context)?;
     bounds.validate()?;
     let clip = PaperRect {
@@ -91,7 +101,7 @@ pub fn annotation_graphics(
             } else {
                 d.orphan_hint
             };
-            let label = d.label();
+            let label = d.label_in(units);
             let unit = viewport.scale_denominator / 1000.;
             text(
                 &mut marks,
@@ -146,7 +156,7 @@ pub fn annotation_graphics(
             } else {
                 d.point(0.5)
             },
-            &d.label(),
+            &d.label_in(units),
             2.2,
         )?;
         append(AnnotationGraphic {
@@ -158,7 +168,7 @@ pub fn annotation_graphics(
     for tag in drawing.opening_tags(context)? {
         let mut marks = Vec::new();
         let unit = viewport.scale_denominator / 1000.;
-        let half = (tag.label.len() as f64 * 2.5 / 2. + 1.).max(5.) * unit;
+        let half = super::opening_tag_half_width_mm(&tag.label, true) * unit;
         let box_bounds = PlanCrop {
             min: Point2::new(tag.anchor.x - half, tag.anchor.y - 2.5 * unit),
             max: Point2::new(tag.anchor.x + half, tag.anchor.y + 2.5 * unit),
@@ -172,14 +182,14 @@ pub fn annotation_graphics(
         for i in 0..4 {
             line(&mut marks, corners[i], corners[(i + 1) % 4], 0.18)?;
         }
-        if let Some(source) = tag.leader_source.filter(|_| tag.diagnostic.is_none())
-            && let Some((a, b)) = crate::plan::PlanOpeningTag::leader_to_box(
-                source,
-                [box_bounds.min, box_bounds.max],
-                0.1 * unit,
-            )
-        {
-            line(&mut marks, a, b, 0.18)?;
+        if let Some(source) = tag.leader_source {
+            for (a, b) in tag
+                .leader_path(source, [box_bounds.min, box_bounds.max], 0.1 * unit)
+                .into_iter()
+                .flatten()
+            {
+                line(&mut marks, a, b, 0.18)?;
+            }
         }
         text(
             &mut marks,

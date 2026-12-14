@@ -15,10 +15,8 @@ impl ExactPosition {
             self.clearance.chars().count() <= 64,
             "Clearance is limited to 64 characters",
         )?;
-        let distance =
-            self.clearance.trim().parse::<f64>().map_err(|_| {
-                Error::Invalid("Clearance: enter a decimal number in metres".into())
-            })?;
+        let distance = crate::length_input::metres(&self.clearance)
+            .map_err(|_| Error::Invalid("Clearance: enter metres, feet or inches".into()))?;
         Ok(OpeningClearance {
             end: self.end,
             distance,
@@ -68,7 +66,8 @@ pub(crate) fn position_controls(
                     .char_limit(64)
                     .desired_width(62.0),
             )
-            .labelled_by(label.id);
+            .labelled_by(label.id)
+            .on_hover_text(crate::length_input::HELP);
         if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             response.surrender_focus();
         }

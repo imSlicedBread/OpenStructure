@@ -499,6 +499,78 @@ fn migrate_opening_family_v8(parameters: &mut serde_json::Value) -> Result<()> {
 
 /// Explicit native schema chain; never infer a version from optional field shapes.
 fn migrate_inner(value: &mut serde_json::Value, from: u32) -> Result<()> {
+    if from < 119 {
+        ensure(
+            value["views"]
+                .as_object()
+                .into_iter()
+                .flat_map(|views| views.values())
+                .all(|v| v["parameters"]["plan"].get("underlay").is_none()),
+            "plan underlays require schema 119",
+        )?;
+    }
+    if from < 118 {
+        let templates = value["group_definitions"]
+            .as_object()
+            .into_iter()
+            .flat_map(|groups| groups.values())
+            .map(|group| &group["parameters"]["template"]);
+        for owner in std::iter::once(&*value).chain(templates) {
+            for raw in owner["opening_clearances"]
+                .as_object()
+                .into_iter()
+                .flat_map(|locks| locks.values())
+            {
+                // Check the decoded variant, including all Serde representations.
+                let lock: os_model::OpeningClearance =
+                    serde_json::from_value(raw.clone()).map_err(storage)?;
+                ensure(
+                    !matches!(lock.end, os_model::ClearanceEnd::Align(_)),
+                    "opening edge and datum locks require schema 118",
+                )?;
+                ensure(
+                    from >= 117 || lock.alignment().is_none(),
+                    "opening alignment locks require schema 117",
+                )?;
+                ensure(
+                    from >= 116 || lock.gap_member().is_none(),
+                    "equal spacing series require schema 116",
+                )?;
+                ensure(
+                    from >= 115 || lock.end != os_model::ClearanceEnd::Equal,
+                    "equal opening end clearances require schema 115",
+                )?;
+            }
+        }
+    }
+    if from <= 113 {
+        let mut limits = BTreeMap::new();
+        for placement in value["sheets"]
+            .as_object()
+            .into_iter()
+            .flat_map(|sheets| sheets.values())
+            .filter_map(|sheet| sheet["parameters"]["schedule_placements"].as_array())
+            .flatten()
+        {
+            let Some(raw) = placement.get("segment") else {
+                continue;
+            };
+            ensure(from == 113, "sheet schedule segments require schema 113")?;
+            // In 113 a custom limit was repeated unchanged across the whole series.
+            if let Some(segment) =
+                serde_json::from_value::<Option<os_model::SheetScheduleSegment>>(raw.clone())
+                    .map_err(storage)?
+            {
+                ensure(
+                    *limits
+                        .entry(segment.series)
+                        .or_insert(segment.rows_per_segment)
+                        == segment.rows_per_segment,
+                    "independent schedule segment row limits require schema 114",
+                )?;
+            }
+        }
+    }
     if from < 112 {
         for schedule in value["schedules"]
             .as_object()
@@ -1243,6 +1315,15 @@ fn migrate_opening_family_v10(p: &mut serde_json::Value) -> Result<()> {
     p["family"]["version"] = 11.into();
     Ok(())
 }
+fn advance_header(entity: &mut serde_json::Value, from: u32) -> Result<()> {
+    ensure(
+        entity["header"]["schema_version"] == from,
+        "invalid native header",
+    )?;
+    entity["header"]["schema_version"] = (from + 1).into();
+    Ok(())
+}
+
 fn migrate_step(value: &mut serde_json::Value, from: u32) -> Result<()> {
     if from == 84 {
         value["opening_marks"] = serde_json::json!({});
@@ -1499,27 +1580,33 @@ fn migrate_step(value: &mut serde_json::Value, from: u32) -> Result<()> {
         }
     }
     match from {
-        63..=111 => {
+        63..=118 => {
             let object = value
                 .as_object_mut()
                 .ok_or_else(|| Error::Invalid("invalid model".into()))?;
             // Header-only migration: opaque properties/extensions are untouched.
             for (name, data) in object.iter_mut() {
                 if name == "project" {
-                    ensure(
-                        data["header"]["schema_version"] == from,
-                        "invalid native header",
-                    )?;
-                    data["header"]["schema_version"] = (from + 1).into();
+                    advance_header(data, from)?;
                 } else if name != "extensions"
                     && let Some(map) = data.as_object_mut()
                 {
                     for entity in map.values_mut().filter(|v| v.get("header").is_some()) {
-                        ensure(
-                            entity["header"]["schema_version"] == from,
-                            "invalid native header",
-                        )?;
-                        entity["header"]["schema_version"] = (from + 1).into();
+                        advance_header(entity, from)?;
+                        // Group prototypes own native entities distinct from the instances.
+                        if name == "group_definitions"
+                            && let Some(template) = entity.pointer_mut("/parameters/template")
+                        {
+                            for key in ["walls", "openings", "joins", "opening_tags"] {
+                                if let Some(slots) =
+                                    template.get_mut(key).and_then(|v| v.as_object_mut())
+                                {
+                                    for slot in slots.values_mut() {
+                                        advance_header(slot, from)?;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -5379,6 +5466,39 @@ mod sheet_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn migrate_group_templates_advances_only_native_headers() {
+        let slot = serde_json::json!({"header": {"schema_version": 86}});
+        let mut model = serde_json::json!({
+            "schema_version": 86,
+            "group_definitions": {"g": {
+                "header": {"schema_version": 86},
+                "parameters": {"template": {
+                    "walls": {"w": slot}, "openings": {"o": slot},
+                    "joins": {"j": slot}, "opening_tags": {"t": slot}
+                }},
+                "extensions": {"opaque": slot}
+            }}
+        });
+        let mut invalid = model.clone();
+        invalid["group_definitions"]["g"]["parameters"]["template"]["walls"]["w"] =
+            serde_json::json!({"header": {"schema_version": 85}});
+        assert!(migrate_step(&mut invalid, 86).is_err());
+        migrate_step(&mut model, 86).unwrap();
+        let group = &model["group_definitions"]["g"];
+        assert_eq!(group["header"]["schema_version"], 87);
+        for collection in group["parameters"]["template"]
+            .as_object()
+            .unwrap()
+            .values()
+        {
+            for entity in collection.as_object().unwrap().values() {
+                assert_eq!(entity["header"]["schema_version"], 87);
+            }
+        }
+        assert_eq!(group["extensions"]["opaque"], slot);
+    }
+
     #[test]
     fn migrated_model_budget_matches_the_native_writer_without_an_extra_buffer() {
         let model = os_model::Model::new("Budget");

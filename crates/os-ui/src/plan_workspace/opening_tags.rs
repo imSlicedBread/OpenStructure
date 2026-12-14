@@ -419,7 +419,12 @@ pub(super) fn paint(
         } else {
             theme::TEXT
         };
-        if let Ok(Some((a, b))) = tag.leader(context, camera, size) {
+        for (a, b) in tag
+            .leader_segments(context, camera, size)
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+        {
             painter.with_clip_rect(leader_clip).line_segment(
                 [
                     rect.min + egui::vec2(a.x as f32, a.y as f32),

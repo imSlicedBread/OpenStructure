@@ -284,6 +284,7 @@ pub(super) fn input(
 pub(super) fn paint(
     painter: &egui::Painter,
     tags: &[PlanRoomTag],
+    proposals: &[PlanRoomTag],
     draft: Option<&Draft>,
     editor: &Editor,
     context: PlanContext,
@@ -306,14 +307,17 @@ pub(super) fn paint(
             view: context.view_id,
             room: room.id(),
             anchor: position,
+            shows_area: false,
             label: format!("{} · {}", room.parameters.number, room.parameters.name),
             diagnostic: None,
         })
     });
-    for tag in tags
+    for (tag, proposed) in tags
         .iter()
         .filter(|tag| preview.as_ref().is_none_or(|p| p.entity != tag.entity))
         .chain(preview.iter())
+        .map(|tag| (tag, false))
+        .chain(proposals.iter().map(|tag| (tag, true)))
     {
         let Ok(Some([a, b])) = tag.bounds(context, camera, size) else {
             continue;
@@ -323,6 +327,7 @@ pub(super) fn paint(
             rect.min + egui::vec2(b.x as f32, b.y as f32),
         );
         let active = selected == Some(tag.entity)
+            || proposed
             || preview.as_ref().is_some_and(|p| p.entity == tag.entity)
             || pointer.is_some_and(|p| bounds.contains(p));
         let color = if tag.diagnostic.is_some() {

@@ -116,6 +116,165 @@ fn schema16_migrates_tables_and_schedule_headers_rejecting_ambiguous_shapes() {
 }
 
 #[test]
+fn split_schedule_roundtrip_validates_series_and_rejects_legacy_segment_keys_atomically() {
+    let mut value = schema16();
+    migrate(&mut value, 16).unwrap();
+    let mut model: Model = serde_json::from_value(value).unwrap();
+    let schedule = *model.schedules.keys().next().unwrap();
+    let first = *model.sheets.keys().next().unwrap();
+    let second = Sheet::new("core.sheet", SheetParams::new("A102", "Second"));
+    let next = second.id();
+    model.sheets.insert(next, second);
+    let series = Id::new();
+    for (order, id) in [(0, first), (1, next)] {
+        model
+            .sheets
+            .get_mut(&id)
+            .unwrap()
+            .parameters
+            .schedule_placements
+            .push(SheetSchedulePlacement {
+                id: Id::new(),
+                schedule,
+                paper_rect_mm: SheetPaperRect {
+                    min_mm: Point2::new(10., 10.),
+                    max_mm: Point2::new(200., 120.),
+                },
+                segment: Some(SheetScheduleSegment {
+                    series,
+                    order,
+                    rows_per_segment: Some(12),
+                }),
+            });
+    }
+    let doc = Document::from_model(model.clone()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("segments.osb");
+    ZipJsonStorage.save(&doc, &path).unwrap();
+    assert_eq!(ZipJsonStorage.open(&path).unwrap().model(), &model);
+    for case in 0..5 {
+        let mut bad = model.clone();
+        let other = Schedule::new(
+            "core.schedule",
+            ScheduleParams::new("Windows", ScheduleCategory::Window),
+        );
+        let other_id = other.id();
+        bad.schedules.insert(other_id, other);
+        let placement = &mut bad
+            .sheets
+            .get_mut(&next)
+            .unwrap()
+            .parameters
+            .schedule_placements[0];
+        let segment = placement.segment.as_mut().unwrap();
+        match case {
+            0 => segment.series = Id(Default::default()),
+            1 => segment.order = 1000,
+            2 => segment.rows_per_segment = Some(0),
+            3 => segment.rows_per_segment = None,
+            _ => placement.schedule = other_id,
+        }
+        assert!(
+            bad.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("schedule segment")
+        );
+    }
+    let mut legacy = versioned(&model, 113);
+    let mut injected = legacy.clone();
+    injected["sheets"][next.to_string()]["parameters"]["schedule_placements"][0]["segment"]["rows_per_segment"] =
+        7.into();
+    let original = injected.clone();
+    assert!(
+        migrate(&mut injected, 113)
+            .unwrap_err()
+            .to_string()
+            .contains("schema 114")
+    );
+    assert_eq!(injected, original);
+    migrate(&mut legacy, 113).unwrap();
+    assert_eq!(serde_json::from_value::<Model>(legacy).unwrap(), model);
+
+    let mut varied = model.clone();
+    let placement = &mut varied
+        .sheets
+        .get_mut(&next)
+        .unwrap()
+        .parameters
+        .schedule_placements[0];
+    placement.segment.as_mut().unwrap().rows_per_segment = Some(7);
+    let mut mirror = placement.clone();
+    mirror.id = Id::new();
+    let mut copy = SheetParams::new("A103", "Copy");
+    copy.schedule_placements.push(mirror);
+    let copy = Sheet::new("core.sheet", copy);
+    let copy_id = copy.id();
+    varied.sheets.insert(copy_id, copy);
+    let doc = Document::from_model(varied.clone()).unwrap();
+    let second_path = temp.path().join("varied.osb");
+    ZipJsonStorage.save(&doc, &second_path).unwrap();
+    assert_eq!(ZipJsonStorage.open(&second_path).unwrap().model(), &varied);
+    varied
+        .sheets
+        .get_mut(&copy_id)
+        .unwrap()
+        .parameters
+        .schedule_placements[0]
+        .segment
+        .as_mut()
+        .unwrap()
+        .rows_per_segment = Some(6);
+    assert!(
+        varied
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("copies of a schedule segment")
+    );
+
+    fn versioned(model: &Model, schema: u32) -> Value {
+        let mut old = serde_json::to_value(model).unwrap();
+        old["schema_version"] = schema.into();
+        for (key, data) in old.as_object_mut().unwrap() {
+            if key == "project" {
+                data["header"]["schema_version"] = schema.into();
+            } else if key != "extensions"
+                && let Some(map) = data.as_object_mut()
+            {
+                for entity in map.values_mut().filter(|e| e.get("header").is_some()) {
+                    entity["header"]["schema_version"] = schema.into();
+                }
+            }
+        }
+        old
+    }
+    let mut old = versioned(&model, 112);
+    let before = old.clone();
+    assert!(
+        migrate(&mut old, 112)
+            .unwrap_err()
+            .to_string()
+            .contains("schema 113")
+    );
+    assert_eq!(old, before);
+    for sheet in old["sheets"].as_object_mut().unwrap().values_mut() {
+        sheet["parameters"]["schedule_placements"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("segment");
+    }
+    migrate(&mut old, 112).unwrap();
+    let migrated: Model = serde_json::from_value(old).unwrap();
+    assert!(
+        migrated
+            .sheets
+            .values()
+            .all(|s| s.parameters.schedule_placements[0].segment.is_none())
+    );
+}
+
+#[test]
 fn placements_update_sheet_history_references_and_archive_roundtrip() {
     let mut value = schema16();
     migrate(&mut value, 16).unwrap();
@@ -130,6 +289,7 @@ fn placements_update_sheet_history_references_and_archive_roundtrip() {
             0 => parameters.schedule_placements.push(SheetSchedulePlacement {
                 id: Id::new(),
                 schedule,
+                segment: None,
                 paper_rect_mm: SheetPaperRect {
                     min_mm: Point2::new(18.0, 154.0),
                     max_mm: Point2::new(402.0, 238.0),

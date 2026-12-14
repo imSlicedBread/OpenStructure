@@ -83,6 +83,46 @@ fn assert_atomic_rejection(doc: &mut Document, commands: Vec<Command>) {
 }
 
 #[test]
+fn opening_tag_leader_is_atomic_and_preserves_unknown_metadata() {
+    use OpeningTagLeader::*;
+    for unknown in [false, true] {
+        let (mut doc, mut tag) = setup();
+        tag.header
+            .properties
+            .insert("custom.note".into(), "keep".into());
+        if unknown {
+            tag.header
+                .properties
+                .insert("core.opening_tag.leader".into(), "future".into());
+        }
+        let id = tag.id();
+        doc.execute("Tag", vec![Command::AddOpeningTag(tag.clone())])
+            .unwrap();
+        doc.drain_events();
+        let history = doc.history_stats();
+        assert!(doc.set_opening_tag_leader(Id::new(), Elbow).is_err());
+        if unknown {
+            assert!(doc.set_opening_tag_leader(id, Hidden).is_err());
+        } else {
+            doc.set_opening_tag_leader(id, Straight).unwrap();
+        }
+        assert_eq!(doc.model().opening_tags[&id], tag);
+        assert_eq!(doc.history_stats(), history);
+        assert!(doc.drain_events().is_empty());
+        if !unknown {
+            doc.set_opening_tag_leader(id, Elbow).unwrap();
+            assert!(
+                doc.drain_events()[0]
+                    .invalidated
+                    .contains(&tag.parameters.view)
+            );
+            doc.set_opening_tag_leader(id, Straight).unwrap();
+            assert_eq!(doc.model().opening_tags[&id], tag);
+        }
+    }
+}
+
+#[test]
 fn opening_mark_is_independent_of_name_and_updates_live_tags() {
     let (mut doc, mut tag) = setup();
     let id = tag.parameters.opening;

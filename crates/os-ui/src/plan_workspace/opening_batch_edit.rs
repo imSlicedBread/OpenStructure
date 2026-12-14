@@ -8,8 +8,15 @@ use os_model::{
 };
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GapAction {
+    Lock(os_model::GapExtent),
+    Release,
+}
+
 pub(super) struct Draft {
     scope: Scope,
+    gap_action: Option<GapAction>,
     pub fields: [Field; 3],
     pub station_delta: String,
     pub space_evenly: bool,
@@ -29,7 +36,37 @@ pub(super) struct Draft {
 
 impl Draft {
     pub fn begin(app: &DesktopApp) -> Result<Self> {
-        let scope = Scope::begin(app)?;
+        Self::start(app, Scope::begin(app)?, None)
+    }
+
+    fn spacing(app: &DesktopApp) -> Result<Self> {
+        let scope = Scope::for_spacing(app)?;
+        let model = app.editor.document.model();
+        let host = model.openings[scope.ids.first().unwrap()].parameters.host;
+        ensure(
+            scope.ids.len() >= 2
+                && scope
+                    .ids
+                    .iter()
+                    .all(|id| model.openings[id].parameters.host == host),
+            "Select at least two doors or windows on one wall",
+        )?;
+        let linked = scope.ids.iter().any(|id| {
+            model
+                .opening_clearances
+                .get(id)
+                .and_then(|c| c.gap_member())
+                .is_some()
+        });
+        let action = if linked {
+            GapAction::Release
+        } else {
+            GapAction::Lock(os_model::GapExtent::WallEnds)
+        };
+        Self::start(app, scope, Some(action))
+    }
+
+    fn start(app: &DesktopApp, scope: Scope, gap_action: Option<GapAction>) -> Result<Self> {
         let model = app.editor.document.model();
         let mut all_side_lites = true;
         let mut all_support_pose = true;
@@ -56,9 +93,14 @@ impl Draft {
             && hosts
                 .next()
                 .is_some_and(|first| hosts.all(|host| host == first));
-        let summary = summary(model, &scope.ids, scope.kind)?;
+        let summary = if gap_action.is_none() {
+            summary(model, &scope.ids, scope.kind)?
+        } else {
+            Vec::new()
+        };
         let mut draft = Self {
             scope,
+            gap_action,
             fields: Default::default(),
             station_delta: String::new(),
             space_evenly: false,
@@ -79,16 +121,60 @@ impl Draft {
         Ok(draft)
     }
 
+    fn spacing_candidate(&self, model: &Model, action: GapAction) -> Result<Preview> {
+        let mut candidate = model.clone();
+        let mut commands = Vec::new();
+        let host = model.openings[self.scope.ids.first().unwrap()]
+            .parameters
+            .host;
+        match action {
+            GapAction::Lock(extent) => {
+                for (id, lock) in model.equal_gap_locks(&self.scope.ids, extent)? {
+                    if candidate.opening_clearances.insert(id, lock) != Some(lock) {
+                        commands.push(Command::SetOpeningClearance {
+                            id,
+                            clearance: Some(lock),
+                        });
+                    }
+                }
+            }
+            GapAction::Release => {
+                let ids: BTreeSet<_> = self
+                    .scope
+                    .ids
+                    .iter()
+                    .flat_map(|&id| model.gap_members(id))
+                    .collect();
+                ensure(
+                    !ids.is_empty(),
+                    "Select a member of a locked spacing series",
+                )?;
+                for id in ids {
+                    candidate.opening_clearances.remove(&id);
+                    commands.push(Command::SetOpeningClearance {
+                        id,
+                        clearance: None,
+                    });
+                }
+            }
+        }
+        self.scope.finish(model, candidate, commands, [host].into())
+    }
+
     pub fn candidate(&self, model: &Model) -> Result<Preview> {
+        if let Some(action) = self.gap_action {
+            return self.spacing_candidate(model, action);
+        }
         let station_delta = self.station_delta.trim();
         let station_delta = if station_delta.is_empty() {
             0.0
         } else {
-            station_delta
-                .parse::<f64>()
+            crate::length_input::metres(station_delta)
                 .ok()
                 .filter(|delta| delta.is_finite())
-                .ok_or_else(|| Error::Invalid("Enter a finite host movement in metres".into()))?
+                .ok_or_else(|| {
+                    Error::Invalid("Enter a finite host movement in metres, feet or inches".into())
+                })?
         };
         ensure(
             self.pane_position == Override::Keep
@@ -248,7 +334,15 @@ fn space_selected_openings(
 
 impl DesktopApp {
     pub(crate) fn begin_opening_batch_edit(&mut self) {
-        match Draft::begin(self) {
+        self.start_instance_edit(Draft::begin(self));
+    }
+
+    fn begin_equal_gaps(&mut self) {
+        self.start_instance_edit(Draft::spacing(self));
+    }
+
+    fn start_instance_edit(&mut self, draft: Result<Draft>) {
+        match draft {
             Ok(draft) => {
                 self.cancel_plan_wall();
                 self.cancel_opening_placement();
@@ -297,9 +391,14 @@ impl DesktopApp {
         }
         let preview = draft.candidate(self.editor.document.model())?;
         if !preview.commands.is_empty() {
-            self.editor
-                .document
-                .execute("Edit selected instances", preview.commands)?;
+            self.editor.document.execute(
+                if draft.gap_action.is_some() {
+                    "Change equal opening gaps"
+                } else {
+                    "Edit selected instances"
+                },
+                preview.commands,
+            )?;
             self.plans.opening_batch_edit = None;
             self.editor.regenerate().map_err(|error| {
                 Error::Invalid(format!(
@@ -319,13 +418,49 @@ impl DesktopApp {
         };
         let mut apply = false;
         let mut cancel = false;
-        egui::Window::new("Edit selected instances")
+        let spacing = draft.gap_action.is_some();
+        let title = if spacing {
+            "Equal opening gaps"
+        } else {
+            "Edit selected instances"
+        };
+        egui::Window::new(title)
             .resizable(false)
             .show(ctx, |ui| {
                 ui.set_max_width(370.);
                 egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 130.).max(150.))
                     .show(ui, |ui| {
+                        if let Some(mut action) = draft.gap_action {
+                            use os_model::GapExtent::{OuterOpenings, WallEnds};
+                            ui.label(format!("{} openings on one wall", draft.scope.ids.len()));
+                            ui.radio_value(&mut action, GapAction::Lock(WallEnds), "Include both wall ends");
+                            ui.add_enabled_ui(draft.can_space_evenly, |ui| {
+                                ui.radio_value(&mut action, GapAction::Lock(OuterOpenings), "Between outer openings");
+                            });
+                            ui.radio_value(&mut action, GapAction::Release, "Release equal spacing");
+                            if Some(action) != draft.gap_action {
+                                draft.gap_action = Some(action);
+                                draft.preview = draft.candidate(self.editor.document.model());
+                            }
+                            ui.label(match action {
+                                GapAction::Lock(WallEnds) => "Keep all clear gaps equal as the wall length or opening widths change.",
+                                GapAction::Lock(OuterOpenings) => "The first and last openings drive the gaps. Moving either anchor updates the openings between them.",
+                                GapAction::Release => "Remove the entire spacing series for each selected member, including unselected members. Positions stay unchanged.",
+                            });
+                            match &draft.preview {
+                                Ok(p) if p.commands.is_empty() => { ui.label("Equal spacing already applied."); }
+                                Ok(p) => {
+                                    if let Some(gap) = p.equal_gap {
+                                        ui.strong(format!("EQ · {} gaps of {}", p.commands.len()+1,crate::plan_units::get(ui.ctx()).length(gap)));
+                                    } else {
+                                        ui.strong(format!("Release {} opening locks", p.commands.len()));
+                                    }
+                                }
+                                Err(e) => { ui.colored_label(theme::ERROR, e.to_string()); }
+                            }
+                            return;
+                        }
                         ui.label(format!(
                             "{} selected {:?} instance(s)",
                             draft.scope.ids.len(),
@@ -444,7 +579,7 @@ impl DesktopApp {
                     });
                 ui.horizontal(|ui| {
                     apply = ui
-                        .add_enabled(draft.preview.is_ok(), egui::Button::new("Apply instances"))
+                        .add_enabled(draft.preview.as_ref().is_ok_and(|p| !spacing || !p.commands.is_empty()), egui::Button::new(if spacing { "Apply spacing" } else { "Apply instances" }))
                         .clicked();
                     cancel = ui.button("Cancel instance edit").clicked();
                 });
@@ -618,11 +753,8 @@ impl Field {
         let value = if self.mode == Mode::Inherit {
             None
         } else {
-            let entered = self
-                .text
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| Error::Invalid("Enter a decimal value in metres".into()))?;
+            let entered = crate::length_input::metres(&self.text)
+                .map_err(|_| Error::Invalid("Enter metres, feet or inches".into()))?;
             let value = match self.mode {
                 Mode::Adjust => {
                     let effective =
@@ -861,8 +993,25 @@ impl DesktopApp {
                     .map(|r| r.kind)
             })
             .collect::<Vec<_>>();
-        if kinds.len() != self.selected_ids.len() || !kinds.iter().all(|k| *k == kinds[0]) {
+        if kinds.len() != self.selected_ids.len() {
             return false;
+        }
+        let first = model.openings[self.selected_ids.first().unwrap()]
+            .parameters
+            .host;
+        let can_space = self
+            .selected_ids
+            .iter()
+            .all(|id| model.openings[id].parameters.host == first);
+        let mixed = !kinds.iter().all(|k| *k == kinds[0]);
+        if mixed {
+            if can_space {
+                ui.label(format!("{} doors and windows", self.selected_ids.len()));
+                if ui.button("Equal spacing…").clicked() {
+                    self.begin_equal_gaps();
+                }
+            }
+            return can_space;
         }
         ui.label(format!(
             "{} {:?} instance(s)",
@@ -886,6 +1035,9 @@ impl DesktopApp {
         };
         if ui.button(edit_label).clicked() {
             self.begin_opening_batch_edit();
+        }
+        if can_space && ui.button("Equal spacing…").clicked() {
+            self.begin_equal_gaps();
         }
         true
     }

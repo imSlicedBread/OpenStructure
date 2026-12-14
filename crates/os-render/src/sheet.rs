@@ -15,9 +15,13 @@ pub const MAX_SHEET_POINTS: usize = 1_000_000;
 const MAX_PDF_BYTES: usize = 64 * 1024 * 1024;
 const MM_TO_PT: f64 = 72.0 / 25.4;
 mod annotations;
+pub(crate) use annotations::annotation_graphics_in;
 mod tables;
 pub use annotations::{AnnotationGraphic, AnnotationKind, annotation_graphics};
-pub use tables::{PaperTable, append_schedule_table, minimum_schedule_size};
+pub use tables::{
+    PaperTable, SchedulePage, append_schedule_table, minimum_schedule_size, schedule_height_mm,
+    schedule_line_range, schedule_row_capacity, schedule_segment_ranges,
+};
 
 /// Owned view-plane reference geometry. Identity and source freshness remain
 /// with the caller; these marks never enter host picking, snapping or editing.
@@ -510,6 +514,12 @@ fn compose_sheet_views_impl(
     strict: bool,
 ) -> Result<SheetPage> {
     ensure(views.len() <= 64, "sheet supports up to 64 viewports")?;
+    ensure(
+        views
+            .iter()
+            .all(|(_, _, _, drawing)| !drawing.is_temporary()),
+        "Temporary Hide/Isolate drawings cannot be placed on sheets. Refresh the saved view.",
+    )?;
     if let Some(references) = references {
         ensure(
             references.len() == views.len(),
@@ -597,6 +607,7 @@ fn compose_sheet_views_impl(
                         min_mm: Point2::new(8.0, paper.height_mm - 48.0),
                         max_mm: Point2::new(paper.width_mm - 8.0, paper.height_mm - 8.0),
                     }),
+                    mark.clip.is_some(),
                 )?;
             }
         }
@@ -670,7 +681,7 @@ fn append_title_block(marks: &mut Vec<PaperMark>, paper: PaperSheetInfo<'_>) -> 
     Ok(())
 }
 
-fn ensure_mark_fits(mark: &PaperMark, rect: PaperRect) -> Result<()> {
+fn ensure_mark_fits(mark: &PaperMark, rect: PaperRect, text_clip: bool) -> Result<()> {
     let fits = match &mark.kind {
         PaperMarkKind::Path {
             points_mm, stroke, ..
@@ -687,9 +698,16 @@ fn ensure_mark_fits(mark: &PaperMark, rect: PaperRect) -> Result<()> {
             size_mm,
             ..
         } => {
+            // Reserve a conservative extent in the viewport and title block.
+            // Inside a bounded label, check its actual Helvetica glyph advances.
+            let width = if text_clip {
+                tables::helvetica_advance_mm(text, *size_mm)
+            } else {
+                text.chars().count() as f64 * size_mm * 1.05
+            };
             rect.contains(Point2::new(baseline_mm.x, baseline_mm.y - size_mm))
                 && rect.contains(Point2::new(
-                    baseline_mm.x + text.chars().count() as f64 * size_mm * 1.05,
+                    baseline_mm.x + width,
                     baseline_mm.y + size_mm * 0.5,
                 ))
         }
@@ -815,6 +833,33 @@ fn compose_view_marks(
         {
             append_reference_line(&mut marks, *line, bounds, viewport, clip)?;
         }
+        // Plan slabs have opaque paper fills. Paint them beneath wall cuts,
+        // grids and opening symbols, as in the native plan canvas.
+        for floor in drawing.floors(context)? {
+            append_floor(
+                &mut marks,
+                floor,
+                bounds,
+                viewport,
+                clip,
+                drawing.appearance(context, floor.entity, floor.role)?,
+            )?;
+        }
+        for ceiling in drawing.ceilings(context)? {
+            append_floor(
+                &mut marks,
+                ceiling,
+                bounds,
+                viewport,
+                clip,
+                drawing.appearance(context, ceiling.entity, ceiling.role)?,
+            )?;
+        }
+        // A coordination underlay shows through the active slab but stays
+        // behind host cuts, opening graphics and annotation.
+        for line in drawing.underlay(context)? {
+            append_reference_line(&mut marks, *line, bounds, viewport, clip)?;
+        }
         for item in drawing
             .items(context)?
             .iter()
@@ -851,30 +896,19 @@ fn compose_view_marks(
                     .flatten(),
             )?;
         }
-        for floor in drawing.floors(context)? {
-            append_floor(
-                &mut marks,
-                floor,
-                bounds,
-                viewport,
-                clip,
-                drawing.appearance(context, floor.entity, floor.role)?,
-            )?;
-        }
-        for ceiling in drawing.ceilings(context)? {
-            append_floor(
-                &mut marks,
-                ceiling,
-                bounds,
-                viewport,
-                clip,
-                drawing.appearance(context, ceiling.entity, ceiling.role)?,
-            )?;
-        }
+        let tagged_areas: std::collections::BTreeSet<_> = drawing
+            .room_tags(context)?
+            .iter()
+            .filter(|tag| {
+                tag.shows_area && tag.diagnostic.is_none() && bounds_contains(bounds, tag.anchor)
+            })
+            .map(|tag| tag.room)
+            .collect();
         for room in drawing.rooms(context)? {
             append_room(
                 &mut marks,
                 room,
+                (!tagged_areas.contains(&room.entity)).then_some(drawing.project_units),
                 bounds,
                 viewport,
                 clip,
@@ -1009,7 +1043,14 @@ fn compose_view_marks(
             .iter()
             .filter(|_| context.annotation_crop.is_none())
         {
-            append_dimension(&mut marks, dimension, bounds, viewport, clip)?;
+            append_dimension(
+                &mut marks,
+                dimension,
+                bounds,
+                viewport,
+                clip,
+                drawing.project_units,
+            )?;
         }
         for dimension in drawing
             .angular_dimensions(context)?
@@ -1023,7 +1064,15 @@ fn compose_view_marks(
             .iter()
             .filter(|_| context.annotation_crop.is_none())
         {
-            append_arc_length_dimension(&mut marks, dimension, context, bounds, viewport, clip)?;
+            append_arc_length_dimension(
+                &mut marks,
+                dimension,
+                context,
+                bounds,
+                viewport,
+                clip,
+                drawing.project_units,
+            )?;
         }
         for line in drawing
             .detail_lines(context)?
@@ -1074,12 +1123,17 @@ fn compose_view_marks(
             ),
         };
         for mark in &marks {
-            ensure_mark_fits(mark, content)?;
+            ensure_mark_fits(mark, content, false)?;
         }
     }
-    if let Some(caption) = caption {
+    if strict || caption.is_some() {
+        // The strict source bounds may cover the whole model. Only bound
+        // the paint clips after testing the original marks for overflow.
         let content = PaperRect {
-            max_mm: Point2::new(viewport_rect.max_mm.x, caption.min_mm.y),
+            max_mm: Point2::new(
+                viewport_rect.max_mm.x,
+                caption.map_or(viewport_rect.max_mm.y, |c| c.min_mm.y),
+            ),
             ..viewport_rect
         };
         marks.retain_mut(|mark| {
@@ -1166,6 +1220,17 @@ fn intersect_crop(first: Option<PlanCrop>, second: Option<PlanCrop>) -> Option<P
     }
 }
 
+/// Half width in paper millimetres for layout and leader termination.
+/// Annotation-cropped plans use the outlined annotation box.
+pub fn opening_tag_half_width_mm(label: &str, annotation_crop: bool) -> f64 {
+    if annotation_crop {
+        (label.len() as f64 * 1.25 + 1.).max(5.)
+    } else {
+        let advance = tables::helvetica_advance_mm(label, 2.5);
+        (advance * 0.55 + 0.6).clamp(5., 160. * 2.5 / 12.)
+    }
+}
+
 /// Opening tags have an explicit centered paper label box. The baseline is
 /// inset in that box and text is clipped to it, so neither PDF nor sheet preview
 /// can paint text across the leader. This does not alter other sheet text.
@@ -1180,8 +1245,9 @@ fn append_opening_tag(
     }
     let center = viewport.model_to_paper(tag.anchor)?;
     let size = 2.5;
-    // Same bounded label proportions as the plan badge, in paper millimetres.
-    let half = (tag.label.chars().count() as f64 * 4.5 + 10.0).clamp(24.0, 160.0) * size / 12.0;
+    // A leader touches the printed label, even for narrow letters. Keep
+    // the original minimum and maximum badge widths in paper millimetres.
+    let half = opening_tag_half_width_mm(&tag.label, false);
     let crop_min = viewport.model_to_paper(Point2::new(bounds.min.x, bounds.max.y))?;
     let crop_max = viewport.model_to_paper(Point2::new(bounds.max.x, bounds.min.y))?;
     let label = PaperRect {
@@ -1198,29 +1264,33 @@ fn append_opening_tag(
         min: crop_min,
         max: crop_max,
     };
-    if let Some(source) = tag.leader_source.filter(|_| tag.diagnostic.is_none())
-        && let Some((a, b)) = crate::plan::PlanOpeningTag::leader_to_box(
-            viewport.model_to_paper(source)?,
-            [label.min_mm, label.max_mm],
-            0.1,
-        )
-        && let Some((a, b)) = clip_segment(a, b, crop)
-        && a.distance(b) > 1e-9
-    {
-        marks.push(path_mark(
-            vec![a, b],
-            false,
-            Some(PaperStroke {
-                color: PaperColor::BLACK,
-                width_mm: 0.18,
-                dashed: false,
-            }),
-            None,
-            Some(PaperRect {
-                min_mm: crop_min,
-                max_mm: crop_max,
-            }),
-        ));
+    if let Some(source) = tag.leader_source {
+        for (a, b) in tag
+            .leader_path(
+                viewport.model_to_paper(source)?,
+                [label.min_mm, label.max_mm],
+                0.1,
+            )
+            .into_iter()
+            .flatten()
+            .filter_map(|(a, b)| clip_segment(a, b, crop))
+            .filter(|(a, b)| a.distance(*b) > 1e-9)
+        {
+            marks.push(path_mark(
+                vec![a, b],
+                false,
+                Some(PaperStroke {
+                    color: PaperColor::BLACK,
+                    width_mm: 0.18,
+                    dashed: false,
+                }),
+                None,
+                Some(PaperRect {
+                    min_mm: crop_min,
+                    max_mm: crop_max,
+                }),
+            ));
+        }
     }
     // Padding protects text from the leader stroke, including font descenders.
     let pad = 0.5_f64
@@ -1635,6 +1705,7 @@ fn boundary_inside_crop(bounds: PlanCrop, boundary: &[Point2]) -> bool {
 fn append_room(
     marks: &mut Vec<PaperMark>,
     room: &PlanRoomItem,
+    seed_units: Option<crate::plan::LengthDisplay>,
     bounds: PlanCrop,
     viewport: PaperViewport,
     clip: Option<PaperRect>,
@@ -1660,10 +1731,18 @@ fn append_room(
             push_line(marks, a, b, stroke, viewport, clip)?;
         }
     }
+    let Some(units) = seed_units else {
+        return Ok(());
+    };
     let label = if room.diagnostic.is_some() {
         format!("{} - boundary unavailable", room.number)
     } else {
-        format!("{} - {} - {:.2} m²", room.number, room.name, room.area_m2)
+        format!(
+            "{} - {} - {}",
+            room.number,
+            room.name,
+            units.area(room.area_m2)
+        )
     };
     if bounds_contains(bounds, room.seed) {
         push_text(
@@ -1685,6 +1764,7 @@ fn append_dimension(
     bounds: PlanCrop,
     viewport: PaperViewport,
     clip: Option<PaperRect>,
+    units: crate::plan::LengthDisplay,
 ) -> Result<()> {
     let stroke = PaperStroke {
         color: if root.diagnostic.is_some() {
@@ -1711,16 +1791,50 @@ fn append_dimension(
                     (dimension.line_start.x + dimension.line_end.x) * 0.5,
                     (dimension.line_start.y + dimension.line_end.y) * 0.5,
                 ),
-                format!("{value:.3} m"),
+                units.length(value),
             )
         } else {
             (dimension.orphan_hint, dimension.label())
         };
         if bounds_contains(bounds, anchor) {
-            push_text(marks, anchor, &text, 2.2, viewport, clip, stroke.color)?;
+            let size_mm = 2.2;
+            let mut baseline_mm = viewport.model_to_paper(anchor)?;
+            if dimension.value_m.is_some() {
+                let dx = dimension.line_end.x - dimension.line_start.x;
+                let dy = dimension.line_end.y - dimension.line_start.y;
+                let length = dx.hypot(dy);
+                ensure(length > 0.0 && length.is_finite(), "Invalid dimension span")?;
+                let advance = tables::helvetica_advance_mm(&text, size_mm);
+                let delta = dimension_label_offset(dx / length, dy / length, advance, size_mm);
+                baseline_mm.x += delta.x;
+                baseline_mm.y += delta.y;
+            }
+            marks.push(PaperMark {
+                clip,
+                kind: PaperMarkKind::Text {
+                    baseline_mm,
+                    text,
+                    size_mm,
+                    color: stroke.color,
+                },
+            });
         }
     }
     Ok(())
+}
+
+/// Keep labels horizontal, centered along the span and 1 mm clear of it.
+/// Pick the same paper normal regardless of which witness was drawn first.
+fn dimension_label_offset(dx: f64, dy: f64, width: f64, height: f64) -> Point2 {
+    // Model Y is up. Positive paper Y points down.
+    let flip = if dx.abs() >= dy.abs() {
+        dx < 0.
+    } else {
+        dy > 0.
+    };
+    let (nx, ny) = if flip { (dy, dx) } else { (-dy, -dx) };
+    let clearance = 1. + 0.5 * (nx.abs() * width + ny.abs() * height);
+    Point2::new(nx * clearance - width * 0.5, ny * clearance + height * 0.3)
 }
 
 fn append_arc_length_dimension(
@@ -1730,6 +1844,7 @@ fn append_arc_length_dimension(
     bounds: PlanCrop,
     viewport: PaperViewport,
     clip: Option<PaperRect>,
+    units: crate::plan::LengthDisplay,
 ) -> Result<()> {
     let stroke = PaperStroke {
         color: if dimension.diagnostic.is_some() {
@@ -1758,7 +1873,7 @@ fn append_arc_length_dimension(
         push_text(
             marks,
             anchor,
-            &dimension.label(),
+            &dimension.label_in(units),
             2.2,
             viewport,
             clip,
@@ -2091,7 +2206,7 @@ mod tests {
                 fill: None,
             },
         };
-        assert!(ensure_mark_fits(&stroke, rect).is_err());
+        assert!(ensure_mark_fits(&stroke, rect, false).is_err());
     }
 
     #[test]
@@ -2123,6 +2238,83 @@ mod tests {
         }
         assert!(SheetPage::ordered_pdf(&[]).is_err());
         assert!(SheetPage::ordered_pdf(&vec![page("A"); 101]).is_err());
+    }
+
+    #[test]
+    fn plan_slabs_never_mask_wall_cuts_or_opening_symbols_in_preview_and_issue() {
+        let context = reference_context();
+        let viewport = reference_viewport();
+        let ring = |x0, x1, y: f64| {
+            vec![
+                Point2::new(x0, -y),
+                Point2::new(x1, -y),
+                Point2::new(x1, y),
+                Point2::new(x0, y),
+            ]
+        };
+        let boundary = ring(-3., 3., 2.);
+        let mesh = os_geometry::floor_holes::triangulate_floor_rings(&boundary, &[]).unwrap();
+        let slab = PlanFloorItem {
+            entity: Id::new(),
+            role: PlanRole::Projected,
+            boundary,
+            holes: vec![],
+            vertices: mesh.vertices,
+            triangles: mesh.triangles,
+            area_m2: mesh.net_area,
+        };
+        let wall =
+            os_geometry::plan::PlanFootprint::from_convex(PlanRole::Cut, ring(-2., -1., 0.1), None)
+                .unwrap()
+                .unwrap();
+        let opening = Id::new();
+        let symbol = PlanLine {
+            entity: opening,
+            feature: 0,
+            start: Point2::new(-1., 0.),
+            end: Point2::new(1., 0.),
+            role: PlanRole::Cut,
+        };
+        let expected = [symbol.start, symbol.end].map(|p| viewport.model_to_paper(p).unwrap());
+        let drawing = PlanDrawing::from_layered_footprints(
+            context,
+            &BTreeMap::from([(Id::new(), vec![(Default::default(), wall)])]),
+            vec![opening],
+        )
+        .unwrap()
+        .with_floors(vec![slab.clone()])
+        .unwrap()
+        .with_ceilings(vec![PlanFloorItem {
+            entity: Id::new(),
+            ..slab
+        }])
+        .unwrap()
+        .with_native_lines(BTreeMap::from([(opening, vec![symbol])]))
+        .unwrap();
+        let views = [("Plan", viewport, context, &drawing)];
+        for page in [
+            compose_sheet_views(reference_paper(), &views).unwrap(),
+            compose_issue_sheet_views(reference_paper(), &views).unwrap(),
+        ] {
+            let marks = page.marks();
+            let slab = marks
+                .iter()
+                .rposition(|m| {
+                    matches!(&m.kind,
+                PaperMarkKind::Path{points_mm,fill:Some(_),..} if points_mm.len()==3)
+                })
+                .unwrap();
+            let cut=marks.iter().position(|m|matches!(&m.kind,
+                PaperMarkKind::Path{points_mm,fill:Some(_),..} if m.clip.is_some() && points_mm.len()==4)).unwrap();
+            let symbol = marks
+                .iter()
+                .position(|m| {
+                    matches!(&m.kind,
+                PaperMarkKind::Path{points_mm,stroke:Some(_),..} if points_mm.as_slice()==expected)
+                })
+                .unwrap();
+            assert!(slab < cut && cut < symbol);
+        }
     }
 
     #[test]
@@ -2183,6 +2375,121 @@ mod tests {
     }
 
     #[test]
+    fn printed_dimension_labels_clear_spans_in_both_directions() {
+        let (width, height) = (9., 2.2);
+        for (dx, dy) in [(1., 0.), (0., 1.), (0.8, 0.6), (-0.6, 0.8)] {
+            let p = dimension_label_offset(dx, dy, width, height);
+            assert_eq!(p, dimension_label_offset(-dx, -dy, width, height));
+            let center = Point2::new(p.x + width * 0.5, p.y - height * 0.3);
+            assert!((center.x * dx - center.y * dy).abs() < 1e-10);
+            for x in [center.x - width * 0.5, center.x + width * 0.5] {
+                for y in [center.y - height * 0.5, center.y + height * 0.5] {
+                    assert!((x * dy + y * dx).abs() >= 1. - 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn issue_opening_tags_use_finite_clips_and_keep_real_overflow_checks() {
+        let viewport = reference_viewport();
+        let rect = viewport.paper_rect().unwrap();
+        let issue = |context: PlanContext, label: &str, source: Point2| {
+            let tag = crate::plan::PlanOpeningTag {
+                entity: Id::new(),
+                view: context.view_id,
+                opening: Id::new(),
+                anchor: Point2::default(),
+                label: label.into(),
+                diagnostic: None,
+                leader_style: Default::default(),
+                leader_source: Some(source),
+            };
+            let drawing = PlanDrawing::from_prisms(context, &BTreeMap::new(), vec![])?
+                .with_opening_tags(vec![tag])?;
+            compose_issue_sheet_views(reference_paper(), &[("Plan", viewport, context, &drawing)])
+        };
+        for crop in [
+            None,
+            Some(PlanCrop {
+                min: Point2::new(-40., -20.),
+                max: Point2::new(40., 20.),
+            }),
+        ] {
+            let context = PlanContext {
+                crop,
+                ..reference_context()
+            };
+            let page = issue(context, "Screen glazing", Point2::new(3., 0.)).unwrap();
+            assert!(
+                page.marks().iter().any(
+                    |m| matches!(&m.kind,PaperMarkKind::Text{text,..} if text=="Screen glazing")
+                )
+            );
+            for clip in page.marks().iter().filter_map(|m| m.clip) {
+                assert!(rect.contains(clip.min_mm) && rect.contains(clip.max_mm));
+                clip.validate().unwrap();
+            }
+            assert!(page.to_pdf().unwrap().starts_with(b"%PDF"));
+            // A leader outside the frame and a wide label inside a narrow
+            // badge must both fail even though a paint clip could hide them.
+            for (label, source) in [
+                ("D1", Point2::new(6., 0.)),
+                ("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", Point2::new(3., 0.)),
+            ] {
+                let err = issue(context, label, source).unwrap_err();
+                assert!(err.to_string().contains("overflow"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_tag_elbow_and_hidden_leader_paths_reach_pdf() {
+        use os_model::OpeningTagLeader::*;
+        let viewport = PaperViewport {
+            center_mm: Point2::new(100., 100.),
+            width_mm: 100.,
+            height_mm: 100.,
+            model_center_m: Point2::default(),
+            scale_denominator: 100.,
+        };
+        let bounds = PlanCrop {
+            min: Point2::new(-4., -4.),
+            max: Point2::new(4., 4.),
+        };
+        let mut tag = crate::plan::PlanOpeningTag {
+            entity: Id::new(),
+            view: Id::new(),
+            opening: Id::new(),
+            anchor: Point2::default(),
+            label: "D1".into(),
+            diagnostic: None,
+            leader_style: Elbow,
+            leader_source: Some(Point2::new(-2., -2.)),
+        };
+        for style in [Elbow, Hidden] {
+            tag.leader_style = style;
+            let mut marks = Vec::new();
+            append_opening_tag(&mut marks, &tag, bounds, viewport).unwrap();
+            assert_eq!(marks.len(), if style == Elbow { 3 } else { 1 });
+            let pdf =
+                String::from_utf8(SheetPage::new(210., 297., marks).unwrap().to_pdf().unwrap())
+                    .unwrap();
+            assert!(pdf.contains("<4431> Tj"));
+            for (x, y, u, v) in [(80., 120., 80., 100.), (80., 100., 95., 100.)] {
+                let path = format!(
+                    "{:.6} {:.6} m\n{:.6} {:.6} l",
+                    x * MM_TO_PT,
+                    (297. - y) * MM_TO_PT,
+                    u * MM_TO_PT,
+                    (297. - v) * MM_TO_PT
+                );
+                assert_eq!(pdf.contains(&path), style == Elbow);
+            }
+        }
+    }
+
+    #[test]
     fn opening_tag_sheet_box_termination_crop_orphan_and_vector_pdf() {
         let viewport = PaperViewport {
             center_mm: Point2::new(100., 100.),
@@ -2202,6 +2509,7 @@ mod tests {
             anchor: Point2::default(),
             label: "D1".into(),
             diagnostic: None,
+            leader_style: Default::default(),
             leader_source: None,
         };
         for (source, start, end) in [
@@ -2840,6 +3148,79 @@ mod tests {
             model_center_m: Point2::default(),
             scale_denominator: 100.,
         }
+    }
+
+    #[test]
+    fn plan_underlay_is_context_bound_non_recursive_and_native_only() {
+        let band = reference_context();
+        let active = PlanContext {
+            crop: Some(PlanCrop {
+                min: Point2::new(-0.25, -1.),
+                max: Point2::new(0.5, 1.),
+            }),
+            show_extensions: true,
+            ..band
+        };
+        let blank = || PlanDrawing::from_prisms(active, &BTreeMap::new(), vec![]).unwrap();
+        for stale in [
+            PlanContext {
+                model_revision: 2,
+                ..band
+            },
+            PlanContext {
+                settings_revision: 1,
+                ..band
+            },
+            PlanContext {
+                session_id: Id::new(),
+                ..band
+            },
+            PlanContext {
+                view_id: Id::new(),
+                ..band
+            },
+            PlanContext {
+                crop: active.crop,
+                ..band
+            },
+        ] {
+            assert!(blank().with_underlay(reference_host(stale)).is_err());
+        }
+        let nested = reference_host(band)
+            .with_underlay(reference_host(band))
+            .unwrap();
+        assert!(blank().with_underlay(nested).is_err());
+        let id = Id::new();
+        let missing = || PlanDrawing::from_prisms(band, &BTreeMap::new(), vec![id]).unwrap();
+        assert!(blank().with_underlay(missing()).is_err());
+        let extension = missing()
+            .with_provider_lines(BTreeMap::from([(
+                id,
+                vec![PlanLine {
+                    entity: id,
+                    feature: 0,
+                    start: Point2::new(-1., 0.),
+                    end: Point2::new(1., 0.),
+                    role: PlanRole::Cut,
+                }],
+            )]))
+            .unwrap();
+        assert!(
+            blank()
+                .with_underlay(extension)
+                .unwrap()
+                .underlay(active)
+                .unwrap()
+                .is_empty()
+        );
+        let drawing = blank().with_underlay(reference_host(band)).unwrap();
+        let lines = drawing.underlay(active).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].start, Point2::new(-0.25, 0.));
+        assert_eq!(lines[0].end, Point2::new(0.5, 0.));
+        assert!(drawing.provider_lines(active).unwrap().is_empty());
+        assert_eq!(drawing.pick(active, Point2::default()).unwrap(), None);
+        assert!(drawing.with_underlay(reference_host(band)).is_err());
     }
 
     #[test]

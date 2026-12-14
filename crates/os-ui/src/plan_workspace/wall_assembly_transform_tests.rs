@@ -512,6 +512,9 @@ fn wall_assembly_transform_mirror_axis_order_and_rotated_plan_snaps() {
             perpendicular: false,
             nearest: false,
             axis_extensions: false,
+            tangents: false,
+            centers: false,
+            quadrants: false,
         };
         let external = camera
             .project(plane(Point2::new(4.05, 4.)), viewport)

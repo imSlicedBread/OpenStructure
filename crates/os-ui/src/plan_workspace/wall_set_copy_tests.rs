@@ -717,6 +717,9 @@ fn copy_wall_assembly_snaps_and_rejects_partial_join_overlap_escape_and_stale_se
         midpoints: false,
         nearest: false,
         axis_extensions: false,
+        tangents: false,
+        centers: false,
+        quadrants: false,
     };
     let snapped = draft
         .target(

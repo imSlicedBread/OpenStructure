@@ -8,7 +8,7 @@ pub(crate) fn rounds(title: &str) -> Option<Vec<Detail>> {
         heights,
         build,
     };
-    Some(match title {
+    let mut rounds = match title {
         "Spindle Hall Materials Exchange" => vec![
             detail(
                 "Public porch and cleared aisle",
@@ -220,7 +220,9 @@ pub(crate) fn rounds(title: &str) -> Option<Vec<Detail>> {
             ),
         ],
         _ => return None,
-    })
+    };
+    rounds.push(craft::detail(title)?.1);
+    Some(rounds)
 }
 
 pub(crate) fn apply(editor: &mut Editor, rounds: &[Detail], next_only: bool) -> Result<()> {
@@ -247,7 +249,7 @@ pub(crate) fn apply(editor: &mut Editor, rounds: &[Detail], next_only: bool) -> 
     )
 }
 
-fn map_level(m: &Model) -> Result<Id> {
+pub(super) fn map_level(m: &Model) -> Result<Id> {
     m.levels
         .values()
         .find(|l| l.parameters.name == "Map porch")

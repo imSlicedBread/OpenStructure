@@ -30,6 +30,46 @@ pub struct OpeningTagParams {
 }
 pub type OpeningTag = Entity<OpeningTagParams>;
 
+/// View-specific presentation. A missing property preserves legacy straight leaders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpeningTagLeader {
+    #[default]
+    Straight,
+    Elbow,
+    Hidden,
+}
+
+const LEADER: &str = "core.opening_tag.leader";
+impl Entity<OpeningTagParams> {
+    pub fn leader_style(&self) -> OpeningTagLeader {
+        match self.header.properties.get(LEADER).and_then(|v| v.as_str()) {
+            Some("elbow") => OpeningTagLeader::Elbow,
+            Some("hidden") => OpeningTagLeader::Hidden,
+            _ => OpeningTagLeader::Straight,
+        }
+    }
+
+    pub fn set_leader_style(&mut self, style: OpeningTagLeader) -> Result<()> {
+        ensure(
+            self.header
+                .properties
+                .get(LEADER)
+                .is_none_or(|v| matches!(v.as_str(), Some("elbow" | "hidden" | "straight"))),
+            "Unknown opening tag leader setting",
+        )?;
+        let code = match style {
+            OpeningTagLeader::Straight => {
+                self.header.properties.remove(LEADER);
+                return Ok(());
+            }
+            OpeningTagLeader::Elbow => "elbow",
+            OpeningTagLeader::Hidden => "hidden",
+        };
+        self.header.properties.insert(LEADER.into(), code.into());
+        Ok(())
+    }
+}
+
 impl OpeningTagParams {
     pub fn validate(&self, model: &Model) -> Result<()> {
         ensure(
@@ -86,7 +126,10 @@ impl OpeningTagParams {
         model: &Model,
         opening: ResolvedOpening,
     ) -> std::result::Result<String, &'static str> {
-        let dimensions = format!("{:.3} × {:.3} m", opening.width, opening.height);
+        let dimensions = model
+            .project
+            .length_display()
+            .pair(opening.width, opening.height);
         let type_name = opening.type_name.as_deref().unwrap_or("Legacy");
         Ok(match self.label_preset {
             OpeningTagLabelPreset::Full => format!("{} · {type_name} · {dimensions}", opening.name),

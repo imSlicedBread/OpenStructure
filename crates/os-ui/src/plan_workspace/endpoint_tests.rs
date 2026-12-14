@@ -2,6 +2,8 @@
 use super::*;
 #[path = "arc_dimension_tests.rs"]
 mod arc_dimension_tests;
+#[path = "arc_snap_tests.rs"]
+mod arc_snap_tests;
 #[path = "arc_tests.rs"]
 mod arc_tests;
 #[path = "crop_tests.rs"]
@@ -12,12 +14,18 @@ mod face_tests;
 mod groups_tests;
 #[path = "junction_tests.rs"]
 mod junction_tests;
+#[path = "project_units_tests.rs"]
+mod project_units_tests;
 #[path = "split_tests.rs"]
 mod split_tests;
 #[path = "wall_assembly_array_tests.rs"]
 mod wall_assembly_array_tests;
 #[path = "wall_assembly_transform_tests.rs"]
 mod wall_assembly_transform_tests;
+#[path = "wall_chain_tests.rs"]
+mod wall_chain_tests;
+#[path = "wall_rectangle_tests.rs"]
+mod wall_rectangle_tests;
 #[path = "wall_set_copy_tests.rs"]
 mod wall_set_copy_tests;
 #[path = "wall_set_move_tests.rs"]
@@ -966,6 +974,29 @@ fn key_pressed(key: egui::Key) -> egui::Event {
 }
 
 #[test]
+fn position_pin_wall_hides_handles_until_unpin_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let before = h.app.editor.document.model().clone();
+        assert_eq!(h.circles().len(), 2);
+        h.click_text_in_band("Pin", 0., size.y);
+        h.settle();
+        assert!(h.app.editor.document.model().is_pinned(h.wall));
+        assert!(h.circles().is_empty());
+        let end = h.point(Point2::new(1., 0.));
+        h.press(end);
+        assert!(h.app.plans.endpoint_drag.is_none());
+        h.release(end);
+        h.app.select(Some(h.wall));
+        h.settle();
+        h.click_text_in_band("Unpin", 0., size.y);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.circles().len(), 2);
+    }
+}
+
+#[test]
 fn endpoint_handles_render_and_hit_in_logical_points() {
     for (size, scale) in PROFILES {
         let mut h = Harness::new(size, scale);
@@ -1209,6 +1240,167 @@ fn endpoint_resize_previews_and_commits_hosted_doors_and_windows() {
                     assert_eq!(h.app.editor.document.model(), &after);
                     assert_eq!(h.app.editor.scene, committed_scene);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn equal_gaps_wall_drag_resolves_all_openings_and_rejects_insufficient_length() {
+    for (size, scale) in PROFILES {
+        for valid in [true, false] {
+            let mut h = Harness::new(size, scale);
+            let (id, _) = add_endpoint_opening(&mut h, os_model::OpeningKind::Door, true);
+            let mut p = h.app.editor.document.model().openings[&id]
+                .parameters
+                .clone();
+            p.offset = 1.1;
+            let second = os_model::Opening::new("core.opening", p);
+            let other = second.id();
+            h.app
+                .editor
+                .command("Second", Command::AddOpening(second))
+                .unwrap();
+            let locks = h
+                .app
+                .editor
+                .document
+                .model()
+                .equal_gap_locks(&[id, other].into(), os_model::GapExtent::WallEnds)
+                .unwrap();
+            h.app
+                .editor
+                .document
+                .execute(
+                    "Lock",
+                    locks
+                        .into_iter()
+                        .map(|(id, c)| Command::SetOpeningClearance {
+                            id,
+                            clearance: Some(c),
+                        })
+                        .collect(),
+                )
+                .unwrap();
+            h.app.editor.regenerate().unwrap();
+            h.app.plans.snaps.enabled = false;
+            h.settle();
+            h.app.select(Some(h.wall));
+            h.frame(vec![]);
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            let scene = h.app.editor.scene.clone();
+            h.press(h.point(before.walls[&h.wall].parameters.end()));
+            let pointer = h.point(Point2::new(0., if valid { 1. } else { 0. }));
+            h.frame(vec![egui::Event::PointerMoved(pointer)]);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.scene, scene);
+            h.release(pointer);
+            h.settle();
+            if valid {
+                let m = h.app.editor.document.model();
+                let gap = (m.walls[&h.wall].parameters.length() - 1.2) / 3.;
+                assert!(
+                    (m.openings[&id].parameters.offset - gap).abs() < 1e-9,
+                    "{}",
+                    h.app.status
+                );
+                assert!((m.openings[&other].parameters.offset - 2. * gap - 0.6).abs() < 1e-9);
+                for element in [id, other, h.wall] {
+                    assert_ne!(h.app.editor.scene[&element], scene[&element]);
+                }
+                assert_eq!(
+                    h.app.editor.document.history_stats().undo_entries,
+                    history.undo_entries + 1
+                );
+                h.app.history(false);
+                assert_eq!(h.app.editor.document.model(), &before);
+            } else {
+                assert_eq!(h.app.editor.document.model(), &before);
+                assert_eq!(h.app.editor.document.history_stats(), history);
+                assert_eq!(h.app.editor.scene, scene);
+            }
+        }
+    }
+}
+
+#[test]
+fn equal_clearance_endpoint_preview_and_commit_follow_the_host_in_split_view() {
+    use os_model::{OpeningClearance, OpeningKind};
+    for (size, scale) in PROFILES {
+        for (kind, typed) in [(OpeningKind::Door, false), (OpeningKind::Window, true)] {
+            for start in [true, false] {
+                let mut h = Harness::new(size, scale);
+                let (id, _) = add_endpoint_opening(&mut h, kind, typed);
+                h.app
+                    .editor
+                    .command(
+                        "Keep centered",
+                        os_document::Command::SetOpeningClearance {
+                            id,
+                            clearance: Some(OpeningClearance::EQUAL),
+                        },
+                    )
+                    .unwrap();
+                h.settle();
+                h.app.select(Some(h.wall));
+                h.frame(vec![]);
+                let before = h.app.editor.document.model().clone();
+                let history = h.app.editor.document.history_stats();
+                let scene = h.app.editor.scene.clone();
+                let wall = &before.walls[&h.wall].parameters;
+                h.press(h.point(if start { wall.start() } else { wall.end() }));
+                let point = Point2::new(0., 1.);
+                let pointer = h.point(point);
+                h.frame(vec![egui::Event::PointerMoved(pointer)]);
+                let proposed = h
+                    .app
+                    .wall_gesture
+                    .as_ref()
+                    .unwrap()
+                    .parameters(point)
+                    .unwrap();
+                let context = h.app.editor.native_plan_context(h.view).unwrap();
+                let preview = crate::opening_tools::endpoint_resize_preview(
+                    &before, h.wall, &proposed, context,
+                )
+                .unwrap();
+                assert!(!preview.is_empty());
+                assert_eq!(h.app.editor.document.model(), &before);
+                assert_eq!(h.app.editor.scene, scene);
+                assert_eq!(h.app.editor.document.history_stats(), history);
+                h.release(pointer);
+                h.settle();
+                assert!(!h.app.status_error, "{}", h.app.status);
+                let after = h.app.editor.document.model().clone();
+                let p = after
+                    .resolve_opening(&after.openings[&id].parameters)
+                    .unwrap();
+                assert_ne!(p.offset, before.openings[&id].parameters.offset);
+                assert!(
+                    (2. * p.offset + p.width - after.walls[&h.wall].parameters.length()).abs()
+                        < 1e-9
+                );
+                assert_eq!(after.opening_clearances, before.opening_clearances);
+                assert_eq!(
+                    h.app.editor.scene[&id],
+                    crate::opening_tools::panel_mesh(&after, id).unwrap()
+                );
+                assert_eq!(
+                    h.app.editor.scene[&h.wall],
+                    crate::opening_tools::host_mesh(&after, h.wall).unwrap()
+                );
+                assert_eq!(
+                    h.app.editor.document.history_stats().undo_entries,
+                    history.undo_entries + 1
+                );
+                h.app.history(false);
+                h.settle();
+                assert_eq!(h.app.editor.document.model(), &before);
+                assert_eq!(h.app.editor.scene, scene);
+                h.app.history(true);
+                h.settle();
+                assert_eq!(h.app.editor.document.model(), &after);
             }
         }
     }
@@ -1558,6 +1750,274 @@ fn endpoint_handles_require_selected_checked_visible_native_wall() {
     }
 }
 
+fn xy_control(h: &mut Harness, label: &str) {
+    h.frame(vec![]);
+    h.click_text_in_band(label, 0., h.size.y);
+    h.frame(vec![]);
+}
+
+fn xy_text(h: &mut Harness, text: &str) {
+    let field = h
+        .ctx
+        .read_response(egui::Id::new("wall_coordinate_pair"))
+        .expect("coordinate field");
+    h.click(field.rect.center());
+    h.frame(vec![egui::Event::Text(text.into())]);
+    h.frame(vec![]);
+}
+
+fn xy_enter(h: &mut Harness) {
+    h.frame(vec![key_pressed(egui::Key::Enter)]);
+    h.frame(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+}
+
+#[test]
+fn wall_coordinates_imperial_mixed_units_and_angles() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let before = h.app.editor.document.model().clone();
+        h.app.begin_plan_wall(h.view);
+        xy_control(&mut h, "X,Y");
+        xy_text(&mut h, "-1' 6\", 0.5");
+        xy_enter(&mut h);
+        xy_control(&mut h, "ΔXY");
+        xy_text(&mut h, "8'-2 1/2\", 0");
+        assert_eq!(h.app.editor.document.model(), &before);
+        xy_enter(&mut h);
+        h.settle();
+        let after = h.app.editor.document.model();
+        let w = after.walls.values().find(|w| w.id() != h.wall).unwrap();
+        assert_eq!(w.parameters.start(), Point2::new(-0.4572, 0.5));
+        assert!((w.parameters.length() - 2.5019).abs() < 1e-12);
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.begin_plan_wall(h.view);
+        let wall = h.app.wall_gesture.as_mut().unwrap();
+        wall.start = Some(Point2::new(0., 0.));
+        wall.length = "6.5 ft".into();
+        wall.angle_degrees = "90 in".into();
+        assert!(wall.parameters(Point2::new(1., 0.)).is_err());
+        wall.angle_degrees = "90".into();
+        assert!((wall.parameters(Point2::new(1., 0.)).unwrap().length() - 1.9812).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn wall_coordinates_create_by_keyboard_preview_undo_and_reject_bad_points() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let scene = h.app.editor.scene.clone();
+        h.app.begin_plan_wall(h.view);
+        xy_control(&mut h, "X,Y");
+        h.frame(vec![egui::Event::Text("-0.5, 0.6".into())]);
+        xy_enter(&mut h);
+        assert_eq!(
+            h.app.wall_gesture.as_ref().unwrap().start,
+            Some(Point2::new(-0.5, 0.6))
+        );
+        h.frame(vec![egui::Event::Text("0.8, 0.9".into())]);
+        h.frame(vec![]);
+        assert!(
+            h.output.shapes.iter().any(
+                |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text=="Exact input")
+            )
+        );
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        assert_eq!(h.app.editor.scene, scene);
+        xy_enter(&mut h);
+        h.settle();
+        let after = h.app.editor.document.model().clone();
+        assert_eq!(after.walls.len(), 2, "{}", h.app.status);
+        let p = &after
+            .walls
+            .values()
+            .find(|w| w.id() != h.wall)
+            .unwrap()
+            .parameters;
+        assert_eq!(p.start(), Point2::new(-0.5, 0.6));
+        assert_eq!(p.end(), Point2::new(0.8, 0.9));
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.history(true);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &after);
+        for input in ["nan,0", "1,", "-1,0"] {
+            h.app.select(Some(h.wall));
+            h.app
+                .begin_plan_wall_edit(h.view, h.wall, WallEdit::ResizeEnd);
+            xy_control(&mut h, "X,Y");
+            xy_text(&mut h, input);
+            xy_enter(&mut h);
+            assert!(h.app.wall_gesture.is_some(), "{input}");
+            h.click(h.point(Point2::new(0.5, 0.2)));
+            assert_eq!(h.app.editor.document.model(), &after);
+            h.frame(vec![escape()]);
+            assert!(h.app.wall_gesture.is_none());
+        }
+    }
+}
+
+#[test]
+fn wall_coordinates_world_resize_and_relative_move_rotated_plan() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let mut model = h.app.editor.document.model().clone();
+        let base = 100_000_000.;
+        let p = &mut model.walls.get_mut(&h.wall).unwrap().parameters;
+        *p.path.straight_start_mut().unwrap() = Point2::new(base - 1., base);
+        *p.path.straight_end_mut().unwrap() = Point2::new(base + 1., base);
+        let rotation: f64 = 0.63;
+        let basis = os_model::PlanViewBasis {
+            origin: Point2::new(base, base),
+            rotation,
+        };
+        model
+            .views
+            .get_mut(&h.view)
+            .unwrap()
+            .parameters
+            .plan
+            .as_mut()
+            .unwrap()
+            .basis = basis;
+        h.app.editor.document = Document::from_model(model).unwrap();
+        h.app.editor.regenerate().unwrap();
+        h.app.plans.poll(&h.app.editor);
+        h.app.focus_plan(Some(h.view));
+        h.app.select(Some(h.wall));
+        h.settle();
+        for mode in [WallEdit::ResizeStart, WallEdit::ResizeEnd] {
+            let before = h.app.editor.document.model().clone();
+            let original = &before.walls[&h.wall].parameters;
+            h.app.begin_plan_wall_edit(h.view, h.wall, mode);
+            xy_control(&mut h, "X,Y");
+            xy_control(&mut h, "World XY");
+            xy_text(&mut h, "100000000.25, 100000000.5");
+            xy_control(&mut h, "Apply XY");
+            h.settle();
+            let p = &h.app.editor.document.model().walls[&h.wall].parameters;
+            let expected = Point2::new(base + 0.25, base + 0.5);
+            if mode == WallEdit::ResizeStart {
+                assert_eq!((p.start(), p.end()), (expected, original.end()));
+            } else {
+                assert_eq!((p.start(), p.end()), (original.start(), expected));
+            }
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+        }
+        h.app.begin_plan_wall_edit(h.view, h.wall, WallEdit::Move);
+        xy_control(&mut h, "X,Y");
+        xy_text(&mut h, "0, 0");
+        xy_control(&mut h, "Set point");
+        xy_control(&mut h, "ΔXY");
+        xy_text(&mut h, "0.75, -0.25");
+        xy_enter(&mut h);
+        h.settle();
+        let (s, c) = rotation.sin_cos();
+        let world = &h.app.editor.document.model().walls[&h.wall].parameters;
+        for (p, x) in [(world.start(), base - 1.), (world.end(), base + 1.)] {
+            assert_eq!(
+                p,
+                Point2::new(x + (0.75 * c + 0.25 * s), base + (0.75 * s - 0.25 * c))
+            );
+        }
+    }
+}
+
+#[test]
+fn wall_coordinates_mix_snapped_and_typed_picks_and_cancel_stale_revision() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let before = h.app.editor.document.model().clone();
+        h.app.begin_plan_wall(h.view);
+        h.frame(vec![]);
+        let start = Point2::new(1., 0.);
+        h.click(h.point(start) + egui::vec2(2., 1.));
+        assert_eq!(h.app.wall_gesture.as_ref().unwrap().start, Some(start));
+        xy_control(&mut h, "X,Y");
+        xy_control(&mut h, "ΔXY");
+        xy_text(&mut h, "0, 1");
+        h.click(h.point(Point2::new(-1., 0.)));
+        h.settle();
+        let model = h.app.editor.document.model();
+        let new = &model
+            .walls
+            .values()
+            .find(|w| w.id() != h.wall)
+            .unwrap()
+            .parameters;
+        assert_eq!((new.start(), new.end()), (start, Point2::new(1., 1.)));
+        h.app.history(false);
+        h.settle();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app
+            .begin_plan_wall_edit(h.view, h.wall, WallEdit::ResizeEnd);
+        xy_control(&mut h, "X,Y");
+        xy_text(&mut h, "1.5, 0");
+        h.app
+            .editor
+            .command(
+                "Interleaved edit",
+                Command::RenameProject("New revision".into()),
+            )
+            .unwrap();
+        xy_enter(&mut h);
+        h.settle();
+        assert!(h.app.wall_gesture.is_none());
+        assert_eq!(h.app.editor.document.model().walls, before.walls);
+    }
+}
+
+#[test]
+fn wall_coordinates_arc_offsets_use_previous_point() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        let before = h.app.editor.document.model().clone();
+        h.app.begin_plan_arc(h.view);
+        xy_control(&mut h, "X,Y");
+        xy_text(&mut h, "-0.5, 0.5");
+        xy_enter(&mut h);
+        xy_control(&mut h, "ΔXY");
+        xy_text(&mut h, "0.5, 0.5");
+        xy_enter(&mut h);
+        xy_text(&mut h, "0.5, -0.5");
+        assert_eq!(h.app.editor.document.model(), &before);
+        xy_enter(&mut h);
+        h.settle();
+        let model = h.app.editor.document.model();
+        let arc = &model
+            .walls
+            .values()
+            .find(|w| w.id() != h.wall)
+            .expect("new circular wall")
+            .parameters;
+        assert!(arc.start().distance(Point2::new(-0.5, 0.5)) < 1e-10);
+        assert!(arc.end().distance(Point2::new(0.5, 0.5)) < 1e-10);
+        assert!(
+            arc.path
+                .point(arc.length() / 2.)
+                .distance(Point2::new(0., 1.))
+                < 1e-10
+        );
+    }
+}
+
 #[test]
 fn endpoint_drag_reuses_snapping_and_exact_input_precedence() {
     for (size, scale) in PROFILES {
@@ -1702,6 +2162,79 @@ fn aligned_dimensions_author_live_endpoint_references_with_one_history_step() {
         assert!(!h.app.editor.document.model().dimensions.contains_key(&id));
         h.app.history(true);
         assert_eq!(h.app.editor.document.model().dimensions[&id], dimension);
+    }
+}
+
+#[test]
+fn display_units_dimension_bounds_pick_and_history_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        let mut h = Harness::new(size, scale);
+        h.app
+            .begin_dimension(h.view, os_model::DimensionLayout::Aligned);
+        h.click(h.point(Point2::new(-1., 0.)));
+        h.click(h.point(Point2::new(1., 0.)));
+        h.click(h.point(Point2::new(0., 0.5)));
+        h.settle();
+        let id = h.app.selected.unwrap();
+        h.app.select(None);
+        h.settle();
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let revision = h.app.editor.document.revision();
+        let camera = h.app.plans.cameras[&h.view];
+        for (label, text) in [
+            ("Feet and inches (1/16)", "6'-6 3/4\""),
+            ("Millimetres", "2000 mm"),
+            ("Decimal feet", "6.562 ft"),
+            ("Metres", "2.000 m"),
+        ] {
+            xy_control(&mut h, "Units");
+            xy_control(&mut h, label);
+            h.frame(vec![]);
+            let shape = h
+                .output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == text => Some(t),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {text} at {scale}"));
+            let center = shape.pos + shape.galley.size() * 0.5;
+            let edge = center + egui::vec2(35., 0.);
+            let canvas = h.app.plans.canvas_rect.unwrap();
+            let hit = h
+                .app
+                .plans
+                .drawing
+                .as_ref()
+                .unwrap()
+                .pick_dimension_screen(
+                    h.app.editor.native_plan_context(h.view).unwrap(),
+                    camera,
+                    [canvas.width() as f64, canvas.height() as f64],
+                    Point2::new(
+                        (edge.x - canvas.left()) as f64,
+                        (edge.y - canvas.top()) as f64,
+                    ),
+                    1.,
+                )
+                .unwrap();
+            assert_eq!(
+                hit,
+                if text.contains('/') { Some(id) } else { None },
+                "{label}"
+            );
+            if text.contains('/') {
+                h.click(edge);
+                assert_eq!(h.app.selected, Some(id));
+                h.app.select(None);
+            }
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            assert_eq!(h.app.editor.document.revision(), revision);
+            assert_eq!(h.app.plans.cameras[&h.view], camera);
+        }
     }
 }
 
@@ -2405,10 +2938,13 @@ fn endpoint_installed_drag_submits_and_worker_owns_completion() {
     let directory =
         std::env::var_os("OPENSTRUCTURE_WALL_TEST_PLUGIN").expect("installed Wall directory");
     for (size, scale) in PROFILES {
-        for mode in [
-            WallEdit::ResizeStart,
-            WallEdit::ResizeEnd,
-            WallEdit::TrimEnd,
+        for (mode, centered, xy) in [
+            (WallEdit::ResizeStart, false, false),
+            (WallEdit::ResizeEnd, false, false),
+            (WallEdit::TrimEnd, false, false),
+            (WallEdit::ResizeStart, true, false),
+            (WallEdit::ResizeEnd, true, false),
+            (WallEdit::ResizeEnd, true, true),
         ] {
             for cancel in [false, true] {
                 let mut h = Harness::new(size, scale);
@@ -2418,6 +2954,21 @@ fn endpoint_installed_drag_submits_and_worker_owns_completion() {
                     os_model::OpeningKind::Window
                 };
                 let (opening_id, _) = add_endpoint_opening(&mut h, kind, true);
+                if centered {
+                    let mut model = h.app.editor.document.model().clone();
+                    model
+                        .opening_clearances
+                        .insert(opening_id, os_model::OpeningClearance::EQUAL);
+                    model
+                        .settle_opening_clearances(h.app.editor.document.model())
+                        .unwrap();
+                    h.app.editor.document = Document::from_model(model).unwrap();
+                    h.app.editor.pending_geometry.extend([h.wall, opening_id]);
+                    h.app.editor.regenerate().unwrap();
+                    h.app.plans.poll(&h.app.editor);
+                    h.app.focus_plan(Some(h.view));
+                    h.settle();
+                }
                 let boundary = (mode == WallEdit::TrimEnd).then(|| add_trim_boundary(&mut h, 1.5));
                 h.app.editor.host.unload(os_walls::PLUGIN_ID).unwrap();
                 h.app
@@ -2446,15 +2997,31 @@ fn endpoint_installed_drag_submits_and_worker_owns_completion() {
                         _ => None,
                     })
                     .unwrap();
-                h.press(title);
-                let to = egui::pos2(40.0, 90.0);
-                h.frame(vec![egui::Event::PointerMoved(to)]);
-                h.release(to);
-                h.frame(vec![]);
+                // Keyboard entry needs the toolbar, so leave the palette at its
+                // default lower-right position for the XY case.
+                if !xy {
+                    h.press(title);
+                    let to = egui::pos2(40.0, 90.0);
+                    h.frame(vec![egui::Event::PointerMoved(to)]);
+                    h.release(to);
+                    h.frame(vec![]);
+                }
                 let before = h.app.editor.document.model().clone();
-                if mode == WallEdit::TrimEnd {
+                if mode == WallEdit::TrimEnd || xy {
                     h.app.begin_plan_wall_edit(h.view, h.wall, mode);
                     h.frame(vec![]);
+                    if xy {
+                        xy_control(&mut h, "X,Y");
+                        assert!(
+                            h.app
+                                .wall_gesture
+                                .as_ref()
+                                .is_some_and(|g| g.uses_coordinates()),
+                            "XY control at {size:?}, status {}",
+                            h.app.status
+                        );
+                        xy_text(&mut h, "0, 1");
+                    }
                 } else {
                     let moving = if mode == WallEdit::ResizeStart {
                         before.walls[&h.wall].parameters.start()
@@ -2494,7 +3061,9 @@ fn endpoint_installed_drag_submits_and_worker_owns_completion() {
                 };
                 h.frame(vec![egui::Event::PointerMoved(p)]);
                 assert_eq!(h.app.editor.document.model(), &before);
-                if mode == WallEdit::TrimEnd {
+                if xy {
+                    h.frame(vec![key_pressed(egui::Key::Enter)]);
+                } else if mode == WallEdit::TrimEnd {
                     h.click(p);
                 } else {
                     h.release(p);
@@ -2519,10 +3088,17 @@ fn endpoint_installed_drag_submits_and_worker_owns_completion() {
                     let edited = h.app.editor.document.model().clone();
                     assert_eq!(edited.walls[&h.wall].header, before.walls[&h.wall].header);
                     assert_eq!(edited.walls[&h.wall].parameters, expected);
-                    assert_eq!(
-                        edited.openings[&opening_id].parameters,
-                        before.openings[&opening_id].parameters
-                    );
+                    let mut expected_opening = before.openings[&opening_id].parameters.clone();
+                    if centered {
+                        let width = before.resolve_opening(&expected_opening).unwrap().width;
+                        expected_opening.offset = (expected.length() - width) * 0.5;
+                        assert_ne!(
+                            expected_opening.offset,
+                            before.openings[&opening_id].parameters.offset
+                        );
+                    }
+                    assert_eq!(edited.opening_clearances, before.opening_clearances);
+                    assert_eq!(edited.openings[&opening_id].parameters, expected_opening);
                     h.app.history(false);
                     assert_eq!(h.app.editor.document.model(), &before);
                     assert!(!h.app.editor.document.can_undo());

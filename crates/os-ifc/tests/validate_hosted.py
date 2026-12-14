@@ -50,10 +50,13 @@ def check_color(item, expected_color):
 def check_grids(model, specification):
     expected = {row[0]: row[1:] for row in (record.split(",") for record in specification.split("|"))} if specification else {}
 
+    segments = {}
+
     def check_axis(identifier, name, curve, building):
         expected_name, expected_building, *coordinates = expected.pop(identifier)
         assert name == expected_name and native_id(building) == expected_building
         assert curve.is_a("IfcPolyline")
+        segments[identifier] = np.array([point.Coordinates for point in curve.Points])
         np.testing.assert_allclose([point.Coordinates for point in curve.Points],
                                    np.asarray(coordinates, dtype=float).reshape((2, 2)), atol=1e-8)
 
@@ -88,6 +91,7 @@ def check_grids(model, specification):
         curve, = curves.Elements
         check_axis(native_id(grid), grid.Name, curve, building)
     assert not expected
+    return segments
 
 
 def check_direct_material(product, solid, color, material_id):
@@ -333,7 +337,7 @@ def validate(path):
     assert len(model.by_type("IfcRelFillsElement")) == 4
     types = model.by_type("IfcDoorType") + model.by_type("IfcWindowType")
     source = next(iter(expected.values()))
-    check_grids(model, source[51])
+    grid_segments = check_grids(model, source[51])
     unplaced_id = source[50]
     assert {native_id(ty) for ty in types} == {r[10] for r in expected.values() if r[10]} | (
         {unplaced_id} if unplaced_id else set()
@@ -365,6 +369,14 @@ def validate(path):
     check_columns(model, columns, settings)
     check_flights(model, flights, settings)
     check_railings(model, railings, railing_types, settings)
+
+    def aperture_point(filling, anchor="Center"):
+        void = filling.FillsVoids[0].RelatingOpeningElement
+        wall = void.VoidsElements[0].RelatingBuildingElement
+        axis = matrix(wall)[:2, 0]
+        fraction = {"Start": 0., "Center": 0.5, "End": 1.}[anchor]
+        return wall, axis, matrix(void)[:2, 3] + axis * (filling.OverallWidth * fraction)
+
     cut_volume = {}
     walls_by_source = {}
     for fill in fillings:
@@ -379,11 +391,71 @@ def validate(path):
         assert pose == r[30] and bool(pose_marker) == bool(r[30])
         description, clearance_marker, clearance = description.partition(";clearance=")
         assert clearance == r[49] and bool(clearance_marker) == bool(r[49])
-        if clearance:
+        if clearance.startswith("Gaps:"):
+            # Check each measured interval in station order against the source
+            # geometry, independently of the member order in the IFC stream.
+            group = sorted((item for item in expected.values()
+                            if item[2] == r[2] and item[49].startswith("Gaps:")),
+                           key=lambda item: float(item[4]))
+            assert clearance == f"Gaps:{group.index(r)}:{len(group)}"
+            gaps, station = [], 0.
+            for item in group:
+                gaps.append(float(item[4]) - station)
+                station = float(item[4]) + float(item[6])
+            gaps.append(math.hypot(ex - sx, ey - sy) - station)
+            assert min(gaps) >= 0.001 and max(gaps) - min(gaps) <= 1e-8
+        elif clearance.startswith(("Align:", "Anchor:")):
+            if clearance.startswith("Align:"):
+                moving = target = "Center"
+                reference_id = clearance.split(":")[1]
+            else:
+                _, moving, target, reference_id = clearance.split(":")
+            host, axis, point = aperture_point(fill, moving)
+            if target == "Grid":
+                start, end = grid_segments[reference_id]
+                vector = end - start
+                t = (point - start) @ vector / (vector @ vector)
+                assert -1e-8 <= t <= 1. + 1e-8
+                np.testing.assert_allclose(start + t * vector, point, rtol=0., atol=1e-8)
+            else:
+                if target in ("Left", "Right", "Axis"):
+                    other_host, = [wall for wall in model.by_type("IfcWall") if native_id(wall) == reference_id]
+                    transform = matrix(other_host)
+                    solid = other_host.Representation.Representations[0].Items[0]
+                    expected_offset = {"Left": 0.5, "Right": -0.5, "Axis": 0.}[target] * solid.SweptArea.YDim
+                    assert abs((point - transform[:2, 3]) @ transform[:2, 1] - expected_offset) <= 1e-8
+                else:
+                    reference, = [item for item in fillings if native_id(item) == reference_id]
+                    other_host, other_axis, other_point = aperture_point(reference, target)
+                    assert abs(abs(axis @ other_axis) - 1.) <= 1e-8
+                    assert abs((point - other_point) @ axis) <= 1e-8
+                assert host != other_host
+                storeys = [wall.ContainedInStructure[0].RelatingStructure
+                           for wall in (host, other_host)]
+                buildings = []
+                for storey in storeys:
+                    assert storey.is_a("IfcBuildingStorey")
+                    parent, = storey.Decomposes
+                    assert parent.RelatingObject.is_a("IfcBuilding")
+                    buildings.append(parent.RelatingObject)
+                assert buildings[0] == buildings[1]
+                # Each exported wall has fillings in this fixture. Check the
+                # intended elevations independently of the horizontal projection.
+                for wall, storey in zip((host, other_host), storeys):
+                    elevations = {float(item[16]) for item in expected.values()
+                                  if item[2] == native_id(wall)}
+                    z, = elevations
+                    assert math.isclose(storey.Elevation, z, rel_tol=0., abs_tol=1e-8)
+        elif clearance:
             lock_end, distance = clearance.split(":")
-            assert lock_end in ("Start", "End")
-            expected_distance = offset if lock_end == "Start" else math.hypot(ex - sx, ey - sy) - width - offset
-            assert math.isclose(float(distance), expected_distance, abs_tol=1e-8)
+            assert lock_end in ("Start", "End", "Equal")
+            end_gap = math.hypot(ex - sx, ey - sy) - width - offset
+            if lock_end == "Equal":
+                assert distance == "0.0"
+                assert math.isclose(offset, end_gap, rel_tol=0, abs_tol=1e-8)
+            else:
+                expected_distance = offset if lock_end == "Start" else end_gap
+                assert math.isclose(float(distance), expected_distance, abs_tol=1e-8)
         description, pane_marker, pane = description.partition(";pane=")
         assert pane == r[42] and bool(pane_marker) == bool(r[42])
         description, lite_marker, lite_pin = description.partition(";lite=")
@@ -636,4 +708,4 @@ if __name__ == "__main__":
         validate(Path(argument))
     print(json.dumps({"validator": ifcopenshell.version, "schema": "IFC4", "schema_errors": 0,
                       "fixtures": len(sys.argv) - 1, "openings": 4 * (len(sys.argv) - 1),
-                      "checks": "identity, grids, slabs, columns, stair and ramp flights, stair railings and members, phases and lifecycles, marks, unplaced types, clearance locks, frames, panes, sidelights, accessories, Length properties and formulas, mullions, poses, materials and RGB, compound layers and flips, shaped voids, OCC solid bounds and volumes"}))
+                      "checks": "identity, grids, slabs, columns, stair and ramp flights, stair railings and members, phases and lifecycles, marks, unplaced types, clearance locks, opening centers and jambs aligned to openings, grids, wall axes and faces, frames, panes, sidelights, accessories, Length properties and formulas, mullions, poses, materials and RGB, compound layers and flips, shaped voids, OCC solid bounds and volumes"}))

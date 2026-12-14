@@ -154,6 +154,280 @@ fn begin_jamb(h: &mut Harness, id: Id, start: bool) -> egui::Pos2 {
 }
 
 #[test]
+fn equal_gaps_elevation_resize_moves_neighbor_and_tracks_grabbed_jamb() {
+    for profile in 0..2 {
+        for start in [false, true] {
+            let (mut h, id, view) = fixture(profile, OpeningKind::Window, true);
+            let mut p = h.app.editor.document.model().openings[&id]
+                .parameters
+                .clone();
+            p.offset = 7.;
+            let neighbor = Opening::new("core.opening", p);
+            let other = neighbor.id();
+            h.app
+                .editor
+                .command("Neighbor", Command::AddOpening(neighbor))
+                .unwrap();
+            let locks = h
+                .app
+                .editor
+                .document
+                .model()
+                .equal_gap_locks(&[id, other].into(), os_model::GapExtent::WallEnds)
+                .unwrap();
+            h.app
+                .editor
+                .document
+                .execute(
+                    "Lock",
+                    locks
+                        .into_iter()
+                        .map(|(id, c)| Command::SetOpeningClearance {
+                            id,
+                            clearance: Some(c),
+                        })
+                        .collect(),
+                )
+                .unwrap();
+            h.app.editor.regenerate().unwrap();
+            h.app.plans.snaps.enabled = false;
+            h.settle();
+            h.app.select(Some(id));
+            let before = h.app.editor.document.model().clone();
+            let scene = h.app.editor.scene.clone();
+            let camera = h.app.plans.cameras[&view];
+            let at = jamb_point(&h, id, start);
+            let from = begin_jamb(&mut h, id, start);
+            let delta = if start { -0.2 } else { 0.4 };
+            let to = from + egui::vec2((delta * camera.pixels_per_metre) as f32, 0.);
+            h.frame(vec![egui::Event::PointerMoved(to)]);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.scene, scene);
+            h.frame(vec![button(to, false)]);
+            h.settle();
+            let m = h.app.editor.document.model();
+            assert!(
+                (jamb_point(&h, id, start).x - at.x - delta).abs() < 1e-5,
+                "{}",
+                h.app.status
+            );
+            assert!(
+                (m.resolve_opening(&m.openings[&id].parameters)
+                    .unwrap()
+                    .width
+                    - 1.8)
+                    .abs()
+                    < 1e-5
+            );
+            assert_ne!(m.openings[&other], before.openings[&other]);
+            assert_ne!(h.app.editor.scene[&other], scene[&other]);
+            h.app.history(false);
+            assert_eq!(h.app.editor.document.model(), &before);
+        }
+    }
+}
+
+#[test]
+fn opening_alignment_elevation_protects_pinned_jamb_and_allows_opposite_resize() {
+    use os_model::{AlignmentTarget, Grid, GridParams, OpeningAlignment, OpeningAnchor};
+    for profile in 0..2 {
+        let (mut h, id, view) = fixture(profile, OpeningKind::Door, false);
+        let model = h.app.editor.document.model();
+        let p = model
+            .resolve_opening(&model.openings[&id].parameters)
+            .unwrap();
+        let host = &model.walls[&p.host].parameters;
+        let start = profile == 0;
+        let anchor = if start {
+            OpeningAnchor::Start
+        } else {
+            OpeningAnchor::End
+        };
+        let station = p.offset + p.width * anchor.fraction();
+        let grid = Grid::new(
+            "core.grid",
+            GridParams {
+                name: "Vertical".into(),
+                building: model.levels[&host.level].parameters.building,
+                start: host.path.offset_point(station, -3.),
+                end: host.path.offset_point(station, 3.),
+            },
+        );
+        let lock = OpeningAlignment {
+            anchor,
+            reference: grid.id(),
+            target: AlignmentTarget::Grid,
+        }
+        .clearance();
+        h.app
+            .editor
+            .command("Grid", Command::AddGrid(grid))
+            .unwrap();
+        h.app
+            .editor
+            .command(
+                "Align",
+                Command::SetOpeningClearance {
+                    id,
+                    clearance: Some(lock),
+                },
+            )
+            .unwrap();
+        h.settle();
+        h.app.select(Some(id));
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let scene = h.app.editor.scene.clone();
+        for pinned in [true, false] {
+            let grab_start = if pinned { start } else { !start };
+            let camera = h.app.plans.cameras[&view];
+            let from = begin_jamb(&mut h, id, grab_start);
+            let delta = if grab_start { -0.25 } else { 0.25 };
+            let to = from + egui::vec2((delta * camera.pixels_per_metre) as f32, 0.);
+            h.frame(vec![egui::Event::PointerMoved(to)]);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.scene, scene);
+            h.frame(vec![button(to, false)]);
+            h.settle();
+            if pinned {
+                assert_eq!(h.app.editor.document.model(), &before);
+                assert_eq!(h.app.editor.document.history_stats(), history);
+            } else {
+                let after = h.app.editor.document.model();
+                let changed = after
+                    .resolve_opening(&after.openings[&id].parameters)
+                    .unwrap();
+                assert!(
+                    (changed.offset + changed.width * anchor.fraction() - station).abs() < 1e-8
+                );
+                assert!(
+                    (changed.width - p.width - 0.25).abs() < 1e-5,
+                    "{}",
+                    h.app.status
+                );
+                assert_eq!(
+                    h.app.editor.document.history_stats().undo_entries,
+                    history.undo_entries + 1
+                );
+                h.app.history(false);
+                assert_eq!(h.app.editor.document.model(), &before);
+            }
+        }
+    }
+}
+
+#[test]
+fn aligned_opening_elevation_jamb_preserves_off_center_station() {
+    for profile in 0..2 {
+        let (mut h, id, view) = fixture(profile, OpeningKind::Window, true);
+        let model = h.app.editor.document.model();
+        let mut parameters = model.openings[&id].parameters.clone();
+        let mut other = model.walls[&parameters.host].parameters.clone();
+        other.path = other.path.translated(Point2::new(8., -6.));
+        let wall = Wall::new(os_walls::WALL_TYPE, other);
+        parameters.host = wall.id();
+        let reference = Opening::new("core.opening", parameters);
+        let lock = os_model::OpeningClearance::aligned_to(reference.id());
+        h.app
+            .editor
+            .command("Wall", Command::AddWall(wall))
+            .unwrap();
+        h.app
+            .editor
+            .command("Reference", Command::AddOpening(reference))
+            .unwrap();
+        h.app
+            .editor
+            .command(
+                "Align",
+                Command::SetOpeningClearance {
+                    id,
+                    clearance: Some(lock),
+                },
+            )
+            .unwrap();
+        h.settle();
+        h.app.select(Some(id));
+        let before = h.app.editor.document.model().clone();
+        let scene = h.app.editor.scene.clone();
+        let camera = h.app.plans.cameras[&view];
+        let from = begin_jamb(&mut h, id, profile == 0);
+        let delta = if profile == 0 { -0.25 } else { 0.25 };
+        let to = from + egui::vec2((delta * camera.pixels_per_metre) as f32, 0.);
+        h.frame(vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.scene, scene);
+        h.frame(vec![button(to, false)]);
+        h.settle();
+        let after = h.app.editor.document.model();
+        let p = after
+            .resolve_opening(&after.openings[&id].parameters)
+            .unwrap();
+        assert!(
+            (p.offset - 2.75).abs() < 1e-5 && (p.width - 1.7).abs() < 1e-5,
+            "{p:?} {}",
+            h.app.status
+        );
+        assert_eq!(after.opening_clearances, before.opening_clearances);
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &before);
+    }
+}
+
+#[test]
+fn equal_clearance_elevation_jamb_mirrors_across_host_midpoint() {
+    for profile in 0..2 {
+        for (kind, typed) in [(OpeningKind::Window, true), (OpeningKind::Door, false)] {
+            for start in [true, false] {
+                let (mut h, id, view) = fixture(profile, kind, typed);
+                h.app
+                    .editor
+                    .command(
+                        "Keep centered",
+                        Command::SetOpeningClearance {
+                            id,
+                            clearance: Some(os_model::OpeningClearance::EQUAL),
+                        },
+                    )
+                    .unwrap();
+                h.app.plans.snaps.enabled = false;
+                h.settle();
+                h.app.select(Some(id));
+                let before = h.app.editor.document.model().clone();
+                let scene = h.app.editor.scene.clone();
+                let history = h.app.editor.document.history_stats();
+                let camera = h.app.plans.cameras[&view];
+                let from = begin_jamb(&mut h, id, start);
+                let delta = if start { -0.25 } else { 0.25 };
+                let to = from + egui::vec2((delta * camera.pixels_per_metre) as f32, 0.);
+                h.frame(vec![egui::Event::PointerMoved(to)]);
+                assert_eq!(h.app.editor.document.model(), &before);
+                assert_eq!(h.app.editor.scene, scene);
+                h.frame(vec![button(to, false)]);
+                h.settle();
+                let model = h.app.editor.document.model();
+                let original = before
+                    .resolve_opening(&before.openings[&id].parameters)
+                    .unwrap();
+                let p = model
+                    .resolve_opening(&model.openings[&id].parameters)
+                    .unwrap();
+                assert!((p.offset - original.offset + 0.25).abs() < 1e-5, "{p:?}");
+                assert!((p.width - original.width - 0.5).abs() < 1e-5);
+                assert_eq!(model.opening_clearances, before.opening_clearances);
+                assert_eq!(
+                    h.app.editor.document.history_stats().undo_entries,
+                    history.undo_entries + 1
+                );
+                assert_ne!(h.app.editor.scene[&id], scene[&id]);
+                h.app.history(false);
+                assert_eq!(h.app.editor.document.model(), &before);
+            }
+        }
+    }
+}
+
+#[test]
 fn elevation_resize_jamb_both_dpis_fixed_edge_preview_history_reopen() {
     for profile in 0..2 {
         for side in [ElevationSide::Left, ElevationSide::Right] {

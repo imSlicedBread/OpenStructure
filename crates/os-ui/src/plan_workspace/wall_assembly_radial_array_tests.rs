@@ -149,6 +149,9 @@ fn wall_assembly_radial_array_signed_preview_commit_both_dpis() {
                 midpoints: false,
                 nearest: false,
                 axis_extensions: false,
+                tangents: false,
+                centers: false,
+                quadrants: false,
             };
             let screen = h.point(pivot);
             h.click(screen + egui::vec2(3.0, 2.0));

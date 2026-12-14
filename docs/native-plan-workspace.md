@@ -5,6 +5,24 @@ milestone. This follows [persisted settings](persisted-plan-settings.md).
 
 ## Supported workflow
 
+Use [Project Browser search and view tabs](native-project-browser.md)
+to locate a mark, open a sheet or switch between drawings. **Ctrl+F**
+focuses the browser. **Ctrl+Tab** cycles through open views. Use
+[Tabs → Saved workspaces…](native-project-browser.md#save-and-restore-a-workspace)
+to return to a named set of tabs and camera positions after restarting.
+
+Choose [Hide/Isolate → Floor cutaway](native-selection-box.md) to follow
+the active floor's crop, rotation, view depth and cut height in split 3D.
+Choose **3D visibility → Look down** for a direct comparison with the plan.
+
+Select an element and choose [Hide/Isolate → Inspect in 3D](native-3d-visibility.md).
+The right pane frames the selection. Use **3D visibility** there to filter
+the model independently of the plan. **Reset 3D** restores the normal camera.
+
+[Temporary hide and isolation](native-temporary-visibility.md) let you
+work with just the selected elements or categories. Use **HR** to return
+to the saved display. Sheets and the 3D pane keep their own visibility.
+
 Choose an active level, then **New floor plan** above the canvas. The host creates
 a named plan with persisted defaults through AddView and opens it. Select saved
 plans through the picker or Project Browser. Focusing a plan sets the active level

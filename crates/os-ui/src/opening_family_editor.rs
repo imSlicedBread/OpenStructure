@@ -165,7 +165,7 @@ impl OpeningTypeDraft {
                 ("Normal offset (m)", &mut solid.normal_offset),
             ] {
                 ui.label(label);
-                ui.add(egui::DragValue::new(value).speed(0.001));
+                ui.add(crate::length_input::drag(value).speed(0.001));
             }
             material_selector(
                 ui,
@@ -430,7 +430,7 @@ impl OpeningTypeDraft {
                 );
                 ui.label("Mullion (m)");
                 ui.add(
-                    egui::DragValue::new(&mut lite.mullion_width)
+                    crate::length_input::drag(&mut lite.mullion_width)
                         .speed(0.001)
                         .range(0.001..=0.3),
                 );
@@ -487,8 +487,8 @@ impl OpeningTypeDraft {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(240., 160.), egui::Sense::hover());
             let plot = rect.shrink(12.);
-            let width = self.values[0].parse::<f64>().unwrap_or(1.);
-            let height = self.values[1].parse::<f64>().unwrap_or(1.);
+            let width = crate::length_input::metres(&self.values[0]).unwrap_or(1.);
+            let height = crate::length_input::metres(&self.values[1]).unwrap_or(1.);
             let ratio = if width.is_finite() && height.is_finite() && width > 0. && height > 0. {
                 (width / height).clamp(0.1, 10.) as f32
             } else {
@@ -626,7 +626,7 @@ impl OpeningTypeDraft {
                             ui.label("Frame width (m)");
                             if ui
                                 .add(
-                                    egui::DragValue::new(&mut self.family.frame_width)
+                                    crate::length_input::drag(&mut self.family.frame_width)
                                         .speed(0.001)
                                         .range(0.001..=0.3),
                                 )
@@ -639,7 +639,7 @@ impl OpeningTypeDraft {
                             ui.label("Frame depth (m)");
                             if ui
                                 .add(
-                                    egui::DragValue::new(&mut self.family.frame_depth)
+                                    crate::length_input::drag(&mut self.family.frame_depth)
                                         .speed(0.001)
                                         .range(0.001..=0.5),
                                 )
@@ -658,7 +658,7 @@ impl OpeningTypeDraft {
                         ui.label("Depth cap (m)");
                         if ui
                             .add(
-                                egui::DragValue::new(&mut self.family.depth)
+                                crate::length_input::drag(&mut self.family.depth)
                                     .speed(0.001)
                                     .range(0.001..=0.2),
                             )

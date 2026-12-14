@@ -402,10 +402,15 @@ impl Draft {
 
     pub fn candidate(&self, point: Point2) -> Result<Candidate> {
         if self.radial {
-            let pivot = self
-                .gesture
-                .start
-                .ok_or_else(|| Error::Invalid("Choose the radial array pivot".into()))?;
+            let pivot = if self.gesture.uses_coordinates() {
+                self.gesture.coordinate_point()?.1
+            } else {
+                let plane = self
+                    .gesture
+                    .start
+                    .ok_or_else(|| Error::Invalid("Choose the radial array pivot".into()))?;
+                self.context.basis.plane_to_world(plane)?
+            };
             let degrees = self
                 .radial_degrees
                 .trim()
@@ -415,11 +420,7 @@ impl Draft {
                 .array
                 .as_ref()
                 .ok_or_else(|| Error::Invalid("No array identities".into()))?
-                .radial_candidate(
-                    &self.original,
-                    self.context.basis.plane_to_world(pivot)?,
-                    degrees,
-                );
+                .radial_candidate(&self.original, pivot, degrees);
         }
         let delta = self.gesture.parameters(point)?.start();
         if let Some(mut command) = self.group.clone() {
@@ -594,19 +595,7 @@ impl Draft {
         if !snaps.enabled || (!self.radial && self.gesture.has_exact_destination()) {
             return Ok(raw);
         }
-        let query = os_render::snapping::SnapQuery {
-            camera,
-            viewport: size,
-            pointer,
-            radius_pixels: 12.0,
-            endpoints: snaps.endpoints,
-            midpoints: snaps.midpoints,
-            intersections: snaps.intersections,
-            perpendicular_from: self.gesture.start.filter(|_| snaps.perpendicular),
-            nearest: snaps.nearest,
-            axis_extensions: snaps.axis_extensions,
-            exclude_entity: None,
-        };
+        let query = snaps.point_query(camera, size, pointer, self.gesture.start, None);
         let empty = BTreeSet::new();
         let excluded = if self.is_copy() {
             &empty
@@ -937,35 +926,60 @@ impl DesktopApp {
             return;
         };
         let rect = response.rect;
-        let point = ctx
+        let pointer = ctx
             .input(|i| i.pointer.interact_pos())
-            .filter(|p| response.contains_pointer() && rect.contains(*p))
-            .map(|p| {
-                draft
-                    .target(
-                        self.plans.drawing.as_ref().unwrap(),
-                        camera,
-                        [rect.width() as f64, rect.height() as f64],
-                        Point2::new((p.x - rect.left()) as f64, (p.y - rect.top()) as f64),
-                        self.plans.snaps,
-                    )
-                    .and_then(|p| {
-                        ensure(
-                            point_in_plan_crop(draft.context, p),
-                            "Choose a point inside the active plan crop",
-                        )?;
-                        Ok(p)
-                    })
-            });
-        if point.is_some() && ctx.input(|i| i.pointer.primary_pressed()) {
+            .filter(|p| response.contains_pointer() && rect.contains(*p));
+        let typed = draft.gesture.uses_coordinates();
+        let typed_pivot = typed && draft.radial;
+        let mut world = None;
+        let point = if typed {
+            (!draft.gesture.waiting_for_coordinates()).then(|| {
+                draft.gesture.coordinate_point().map(|(plane, absolute)| {
+                    world = Some(absolute);
+                    plane
+                })
+            })
+        } else {
+            pointer.map(|p| {
+                draft.target(
+                    self.plans.drawing.as_ref().unwrap(),
+                    camera,
+                    [rect.width() as f64, rect.height() as f64],
+                    Point2::new((p.x - rect.left()) as f64, (p.y - rect.top()) as f64),
+                    self.plans.snaps,
+                )
+            })
+        }
+        .map(|result| {
+            result.and_then(|p| {
+                ensure(
+                    point_in_plan_crop(draft.context, p),
+                    "Choose a point inside the active plan crop",
+                )?;
+                Ok(p)
+            })
+        });
+        if pointer.is_some() && ctx.input(|i| i.pointer.primary_pressed()) {
             draft.pressed = true;
         }
         let mut error = point
             .as_ref()
             .and_then(|p| p.as_ref().err())
             .map(ToString::to_string);
+        if typed
+            && let Some(Ok(p)) = &point
+            && let Ok(pos) = camera.project(*p, [rect.width() as f64, rect.height() as f64])
+            && pos.x.abs() < 1e8
+            && pos.y.abs() < 1e8
+        {
+            painter.circle_stroke(
+                rect.min + egui::vec2(pos.x as f32, pos.y as f32),
+                5.,
+                egui::Stroke::new(1.5, theme::ACCENT),
+            );
+        }
         if let Some(Ok(p)) = &point
-            && draft.gesture.start.is_some()
+            && (typed_pivot || draft.gesture.start.is_some())
         {
             error = draft
                 .candidate(*p)
@@ -976,7 +990,11 @@ impl DesktopApp {
         painter.text(
             rect.left_bottom() + egui::vec2(8.0, -8.0),
             egui::Align2::LEFT_BOTTOM,
-            error.as_deref().unwrap_or(if draft.group.is_some() {
+            error.as_deref().unwrap_or(if typed_pivot {
+                "Enter the pivot and signed angular step, then apply the array"
+            } else if typed && draft.gesture.start.is_some() {
+                "Enter the destination or ΔXY, then apply"
+            } else if draft.group.is_some() {
                 if draft.gesture.start.is_none() {
                     "Duplicate group · choose base point"
                 } else {
@@ -1010,10 +1028,21 @@ impl DesktopApp {
                 theme::ACCENT
             },
         );
-        if ctx.input(|i| i.pointer.primary_released()) && draft.pressed {
+        let released = ctx.input(|i| i.pointer.primary_released()) && draft.pressed;
+        if released {
             draft.pressed = false;
+        }
+        if draft.gesture.coordinate_submit() || (released && (!typed || pointer.is_some())) {
+            // A rejected typed point stays editable. Never use the toolbar pointer
+            // as a target or publish an invalid preview.
+            if typed && (point.is_none() || error.is_some()) {
+                self.plans.wall_set_move = Some(draft);
+                return;
+            }
             match point {
-                Some(Ok(p)) if draft.gesture.start.is_none() => draft.gesture.start = Some(p),
+                Some(Ok(p)) if !typed_pivot && draft.gesture.start.is_none() => {
+                    draft.gesture.accept_wall_anchor(p, world)
+                }
                 Some(Ok(p)) => {
                     let copied_selection = draft.is_copy().then(|| draft.copied_ids());
                     match draft.commit(self, p) {

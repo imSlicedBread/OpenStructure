@@ -134,10 +134,7 @@ impl Draft {
                 matching_profile,
                 "Fillet requires matching resolved wall heights and thicknesses",
             )?;
-            let radius: f64 = self
-                .exact_length
-                .trim()
-                .parse()
+            let radius: f64 = crate::length_input::metres(&self.exact_length)
                 .map_err(|_| Error::Invalid("Enter a radius in metres".into()))?;
             ensure(
                 radius.is_finite() && radius > first_profile.thickness / 2. + 1e-6,

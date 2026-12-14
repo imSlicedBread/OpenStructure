@@ -1,5 +1,7 @@
-//! Checked semantic-segment snapping in view-plane metres, acquired in logical pixels.
+//! Checked semantic snapping in view-plane metres, acquired in logical pixels.
+mod arcs;
 use crate::plan::{MAX_PLAN_ELEMENTS, PlanCamera, PlanContext};
+use arcs::contains;
 use os_core::{Id, Point2, Result, ensure};
 use std::collections::BTreeSet;
 
@@ -21,26 +23,15 @@ pub struct SnapArc {
     pub start_angle_rad: f64,
     pub signed_sweep_rad: f64,
 }
-impl SnapArc {
-    fn point(self, angle: f64) -> Point2 {
-        Point2::new(
-            self.center.x + self.radius * angle.cos(),
-            self.center.y + self.radius * angle.sin(),
-        )
-    }
-    fn angle(self, p: Point2) -> Option<f64> {
-        let a = (p.y - self.center.y).atan2(p.x - self.center.x);
-        let travel = ((a - self.start_angle_rad) * self.signed_sweep_rad.signum())
-            .rem_euclid(std::f64::consts::TAU);
-        (travel <= self.signed_sweep_rad.abs() + 1e-12).then_some(a)
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SnapKind {
     Endpoint,
     Intersection,
     Perpendicular,
+    Tangent,
     Midpoint,
+    Center,
+    Quadrant,
     GridAxis,
     Nearest,
     AxisExtension,
@@ -62,6 +53,28 @@ pub struct SnapQuery {
     /// Editing targets are excluded after acquiring a base point. Part of query identity.
     pub exclude_entity: Option<Id>,
 }
+/// Optional arc targets for free-point tools. A plain SnapQuery retains the
+/// original targets for host-constrained tools such as door and window placement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapRequest {
+    pub query: SnapQuery,
+    pub centers: bool,
+    pub quadrants: bool,
+    /// External anchor in view-plane metres. None disables tangent acquisition.
+    pub tangent_from: Option<Point2>,
+}
+
+impl From<SnapQuery> for SnapRequest {
+    fn from(query: SnapQuery) -> Self {
+        Self {
+            query,
+            centers: false,
+            quadrants: false,
+            tangent_from: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnapCandidate {
     pub entity: Id,
@@ -83,7 +96,7 @@ pub struct SnapAxis {
 
 pub struct SnapResult {
     context: PlanContext,
-    query: SnapQuery,
+    request: SnapRequest,
     excluded_entities: BTreeSet<Id>,
     axis: Option<SnapAxis>,
     candidate: Option<SnapCandidate>,
@@ -92,11 +105,11 @@ impl SnapResult {
     pub fn candidate(
         &self,
         context: PlanContext,
-        query: SnapQuery,
+        query: impl Into<SnapRequest>,
     ) -> Result<Option<SnapCandidate>> {
         ensure(
             self.context == context
-                && self.query == query
+                && self.request == query.into()
                 && self.excluded_entities.is_empty()
                 && self.axis.is_none(),
             "snap result is stale for this view or navigation query",
@@ -108,12 +121,12 @@ impl SnapResult {
     pub fn candidate_excluding(
         &self,
         context: PlanContext,
-        query: SnapQuery,
+        query: impl Into<SnapRequest>,
         excluded_entities: &BTreeSet<Id>,
     ) -> Result<Option<SnapCandidate>> {
         ensure(
             self.context == context
-                && self.query == query
+                && self.request == query.into()
                 && self.excluded_entities == *excluded_entities,
             "snap result is stale for this view or navigation query",
         )?;
@@ -127,13 +140,13 @@ impl SnapResult {
     pub fn candidate_on_axis(
         &self,
         context: PlanContext,
-        query: SnapQuery,
+        query: impl Into<SnapRequest>,
         excluded_entities: &BTreeSet<Id>,
         axis: SnapAxis,
     ) -> Result<Option<SnapCandidate>> {
         ensure(
             self.context == context
-                && self.query == query
+                && self.request == query.into()
                 && self.excluded_entities == *excluded_entities
                 && self.axis == Some(axis),
             "snap result is stale for this acquisition axis",
@@ -159,7 +172,42 @@ struct PreparedSegment {
     ux: f64,
     uy: f64,
 }
+type FeatureKey = (Id, u32);
+
+#[derive(Clone, Copy)]
+enum Nearby<'a> {
+    Segment(&'a PreparedSegment),
+    Arc(&'a SnapArc),
+}
+
+impl Nearby<'_> {
+    fn key(self) -> FeatureKey {
+        match self {
+            Self::Segment(line) => (line.segment.entity, line.segment.feature),
+            Self::Arc(arc) => (arc.entity, 0),
+        }
+    }
+
+    fn intersections(self, other: Self) -> Result<[Option<Point2>; 2]> {
+        match (self, other) {
+            (Self::Segment(a), Self::Segment(b)) => Ok([intersection(a, b)?, None]),
+            (Self::Segment(line), Self::Arc(arc)) | (Self::Arc(arc), Self::Segment(line)) => {
+                arc.intersect_line(line)
+            }
+            (Self::Arc(a), Self::Arc(b)) => a.intersect_arc(*b),
+        }
+    }
+}
+
 impl SnapScene {
+    pub(crate) fn retain_entities(&mut self, keep: &impl Fn(Id) -> bool) {
+        self.segments.retain(|s| keep(s.segment.entity));
+        self.arcs.retain(|arc| keep(arc.entity));
+        self.grids.retain(|id| keep(*id));
+        self.annotations.retain(|id| keep(*id));
+        self.secondary_entities.retain(|id| keep(*id));
+    }
+
     pub(crate) fn with_secondary_entities(mut self, entities: BTreeSet<Id>) -> Self {
         self.secondary_entities = entities;
         self
@@ -236,7 +284,12 @@ impl SnapScene {
             arcs.len() + self.segments.len() <= MAX_PLAN_ELEMENTS,
             "snap feature limit exceeded",
         )?;
-        let mut ids = BTreeSet::new();
+        let mut ids: BTreeSet<_> = self
+            .segments
+            .iter()
+            .filter(|s| s.segment.feature == 0)
+            .map(|s| s.segment.entity)
+            .collect();
         for arc in &arcs {
             ensure(
                 !arc.entity.0.is_nil()
@@ -244,6 +297,8 @@ impl SnapScene {
                     && arc.center.is_finite()
                     && arc.radius.is_finite()
                     && arc.radius > 0.0
+                    && (arc.center.x.abs() + arc.radius).is_finite()
+                    && (arc.center.y.abs() + arc.radius).is_finite()
                     && arc.start_angle_rad.is_finite()
                     && arc.signed_sweep_rad.is_finite()
                     && arc.signed_sweep_rad.abs() > 1e-6
@@ -263,7 +318,7 @@ impl SnapScene {
         Ok(self)
     }
 
-    pub fn query(&self, current: PlanContext, query: SnapQuery) -> Result<SnapResult> {
+    pub fn query(&self, current: PlanContext, query: impl Into<SnapRequest>) -> Result<SnapResult> {
         self.query_excluding(current, query, &BTreeSet::new())
     }
 
@@ -272,16 +327,16 @@ impl SnapScene {
     pub fn query_excluding(
         &self,
         current: PlanContext,
-        query: SnapQuery,
+        query: impl Into<SnapRequest>,
         excluded_entities: &BTreeSet<Id>,
     ) -> Result<SnapResult> {
-        self.query_constrained(current, query, excluded_entities, None)
+        self.query_constrained(current, query.into(), excluded_entities, None)
     }
 
     pub fn query_on_axis(
         &self,
         current: PlanContext,
-        query: SnapQuery,
+        query: impl Into<SnapRequest>,
         excluded_entities: &BTreeSet<Id>,
         axis: SnapAxis,
     ) -> Result<SnapResult> {
@@ -291,19 +346,24 @@ impl SnapScene {
                 && (axis.direction.x.hypot(axis.direction.y) - 1.0).abs() <= 1e-9,
             "snap axis must have a finite origin and unit direction",
         )?;
-        self.query_constrained(current, query, excluded_entities, Some(axis))
+        self.query_constrained(current, query.into(), excluded_entities, Some(axis))
     }
 
     fn query_constrained(
         &self,
         current: PlanContext,
-        query: SnapQuery,
+        request: SnapRequest,
         excluded_entities: &BTreeSet<Id>,
         axis: Option<SnapAxis>,
     ) -> Result<SnapResult> {
         ensure(
             self.context == current,
             "snap scene is stale for this document/view/settings",
+        )?;
+        let query = request.query;
+        ensure(
+            request.tangent_from.is_none_or(|p| p.is_finite()),
+            "invalid tangent anchor",
         )?;
         ensure(
             query.pointer.is_finite()
@@ -318,8 +378,8 @@ impl SnapScene {
             "invalid perpendicular anchor",
         )?;
         let mut best: Option<SnapCandidate> = None;
-        let mut offer = |segment: &SnapSegment,
-                         other,
+        let mut offer = |(entity, feature): FeatureKey,
+                         other: Option<FeatureKey>,
                          kind,
                          endpoint,
                          point: Point2|
@@ -332,18 +392,8 @@ impl SnapScene {
             }) {
                 return Ok(());
             }
-            if let Some(crop) = self.crop_for(segment.entity)
-                && (point.x < crop.min.x
-                    || point.x > crop.max.x
-                    || point.y < crop.min.y
-                    || point.y > crop.max.y)
-            {
-                return Ok(());
-            }
-            if let Some((id, _)) = other
-                && self.crop_for(id).is_some_and(|c| {
-                    point.x < c.min.x || point.x > c.max.x || point.y < c.min.y || point.y > c.max.y
-                })
+            if !contains(self.crop_for(entity), point)
+                || other.is_some_and(|(id, _)| !contains(self.crop_for(id), point))
             {
                 return Ok(());
             }
@@ -354,8 +404,8 @@ impl SnapScene {
                 return Ok(());
             }
             let candidate = SnapCandidate {
-                entity: segment.entity,
-                feature: segment.feature,
+                entity,
+                feature,
                 other,
                 kind,
                 endpoint,
@@ -390,42 +440,87 @@ impl SnapScene {
             }
             Ok(())
         };
+        let radius = query.radius_pixels / query.camera.pixels_per_metre;
+        let mut nearby = Vec::new();
+        let mut acquire = |feature| -> Result<()> {
+            ensure(
+                nearby.len() < 256,
+                "intersection acquisition exceeds 256 nearby segments or arcs; zoom in",
+            )?;
+            nearby.push(feature);
+            Ok(())
+        };
         for arc in &self.arcs {
             if query.exclude_entity == Some(arc.entity) || excluded_entities.contains(&arc.entity) {
                 continue;
             }
+            let key = (arc.entity, 0);
+            let crop = self.crop_for(arc.entity);
+            let distance = pointer.distance(arc.center);
+            ensure(distance.is_finite(), "arc acquisition overflow")?;
+            // Keep the broad phase conservative after unprojecting to metres.
+            // Only offer() decides inclusion at the exact logical-pixel boundary.
+            let search_radius = radius
+                + 8.0
+                    * f64::EPSILON
+                    * (pointer.x.abs() + pointer.y.abs() + arc.radius + distance + 1.0);
+            let center = request.centers && distance <= search_radius && contains(crop, arc.center);
+            if !center && (distance - arc.radius).abs() > search_radius {
+                continue;
+            }
             let start = arc.point(arc.start_angle_rad);
             let end = arc.point(arc.start_angle_rad + arc.signed_sweep_rad);
-            let identity = SnapSegment {
-                entity: arc.entity,
-                feature: 0,
-                start,
-                end,
-            };
+            if query.intersections || query.nearest || center {
+                let Some(closest) = arc.nearest_visible(pointer, crop, start, end) else {
+                    continue;
+                };
+                if center {
+                    offer(key, None, SnapKind::Center, 0, arc.center)?;
+                }
+                if closest.distance(pointer) > search_radius {
+                    continue;
+                }
+                if query.nearest {
+                    offer(key, None, SnapKind::Nearest, 0, closest)?;
+                }
+                if query.intersections {
+                    acquire(Nearby::Arc(arc))?;
+                }
+            }
             if query.endpoints {
-                offer(&identity, None, SnapKind::Endpoint, 0, start)?;
-                offer(&identity, None, SnapKind::Endpoint, 1, end)?;
+                offer(key, None, SnapKind::Endpoint, 0, start)?;
+                offer(key, None, SnapKind::Endpoint, 1, end)?;
             }
             if query.midpoints {
                 offer(
-                    &identity,
+                    key,
                     None,
                     SnapKind::Midpoint,
                     0,
                     arc.point(arc.start_angle_rad + arc.signed_sweep_rad / 2.0),
                 )?;
             }
-            if query.nearest {
-                let point = if pointer == arc.center {
-                    start
-                } else if let Some(a) = arc.angle(pointer) {
-                    arc.point(a)
-                } else if pointer.distance(start) <= pointer.distance(end) {
-                    start
-                } else {
-                    end
-                };
-                offer(&identity, None, SnapKind::Nearest, 0, point)?;
+            if request.quadrants {
+                let r = arc.radius;
+                for (index, (x, y)) in [(r, 0.), (0., r), (-r, 0.), (0., -r)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if arc.on_sweep(index as f64 * std::f64::consts::FRAC_PI_2) {
+                        offer(
+                            key,
+                            None,
+                            SnapKind::Quadrant,
+                            0,
+                            Point2::new(arc.center.x + x, arc.center.y + y),
+                        )?;
+                    }
+                }
+            }
+            if let Some(anchor) = request.tangent_from {
+                for p in arc.tangents(anchor)?.into_iter().flatten() {
+                    offer(key, None, SnapKind::Tangent, 0, p)?;
+                }
             }
             if let Some(anchor) = query.perpendicular_from
                 && anchor.distance(arc.center) > 1e-9
@@ -433,15 +528,15 @@ impl SnapScene {
                 let a = (anchor.y - arc.center.y).atan2(anchor.x - arc.center.x);
                 for a in [a, a + std::f64::consts::PI] {
                     let point = arc.point(a);
-                    if arc.angle(point).is_some() && point.distance(anchor) > 1e-9 {
-                        offer(&identity, None, SnapKind::Perpendicular, 0, point)?;
+                    if arc.on_sweep(a) && point.distance(anchor) > 1e-9 {
+                        offer(key, None, SnapKind::Perpendicular, 0, point)?;
                     }
                 }
             }
         }
-        let mut nearby = Vec::new();
         for prepared in &self.segments {
             let segment = &prepared.segment;
+            let key = (segment.entity, segment.feature);
             if query.exclude_entity == Some(segment.entity)
                 || excluded_entities.contains(&segment.entity)
             {
@@ -456,7 +551,7 @@ impl SnapScene {
                 if along < 0.0 || along > length {
                     let point =
                         Point2::new(segment.start.x + ux * along, segment.start.y + uy * along);
-                    offer(segment, None, SnapKind::AxisExtension, 0, point)?;
+                    offer(key, None, SnapKind::AxisExtension, 0, point)?;
                 }
             }
             if let Some(anchor) = query.perpendicular_from {
@@ -468,7 +563,7 @@ impl SnapScene {
                         Point2::new(segment.start.x + ux * along, segment.start.y + uy * along);
                     ensure(point.is_finite(), "perpendicular point overflow")?;
                     if point.distance(anchor) > 1e-9 {
-                        offer(segment, None, SnapKind::Perpendicular, 0, point)?;
+                        offer(key, None, SnapKind::Perpendicular, 0, point)?;
                     }
                 }
             }
@@ -478,22 +573,17 @@ impl SnapScene {
                 let along = along.clamp(0.0, length);
                 let closest =
                     Point2::new(segment.start.x + ux * along, segment.start.y + uy * along);
-                if closest.distance(pointer) <= query.radius_pixels / query.camera.pixels_per_metre
-                {
-                    ensure(
-                        nearby.len() < 256,
-                        "intersection acquisition exceeds 256 nearby segments; zoom in",
-                    )?;
-                    nearby.push(prepared);
+                if closest.distance(pointer) <= radius {
+                    acquire(Nearby::Segment(prepared))?;
                 }
             }
             if query.endpoints {
-                offer(segment, None, SnapKind::Endpoint, 0, segment.start)?;
-                offer(segment, None, SnapKind::Endpoint, 1, segment.end)?;
+                offer(key, None, SnapKind::Endpoint, 0, segment.start)?;
+                offer(key, None, SnapKind::Endpoint, 1, segment.end)?;
             }
             if query.midpoints {
                 offer(
-                    segment,
+                    key,
                     None,
                     SnapKind::Midpoint,
                     0,
@@ -540,28 +630,22 @@ impl SnapScene {
                     } else {
                         SnapKind::Nearest
                     };
-                    offer(segment, None, kind, 0, point)?;
+                    offer(key, None, kind, 0, point)?;
                 }
             }
         }
         // Bounded local pair search; never truncate to a misleading partial result.
-        nearby.sort_by_key(|s| (s.segment.entity, s.segment.feature));
+        nearby.sort_by_key(|s| s.key());
         for (index, a) in nearby.iter().enumerate() {
             for b in &nearby[index + 1..] {
-                if let Some(point) = intersection(a, b)? {
-                    offer(
-                        &a.segment,
-                        Some((b.segment.entity, b.segment.feature)),
-                        SnapKind::Intersection,
-                        0,
-                        point,
-                    )?;
+                for point in a.intersections(*b)?.into_iter().flatten() {
+                    offer(a.key(), Some(b.key()), SnapKind::Intersection, 0, point)?;
                 }
             }
         }
         Ok(SnapResult {
             context: current,
-            query,
+            request,
             excluded_entities: excluded_entities.clone(),
             axis,
             candidate: best,

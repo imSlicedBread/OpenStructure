@@ -13,6 +13,7 @@ type Signature = (PlanContext, Option<Id>, Vec<(String, Id)>);
 #[derive(Default)]
 pub(super) struct Providers {
     signature: Option<Signature>,
+    temporary: Option<std::sync::Arc<super::temporary::Mask>>,
     attempted: bool,
     batch: Option<PlanProviderBatch>,
     pending: Option<(JoinHandle<Result<ProviderPlanDrawing>>, bool)>,
@@ -22,6 +23,11 @@ pub(super) struct Providers {
 }
 
 impl Providers {
+    pub(super) fn set_screen_units(&mut self, units: os_render::plan::LengthDisplay) {
+        if let Some(drawing) = &mut self.drawing {
+            drawing.set_screen_units(units);
+        }
+    }
     pub(super) fn current(&self, editor: &Editor, view: Id) -> bool {
         let Ok(context) = editor.native_plan_context(view) else {
             return false;
@@ -43,11 +49,33 @@ impl Providers {
     pub fn drawing<'a>(&'a self, editor: &Editor, view: Id) -> Option<&'a PlanDrawing> {
         self.drawing.as_ref()?.drawing(editor, view).ok()
     }
+    pub(super) fn set_temporary(&mut self, mask: Option<std::sync::Arc<super::temporary::Mask>>) {
+        self.temporary = mask;
+        self.signature = None;
+        self.invalidate();
+    }
+    fn invalidate(&mut self) {
+        self.attempted = false;
+        self.drawing = None;
+        self.error = None;
+        self.diagnostics.clear();
+        if let Some(mut batch) = self.batch.take() {
+            batch.cancel();
+        }
+        if let Some((_, valid)) = &mut self.pending {
+            *valid = false;
+        }
+    }
     fn spawn(&mut self, prepared: PreparedProviderPlan) {
+        let mask = self.temporary.clone();
         match std::thread::Builder::new()
             .name("provider-plan-drawing".into())
-            .spawn(move || prepared.derive())
-        {
+            .spawn(move || {
+                prepared.derive_for_display(|drawing| match mask {
+                    Some(mask) => mask.apply(drawing),
+                    None => Ok(()),
+                })
+            }) {
             Ok(job) => self.pending = Some((job, true)),
             Err(error) => self.error = Some(error.to_string()),
         }
@@ -67,16 +95,7 @@ impl Providers {
         });
         if self.signature != signature {
             self.signature = signature;
-            self.attempted = false;
-            self.drawing = None;
-            self.error = None;
-            self.diagnostics.clear();
-            if let Some(mut batch) = self.batch.take() {
-                batch.cancel();
-            }
-            if let Some((_, valid)) = &mut self.pending {
-                *valid = false;
-            }
+            self.invalidate();
         }
         if self
             .pending
@@ -236,6 +255,60 @@ mod tests {
         providers.poll(&mut editor, Some(view));
         assert!(providers.diagnostics.is_empty());
         assert!(!providers.busy());
+    }
+
+    #[test]
+    fn temporary_visibility_composed_provider_drawing_does_not_survive_reset() {
+        use super::super::{DesktopApp, temporary::Action};
+        let mut app = DesktopApp::new().unwrap();
+        app.apply_wall();
+        let wall = app.selected.unwrap();
+        let view = app
+            .editor
+            .create_floor_plan("Plan", app.active_level)
+            .unwrap();
+        app.plans.poll(&app.editor);
+        app.focus_plan(Some(view));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.plans.poll(&app.editor);
+            if app.plans.ready() {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        app.select(Some(wall));
+        app.change_temporary(Action::Hide).unwrap();
+        let ctx = app.editor.native_plan_context(view).unwrap();
+        let compose = |app: &mut DesktopApp| {
+            let providers = &mut app.plans.providers;
+            providers.poll(&mut app.editor, Some(view));
+            providers.spawn(app.editor.prepare_provider_plan(view, vec![]).unwrap());
+            while providers.busy() {
+                assert!(Instant::now() < deadline);
+                providers.poll(&mut app.editor, Some(view));
+                std::thread::yield_now();
+            }
+        };
+        compose(&mut app);
+        let display = app.plans.providers.drawing(&app.editor, view).unwrap();
+        assert!(display.is_temporary());
+        assert!(display.items(ctx).unwrap().is_empty());
+        assert!(
+            !app.editor
+                .native_drawing(view)
+                .unwrap()
+                .items(ctx)
+                .unwrap()
+                .is_empty()
+        );
+        app.change_temporary(Action::Reset).unwrap();
+        assert!(app.plans.providers.drawing(&app.editor, view).is_none());
+        compose(&mut app);
+        let display = app.plans.providers.drawing(&app.editor, view).unwrap();
+        assert!(!display.is_temporary());
+        assert!(display.items(ctx).unwrap().iter().any(|i| i.entity == wall));
     }
 
     #[test]

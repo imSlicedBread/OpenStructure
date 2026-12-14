@@ -40,7 +40,8 @@ fn number_cmp(a: f64, b: f64) -> Ordering {
     }
 }
 
-fn label(row: &Row, field: ScheduleGroupField) -> String {
+fn label(row: &Row, field: ScheduleGroupField, labels: &display::QuantityLabels) -> String {
+    let units = labels.units;
     match field {
         ScheduleGroupField::Level => format!("Level: {} [{}]", row.level_name, row.level),
         ScheduleGroupField::Kind => format!("Kind: {:?}", row.kind),
@@ -51,11 +52,23 @@ fn label(row: &Row, field: ScheduleGroupField) -> String {
             || format!("Type: Legacy {:?}", row.kind),
             |id| format!("Type: {} [{id}]", row.type_name),
         ),
-        ScheduleGroupField::Width => format!("Width (m): {}", quantity_dimension(row.width)),
-        ScheduleGroupField::Height => format!("Height (m): {}", quantity_dimension(row.height)),
+        ScheduleGroupField::Width => format!(
+            "{}: {}",
+            units.title("Width (m)"),
+            labels.format(ScheduleColumn::Width, row.width)
+        ),
+        ScheduleGroupField::Height => format!(
+            "{}: {}",
+            units.title("Height (m)"),
+            labels.format(ScheduleColumn::Height, row.height)
+        ),
         ScheduleGroupField::Sill => format!(
-            "Sill (m): {}",
-            quantity_dimension(if row.sill == 0.0 { 0.0 } else { row.sill })
+            "{}: {}",
+            units.title("Sill (m)"),
+            labels.format(
+                ScheduleColumn::Sill,
+                if row.sill == 0.0 { 0.0 } else { row.sill }
+            )
         ),
         _ => unreachable!("validated opening group key"),
     }
@@ -92,11 +105,26 @@ pub(super) struct SummaryRow<'a, T> {
     pub members: Option<&'a [&'a T]>,
 }
 
-pub(super) fn summary_rows<'a>(
+#[cfg(test)]
+fn summary_rows<'a>(
     sorted: &'a [&'a Row],
     definition: &ScheduleParams,
 ) -> Vec<SummaryRow<'a, Row>> {
-    summary_rows_by(sorted, definition, compare, label, "Grand count")
+    summary_rows_in(Units::default(), sorted, definition)
+}
+pub(super) fn summary_rows_in<'a>(
+    units: Units,
+    sorted: &'a [&'a Row],
+    definition: &ScheduleParams,
+) -> Vec<SummaryRow<'a, Row>> {
+    let labels = display::QuantityLabels::new(units, sorted.iter().copied());
+    summary_rows_by(
+        sorted,
+        definition,
+        compare,
+        |row, key| label(row, key, &labels),
+        "Grand count",
+    )
 }
 
 pub(super) fn summary_rows_by<'a, T>(
@@ -205,21 +233,30 @@ pub(super) enum GroupReportRow<'a, 'r, T> {
 }
 
 pub(super) fn itemized_openings<'a>(
+    units: Units,
     sorted: &[&'a Row],
     definition: &ScheduleParams,
 ) -> Vec<ItemizedRow<'a, Row>> {
-    itemize(opening_report(sorted, definition))
+    itemize(opening_report(units, sorted, definition))
 }
 
 pub(super) fn opening_report<'a, 'r>(
+    units: Units,
     sorted: &'a [&'r Row],
     definition: &ScheduleParams,
 ) -> Vec<GroupReportRow<'a, 'r, Row>> {
-    group_report(sorted, definition, compare, label, |members, title| {
-        let mut line = format!("{title} · Count: {}", members.len());
-        calculations::append_totals(&mut line, members, definition, Row::measurement);
-        line
-    })
+    let labels = display::QuantityLabels::new(units, sorted.iter().copied());
+    group_report(
+        sorted,
+        definition,
+        compare,
+        |row, key| label(row, key, &labels),
+        |members, title| {
+            let mut line = format!("{title} · Count: {}", members.len());
+            calculations::append_totals(&mut line, members, definition, Row::measurement, units);
+            line
+        },
+    )
 }
 
 pub(super) fn itemize<'a, T>(rows: Vec<GroupReportRow<'_, 'a, T>>) -> Vec<ItemizedRow<'a, T>> {
@@ -290,13 +327,20 @@ pub(super) fn summary_columns(keys: &[ScheduleGroupField]) -> Vec<String> {
 }
 
 pub(super) fn table(rows: &[Row], definition: &ScheduleParams) -> os_render::sheet::PaperTable {
+    table_in(rows, definition, Units::default())
+}
+pub(super) fn table_in(
+    rows: &[Row],
+    definition: &ScheduleParams,
+    units: Units,
+) -> os_render::sheet::PaperTable {
     let keys = &definition.group_by;
     let sorted = ordered(rows, Some(definition));
     os_render::sheet::PaperTable {
         heading: definition.name.clone(),
         columns: summary_columns(keys),
         column_alignments: Vec::new(),
-        rows: summary_rows(&sorted, definition)
+        rows: summary_rows_in(units, &sorted, definition)
             .into_iter()
             .map(|row| row.cells)
             .collect(),

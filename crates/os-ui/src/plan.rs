@@ -18,6 +18,7 @@ use section_fills::{SectionFills, material_surface};
 mod drafting;
 pub(crate) mod elevations;
 mod facades;
+mod underlay;
 
 pub(super) fn plan_opening_host_visible(
     filter: os_model::PhaseFilter,
@@ -86,6 +87,17 @@ fn section_phase_members(
     Ok(ids)
 }
 
+pub(crate) fn opening_tag_source(
+    model: &os_model::Model,
+    opening: &os_model::ResolvedOpening,
+    context: PlanContext,
+) -> Option<Point2> {
+    let host = &model.walls.get(&opening.host)?.parameters;
+    opening.validate_host(host).ok()?;
+    let distance = opening.offset + opening.width * 0.5;
+    context.basis.world_to_plane(host.path.point(distance)).ok()
+}
+
 /// Shared by frozen drawing snapshots and placement previews. Never persisted.
 pub(crate) fn opening_tag_graphic(
     model: &os_model::Model,
@@ -94,18 +106,21 @@ pub(crate) fn opening_tag_graphic(
     context: PlanContext,
 ) -> Result<os_render::plan::PlanOpeningTag> {
     let (label, diagnostic) = parameters.label(model);
-    let leader_source = parameters.resolve(model).ok().and_then(|opening| {
-        let host = &model.walls.get(&opening.host)?.parameters;
-        opening.validate_host(host).ok()?;
-        let distance = opening.offset + opening.width * 0.5;
-        context.basis.world_to_plane(host.path.point(distance)).ok()
-    });
+    let leader_source = parameters
+        .resolve(model)
+        .ok()
+        .and_then(|opening| opening_tag_source(model, &opening, context));
     Ok(os_render::plan::PlanOpeningTag {
         entity,
         view: parameters.view,
         opening: parameters.opening,
         anchor: context.basis.world_to_plane(parameters.position)?,
         leader_source,
+        leader_style: model
+            .opening_tags
+            .get(&entity)
+            .map(|t| t.leader_style())
+            .unwrap_or_default(),
         label,
         diagnostic,
     })
@@ -149,7 +164,14 @@ impl NativeViewSnapshot {
 
 impl PreparedProviderPlan {
     pub fn derive(self) -> Result<ProviderPlanDrawing> {
-        let drawing = self.snapshot.derive_with_provider_lines(self.lines)?;
+        self.derive_for_display(|_| Ok(()))
+    }
+    pub(crate) fn derive_for_display(
+        self,
+        filter: impl FnOnce(&mut PlanDrawing) -> Result<()>,
+    ) -> Result<ProviderPlanDrawing> {
+        let mut drawing = self.snapshot.derive_with_provider_lines(self.lines)?;
+        filter(&mut drawing)?;
         Ok(ProviderPlanDrawing {
             drawing,
             room_link_stamp: self.room_link_stamp,
@@ -158,6 +180,9 @@ impl PreparedProviderPlan {
     }
 }
 impl ProviderPlanDrawing {
+    pub(crate) fn set_screen_units(&mut self, units: os_render::plan::LengthDisplay) {
+        self.drawing.set_screen_units(units);
+    }
     pub fn drawing(&self, editor: &Editor, active_view: Id) -> Result<&PlanDrawing> {
         let context = editor.native_plan_context(active_view)?;
         self.drawing.items(context)?;
@@ -667,6 +692,7 @@ impl Editor {
             railing_members.insert(railing.id(), geometry.members);
         }
         Ok(PreparedSectionSnapshot {
+            units: model.project.length_display(),
             links: Vec::new(),
             text_notes: if native_view.is_some() {
                 note_graphics(model, context)?
@@ -1108,6 +1134,10 @@ impl Editor {
                 Ok((id, (wall, elevation)))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut underlay = settings
+            .underlay
+            .map(|u| underlay::Band::new(model, context, plan_level, u))
+            .transpose()?;
         let mut curtain_lines = BTreeMap::new();
         let mut curtain_line_count = 0usize;
         for curtain in model.curtain_systems.values().filter(|curtain| {
@@ -1120,6 +1150,18 @@ impl Editor {
                 curtain_line_count <= MAX_PLAN_ELEMENTS,
                 "curtain plan lines exceed 10000 segments",
             )?;
+            if let Some(band) = &mut underlay {
+                band.add(
+                    curtain.id(),
+                    curtain_plan_lines(
+                        curtain.id(),
+                        &curtain.parameters,
+                        &components,
+                        model.levels[&curtain.parameters.level].parameters.elevation,
+                        band.context,
+                    )?,
+                )?;
+            }
             curtain_lines.insert(
                 curtain.id(),
                 curtain_plan_lines(
@@ -1140,6 +1182,12 @@ impl Editor {
                 && model.levels[&stair.lower_level].parameters.building == building
         }) {
             let geometry = os_geometry::railings::railing_geometry(&railing.parameters, model)?;
+            if let Some(band) = &mut underlay {
+                band.add(
+                    railing.id(),
+                    railing_plan_lines(railing.id(), &geometry.members, band.context)?,
+                )?;
+            }
             let features = railing_plan_lines(railing.id(), &geometry.members, context)?;
             railing_line_count = railing_line_count.saturating_add(features.len());
             ensure(
@@ -1161,6 +1209,7 @@ impl Editor {
             railing_lines.insert(railing.id(), features);
         }
         Ok(PlanSnapshot {
+            units: model.project.length_display(),
             wall_contacts: wall_source
                 .wall_joins
                 .values()
@@ -1277,6 +1326,7 @@ impl Editor {
                 .map(|tag| {
                     let resolved = tag.parameters.resolve(model);
                     Ok(os_render::plan::PlanRoomTag {
+                        shows_area: tag.shows_area(),
                         entity: tag.id(),
                         view,
                         room: tag.parameters.room,
@@ -1449,10 +1499,10 @@ impl Editor {
                     .parameters
                     .plan
                     .expect("validated plan settings");
-                if settings.view_type == os_model::PlanViewType::ReflectedCeilingPlan
-                    && settings.visibility.ceilings
-                {
-                    model
+                let show = settings.view_type == os_model::PlanViewType::ReflectedCeilingPlan;
+                let upwards = underlay.as_ref().is_some_and(|b| b.upwards);
+                if (show || upwards) && settings.visibility.ceilings {
+                    let mut ceilings: Vec<_> = model
                         .ceilings
                         .values()
                         .filter(|ceiling| !excluded.contains(&ceiling.id()))
@@ -1474,11 +1524,20 @@ impl Editor {
                         .collect::<Result<Vec<_>>>()?
                         .into_iter()
                         .flatten()
-                        .collect()
+                        .collect();
+                    if let Some(band) = underlay.as_mut().filter(|b| b.upwards) {
+                        band.ceilings = if show {
+                            ceilings.clone()
+                        } else {
+                            std::mem::take(&mut ceilings)
+                        };
+                    }
+                    ceilings
                 } else {
                     Vec::new()
                 }
             },
+            underlay,
             unavailable,
         })
     }
@@ -1645,6 +1704,8 @@ pub(crate) fn railing_plan_lines(
 }
 
 pub(crate) struct PlanSnapshot {
+    units: os_model::LengthDisplay,
+    underlay: Option<Box<underlay::Band>>,
     wall_contacts: Vec<os_render::plan::PlanWallContact>,
     text_notes: Vec<os_render::plan::NoteGraphic>,
     callouts: Vec<os_render::plan::PlanCalloutGraphic>,
@@ -1694,11 +1755,37 @@ impl PlanSnapshot {
     }
     fn derive_with_provider_lines(
         mut self,
+        lines: BTreeMap<Id, Vec<os_render::plan::PlanLine>>,
+    ) -> Result<PlanDrawing> {
+        let Some(band) = self.underlay.take() else {
+            return self.derive_drawing(lines);
+        };
+        let reference = band.project(&self)?;
+        self.derive_drawing(lines)?.with_underlay(reference)
+    }
+    fn derive_drawing(
+        mut self,
         mut lines: BTreeMap<Id, Vec<os_render::plan::PlanLine>>,
     ) -> Result<PlanDrawing> {
         lines.retain(|id, _| !self.excluded.contains(id));
         let (room_faces, room_items, room_diagnostic) =
             derive_room_graphics(self.context, &self.room_inputs, &self.rooms)?;
+        // Share the phase-aware enclosure result with room graphics and paper.
+        let areas: BTreeMap<_, _> = room_items
+            .iter()
+            .filter(|r| r.diagnostic.is_none())
+            .map(|r| (r.entity, r.area_m2))
+            .collect();
+        for tag in &mut self.room_tags {
+            if tag.shows_area && tag.diagnostic.is_none() {
+                tag.label.push_str(" · ");
+                if let Some(&area) = areas.get(&tag.room) {
+                    tag.label.push_str(&self.units.area(area));
+                } else {
+                    tag.label.push_str("Area unavailable");
+                }
+            }
+        }
         let mut dimension_items = derive_dimension_graphics(
             self.context,
             self.plan_level,
@@ -2058,7 +2145,8 @@ impl PlanSnapshot {
         }
         unavailable.extend(native_lines.keys().copied());
         let drawing = PlanDrawing::from_layered_footprints(self.context, &solids, unavailable)?
-            .without_wall_seams(&seams)?;
+            .without_wall_seams(&seams)?
+            .with_project_units(self.units);
         let visible: std::collections::BTreeSet<_> = drawing
             .items(self.context)?
             .iter()
@@ -2405,6 +2493,7 @@ struct SectionFloor {
 /// Additional independent solids travel with the frozen section source, without
 /// changing the existing curtain/stair source constructors.
 pub(crate) struct PreparedSectionSnapshot {
+    units: os_model::LengthDisplay,
     links: Vec<FrozenSectionLink>,
     text_notes: Vec<os_render::plan::NoteGraphic>,
     detail_lines: Vec<os_render::plan::PlanDetailLine>,
@@ -2442,6 +2531,7 @@ impl PreparedSectionSnapshot {
         let mut colors = std::mem::take(&mut self.material_colors);
         let mut patterns = std::mem::take(&mut self.material_patterns);
         let plane = self.source.plane;
+        let units = self.units;
         let mut raw = self.into_raw_section()?;
         let participants = links
             .iter()
@@ -2476,6 +2566,7 @@ impl PreparedSectionSnapshot {
                     ))
                 }
             })?
+            .with_project_units(units)
             .with_dimensions(dimensions)?
             .with_detail_lines(details)?
             .with_text_notes(notes)?
@@ -3713,6 +3804,7 @@ pub(super) fn positioned_dimension_drawing(
         }
     }
     PlanDrawing::from_prisms(context, &BTreeMap::new(), Vec::new())?
+        .with_project_units(model.project.length_display())
         .with_dimensions(linear)?
         .with_angular_dimensions(angular)?
         .with_arc_length_dimensions(arcs)

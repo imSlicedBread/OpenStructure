@@ -30,6 +30,7 @@ impl State {
         sheet: Option<Id>,
         active: Option<Id>,
         parameters: Option<&SheetParams>,
+        peer_sheets: &[Id],
     ) -> Option<Key> {
         let sheet = sheet?;
         let parameters = parameters.or_else(|| {
@@ -44,6 +45,12 @@ impl State {
             .viewports
             .iter()
             .map(|v| v.view)
+            .chain(
+                peer_sheets
+                    .iter()
+                    .filter_map(|id| editor.document.model().sheets.get(id))
+                    .flat_map(|s| s.parameters.viewports.iter().map(|v| v.view)),
+            )
             .chain(
                 editor
                     .document
@@ -90,8 +97,9 @@ impl State {
         sheet: Option<Id>,
         active: Option<Id>,
         parameters: Option<&SheetParams>,
+        peer_sheets: &[Id],
     ) {
-        let key = Self::key(editor, sheet, active, parameters);
+        let key = Self::key(editor, sheet, active, parameters, peer_sheets);
         if self.desired != key {
             self.desired = key;
             self.drawings.clear();
@@ -249,7 +257,7 @@ mod tests {
         duplicate.id = Id::new();
         duplicate.detail_number = super::super::next_sheet_detail_number(&parameters.viewports);
         parameters.viewports.push(duplicate);
-        let key = State::key(&app.editor, Some(sheet), None, Some(&parameters)).unwrap();
+        let key = State::key(&app.editor, Some(sheet), None, Some(&parameters), &[]).unwrap();
         assert_eq!(
             key.contexts.len(),
             1,
@@ -267,9 +275,9 @@ mod tests {
             pending: Some((section, job, true)),
             ..Default::default()
         };
-        state.poll(&app.editor, None, None, None);
+        state.poll(&app.editor, None, None, None, &[]);
         assert!(!state.pending.as_ref().unwrap().2);
-        state.poll(&app.editor, Some(sheet), None, Some(&parameters));
+        state.poll(&app.editor, Some(sheet), None, Some(&parameters), &[]);
         assert!(
             !state.pending.as_ref().unwrap().2,
             "returning cannot revive an obsolete job"
@@ -285,7 +293,7 @@ mod tests {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        state.poll(&app.editor, Some(sheet), None, Some(&parameters));
+        state.poll(&app.editor, Some(sheet), None, Some(&parameters), &[]);
         assert!(state.drawings.is_empty(), "obsolete output never publishes");
         assert!(
             state.pending.is_some(),
@@ -293,7 +301,7 @@ mod tests {
         );
         while state.busy() {
             assert!(Instant::now() < deadline);
-            state.poll(&app.editor, Some(sheet), None, Some(&parameters));
+            state.poll(&app.editor, Some(sheet), None, Some(&parameters), &[]);
             std::thread::yield_now();
         }
         assert_eq!(state.drawings.len(), 1);
@@ -360,7 +368,7 @@ mod tests {
         let mut state = State::default();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            state.poll(&app.editor, Some(sheet), Some(section), None);
+            state.poll(&app.editor, Some(sheet), Some(section), None, &[]);
             state.poll_providers(&mut app.editor);
             if !state.busy() {
                 break;

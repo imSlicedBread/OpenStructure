@@ -939,6 +939,97 @@ fn aligned_level_move_modal_preserves_joined_assembly_and_undo_both_dpis() {
 }
 
 #[test]
+fn opening_alignment_copy_rebinds_wall_face_and_preserves_grid_on_level_transfer() {
+    use crate::plan_workspace::wall_set_copy::Identities;
+    use os_model::{AlignmentTarget, Grid, GridParams, OpeningAlignment, OpeningAnchor};
+    let mut h = Harness::new(PROFILES[0].0, PROFILES[0].1);
+    let (id, _) = add_endpoint_opening(&mut h, OpeningKind::Window, true);
+    let mut model = h.app.editor.document.model().clone();
+    let host = &model.walls[&h.wall].parameters;
+    let building = model.levels[&host.level].parameters.building;
+    let path = host.path;
+    let axis = model.openings[&id].parameters.offset + host.thickness * 0.5;
+    let reference = add_wall(
+        &mut model,
+        h.wall,
+        path.offset_point(axis, 2.),
+        path.offset_point(axis, 4.),
+    );
+    let lock = OpeningAlignment {
+        anchor: OpeningAnchor::Start,
+        reference,
+        target: AlignmentTarget::LeftFace,
+    };
+    model.opening_clearances.insert(id, lock.clearance());
+    model.validate().unwrap();
+    let delta = Point2::new(10., 10.);
+    let partial = Identities::new(&model, &[h.wall].into(), h.view).unwrap();
+    assert!(partial.candidate(&model, delta).is_err());
+    let full = Identities::new(&model, &[h.wall, reference].into(), h.view).unwrap();
+    let after = full.candidate(&model, delta).unwrap().model;
+    let copied = after
+        .openings
+        .values()
+        .find(|o| o.parameters.host == full.walls[&h.wall])
+        .unwrap();
+    assert_eq!(after.opening_clearances[&id], lock.clearance());
+    assert_eq!(
+        after.opening_clearances[&copied.id()].alignment(),
+        Some(full.walls[&reference])
+    );
+    let station = model.openings[&id].parameters.offset;
+    let grid = Grid::new(
+        "core.grid",
+        GridParams {
+            name: "Datum".into(),
+            building,
+            start: path.offset_point(station, -1.),
+            end: path.offset_point(station, 1.),
+        },
+    );
+    let lock = OpeningAlignment {
+        reference: grid.id(),
+        target: AlignmentTarget::Grid,
+        ..lock
+    };
+    model.grids.insert(grid.id(), grid);
+    model.opening_clearances.insert(id, lock.clearance());
+    let (upper, level) = destination(&mut model, h.view, "Upper", 4.);
+    model.validate().unwrap();
+    let source = [h.wall].into();
+    assert!(
+        Identities::new(&model, &source, h.view)
+            .unwrap()
+            .candidate(&model, delta)
+            .is_err()
+    );
+    let ids = Identities::for_level_copy(&model, &source, h.view).unwrap();
+    let mut after = ids
+        .candidate_on_level(&model, level, upper, false, false)
+        .unwrap()
+        .model;
+    let copy = after
+        .openings
+        .values()
+        .find(|o| o.parameters.host == ids.walls[&h.wall])
+        .unwrap()
+        .id();
+    assert_eq!(after.opening_clearances[&copy], lock.clearance());
+    let before = after.clone();
+    let grid = &mut after.grids.get_mut(&lock.reference).unwrap().parameters;
+    grid.start = path.offset_point(station + 0.25, -1.);
+    grid.end = path.offset_point(station + 0.25, 1.);
+    assert_eq!(
+        after.settle_opening_clearances(&before).unwrap(),
+        [id, copy].into()
+    );
+    after.validate().unwrap();
+    for opening in [id, copy] {
+        assert!((after.openings[&opening].parameters.offset - station - 0.25).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn aligned_copy_annotation_budget_counts_entities_and_preserves_clearance_semantics() {
     use crate::plan_workspace::wall_set_copy::Identities;
     let mut h = Harness::new(PROFILES[0].0, PROFILES[0].1);

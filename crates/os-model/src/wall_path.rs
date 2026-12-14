@@ -1,4 +1,5 @@
 //! Analytic wall axes. Display samples are derived and never persisted.
+mod crossings;
 use os_core::{Point2, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};

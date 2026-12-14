@@ -4,7 +4,7 @@ use early_studies::{apply_assembly, material};
 use fittings::Fittings;
 use os_core::Error;
 
-fn arc_strip(inner: f64, outer: f64, start: f64, end: f64) -> Vec<Point2> {
+pub(super) fn arc_strip(inner: f64, outer: f64, start: f64, end: f64) -> Vec<Point2> {
     let steps = ((end - start) / 2.0).ceil() as u32;
     let angle = |i| start + (end - start) * f64::from(i) / f64::from(steps);
     (0..=steps)

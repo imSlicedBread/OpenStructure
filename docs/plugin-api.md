@@ -1,4 +1,40 @@
-# Plugin protocols, native Model API 92 and generic API 2
+# Plugin protocols, native Model API 99 and generic API 2
+
+Native API 99 requires schema 119. `PlanSettings::underlay` can store
+a `PlanUnderlay` with a base level, optional upper level and look direction.
+Rebuild and reinstall older native full-model guests. Generic API 2 and the
+bounded installed Wall worker retain their existing messages. The desktop
+derives [underlay lines](native-plan-underlays.md) from native geometry
+without requesting a second provider drawing or exposing new pointer events.
+
+Native API 98 requires schema 118. `ClearanceEnd::Align(OpeningAlignment)`
+carries the moving opening anchor, the reference UUID and its target
+feature. The existing `AlignedTo` variant still stores center-to-center
+relationships. Rebuild and reinstall earlier native full-model guests.
+Generic API 2 and the bounded installed Wall worker retain their existing
+protocol. The desktop handles pointer input.
+
+Native API 97 requires schema 117. An opening or a group template may
+reference another opening's center through `ClearanceEnd::AlignedTo(Id)`.
+Rebuild and reinstall earlier full-model guests. Generic API 2, the
+bounded installed Wall worker and the container format remain unchanged.
+The desktop owns pointer input and solves locks before updating geometry.
+
+Native API 96 requires schema 116. Opening clearances can contain ordered
+equal-gap members with optional references to the two anchor openings.
+Rebuild and reinstall older full-model guests. The generic API 2 transport
+and bounded installed Wall worker are unchanged.
+
+Native API 95 requires schema 115. A model or group template can contain an
+`Equal` opening clearance. Guests that transport the complete native model
+must be rebuilt and reinstalled. Generic API 2 and its installed Wall
+command path have no new messages or pointer events.
+
+Native API 94 requires schema 114 and accepts independent schedule segment
+capacities. Rebuild and reinstall earlier full-model guests. Generic API 2
+is unchanged.
+
+Native API 93 requires schema 113 and transports live sheet schedule segments.
 
 Native API 92 requires schema 112 and transports saved conditional schedule formatting.
 

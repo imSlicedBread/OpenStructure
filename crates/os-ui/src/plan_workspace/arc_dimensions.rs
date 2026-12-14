@@ -185,7 +185,8 @@ pub(super) fn paint(
             egui::Stroke::new(if selected { 1.8 } else { 1.2 }, color),
         );
     }
-    if let Some([a, b]) = graphic.label_bounds(context, camera, size)? {
+    let units = crate::plan_units::get(painter.ctx());
+    if let Some([a, b]) = graphic.label_bounds_in(context, camera, size, units)? {
         let bounds = egui::Rect::from_min_max(
             rect.min + egui::vec2(a.x as f32, a.y as f32),
             rect.min + egui::vec2(b.x as f32, b.y as f32),
@@ -195,7 +196,7 @@ pub(super) fn paint(
             .text(
                 bounds.center(),
                 egui::Align2::CENTER_CENTER,
-                graphic.label(),
+                graphic.label_in(units),
                 egui::FontId::monospace(12.0),
                 color,
             );

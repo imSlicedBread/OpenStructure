@@ -1133,7 +1133,8 @@ pub(super) fn offices(a: &mut Assembly, level: Id) -> Result<()> {
         0.058,
         b.stone,
     );
-    for (side, x) in [("west", 6.28), ("east", 9.72)] {
+    let west_planter_x = 6_280.0 / 1_000.0;
+    for (side, x) in [("west", west_planter_x), ("east", 9.72)] {
         let bed = rectangle(x - 0.52, 0.40, x + 0.52, 3.08);
         let inside = rectangle(x - 0.45, 0.47, x + 0.45, 3.01);
         b.a.layer(

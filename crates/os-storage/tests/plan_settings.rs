@@ -11,6 +11,108 @@ const FIXTURE: &str = include_str!("../../../fixtures/schema-2-plans.json");
 const PLAN: &str = "55555555-5555-4555-8555-555555555555";
 
 #[test]
+fn plan_underlay_migrates_the_two_storey_project_and_reopens_both_directions() {
+    use os_model::{PlanUnderlay, UnderlayDirection};
+    let original: Value =
+        serde_json::from_str(include_str!("fixtures/schema-118-stacked-bays.json")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let old = directory.path().join("stacked.osb");
+    archive(&old, &original);
+    let before = std::fs::read(&old).unwrap();
+    let mut doc = ZipJsonStorage.open(&old).unwrap();
+    assert_eq!(before, std::fs::read(&old).unwrap());
+    let model = doc.model();
+    assert_eq!(model.schema_version, SCHEMA_VERSION);
+    assert_eq!(model.opening_clearances.len(), 3);
+    assert_eq!(model.sheets.len(), 1);
+    let view = |name: &str| {
+        model
+            .views
+            .values()
+            .find(|v| v.parameters.name == name)
+            .unwrap()
+    };
+    let (a, b) = (view("Entry"), view("Gallery"));
+    let (entry, gallery) = (a.id(), b.id());
+    let (ground, upper) = (a.parameters.level.unwrap(), b.parameters.level.unwrap());
+    let mut commands = vec![];
+    for (v, base, top, direction) in [
+        (a, upper, None, UnderlayDirection::LookUp),
+        (b, ground, Some(upper), UnderlayDirection::LookDown),
+    ] {
+        let mut parameters = v.parameters.clone();
+        let plan = parameters.plan.as_mut().unwrap();
+        assert!(plan.underlay.is_none());
+        let mut u = PlanUnderlay::at_level(model, base).unwrap();
+        assert_eq!(u.top, top);
+        u.direction = direction;
+        plan.underlay = Some(u);
+        commands.push(Command::UpdateView {
+            id: v.id(),
+            parameters,
+        });
+    }
+    let prior = model.clone();
+    doc.execute("Coordinate floors", commands).unwrap();
+    let path = directory.path().join("underlays.osb");
+    ZipJsonStorage.save(&doc, &path).unwrap();
+    let mut saved = ZipJsonStorage.open(&path).unwrap();
+    assert_eq!(doc.model(), saved.model());
+    assert!(doc.undo());
+    assert_eq!(doc.model(), &prior);
+    assert!(doc.redo());
+    assert_eq!(doc.model(), saved.model());
+    let mut settings = saved.model().views[&gallery].parameters.clone();
+    settings.plan.as_mut().unwrap().underlay = None;
+    saved
+        .execute(
+            "Clear",
+            vec![Command::UpdateView {
+                id: gallery,
+                parameters: settings,
+            }],
+        )
+        .unwrap();
+    assert!(
+        saved.model().views[&entry]
+            .parameters
+            .plan
+            .unwrap()
+            .underlay
+            .is_some()
+    );
+    let serialized = serde_json::to_value(saved.model()).unwrap();
+    assert!(
+        serialized["views"][gallery.to_string()]["parameters"]["plan"]
+            .get("underlay")
+            .is_none()
+    );
+    let encoded = serialized["views"][entry.to_string()]["parameters"]["plan"]["underlay"].clone();
+    for value in [encoded.clone(), Value::Null] {
+        let mut disguised = original.clone();
+        disguised["views"][entry.to_string()]["parameters"]["plan"]["underlay"] = value;
+        let before = disguised.clone();
+        assert!(
+            migrate(&mut disguised, 118)
+                .unwrap_err()
+                .to_string()
+                .contains("schema 119")
+        );
+        assert_eq!(disguised, before);
+    }
+    for invalid in [
+        Value::Null,
+        json!({"base":upper,"direction":"LookDown"}),
+        json!({"base":upper,"top":null,"direction":"Sideways"}),
+        json!({"base":upper,"top":null,"direction":"LookUp","view":gallery}),
+    ] {
+        let mut malformed = serialized.clone();
+        malformed["views"][entry.to_string()]["parameters"]["plan"]["underlay"] = invalid;
+        assert!(serde_json::from_value::<Model>(malformed).is_err());
+    }
+}
+
+#[test]
 fn schema_44_phase_defaults_preserve_settings_and_reject_partial_data_atomically() {
     // Start with a frozen old document, then isolate the schema 44 -> 45 step.
     let mut legacy: Value = serde_json::from_str(FIXTURE).unwrap();

@@ -17,7 +17,7 @@ legacy behavior. The generated phase IDs are deterministic per project so
 reopening an unsaved legacy file does not change identity. Strict validation
 checks phase name/identity/order bounds, lifecycle references/order, and
 explicit hosted-opening lifetimes against their wall. Generic plugin API 2 and `.osb`
-container 2 are unchanged. Current full-model native plugins require API 92/schema 112.
+container 2 are unchanged. Current full-model native plugins require API 99/schema 119.
 
 Focused evidence:
 

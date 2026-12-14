@@ -456,26 +456,11 @@ pub(super) fn target(
     );
     let mut point = camera.unproject(pointer, viewport)?;
     if snaps.enabled {
-        let query = os_render::snapping::SnapQuery {
-            camera,
-            viewport,
-            pointer,
-            radius_pixels: 12.0,
-            endpoints: snaps.endpoints,
-            midpoints: snaps.midpoints,
-            intersections: snaps.intersections,
-            perpendicular_from: if snaps.perpendicular {
-                draft
-                    .first
-                    .map(|p| context.basis.world_to_plane(p))
-                    .transpose()?
-            } else {
-                None
-            },
-            nearest: snaps.nearest,
-            axis_extensions: snaps.axis_extensions,
-            exclude_entity: None,
-        };
+        let anchor = draft
+            .first
+            .map(|p| context.basis.world_to_plane(p))
+            .transpose()?;
+        let query = snaps.point_query(camera, viewport, pointer, anchor, None);
         if let Some(candidate) = drawing.snap(context, query)?.candidate(context, query)? {
             point = candidate.point;
         }

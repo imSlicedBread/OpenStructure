@@ -1,7 +1,6 @@
 //! Graph-aware native junction editing. Drafts own no live document mutations.
 use super::*;
 use os_model::{Model, WallAnchor, WallEndpoint, WallJoinParams};
-use os_render::snapping::SnapQuery;
 use std::collections::BTreeSet;
 
 const UNAVAILABLE: &str = "Junction drag requires a native join at this grip. Unconnected endpoints on joined walls are unavailable.";
@@ -332,20 +331,13 @@ impl JunctionDrag {
         )?;
         let point = self.project(self.context.basis.plane_to_world(plane)?);
         let plane = self.context.basis.world_to_plane(point)?;
-        let query = SnapQuery {
+        let query = snaps.point_query(
             camera,
-            viewport: size,
-            pointer: camera.project(plane, size)?,
-            radius_pixels: 12.0,
-            endpoints: snaps.enabled && snaps.endpoints,
-            midpoints: snaps.enabled && snaps.midpoints,
-            intersections: snaps.enabled && snaps.intersections,
-            nearest: snaps.enabled && snaps.nearest,
-            perpendicular_from: (snaps.enabled && snaps.perpendicular)
-                .then_some(self.context.basis.world_to_plane(self.node)?),
-            axis_extensions: snaps.enabled && snaps.axis_extensions,
-            exclude_entity: None,
-        };
+            size,
+            camera.project(plane, size)?,
+            Some(self.context.basis.world_to_plane(self.node)?),
+            None,
+        );
         let excluded = &self.members;
         let axis = os_render::snapping::SnapAxis {
             origin: self.context.basis.world_to_plane(self.node)?,

@@ -5,6 +5,9 @@ use os_render::{
     snapping::*,
 };
 
+#[path = "snapping/arcs.rs"]
+mod arc_tests;
+
 fn context() -> PlanContext {
     PlanContext {
         annotation_crop: None,

@@ -1,6 +1,8 @@
 use super::super::sheet_tests::{app_with_section, raw_input};
 use super::*;
 use std::time::{Duration, Instant};
+#[path = "grip_tests.rs"]
+mod grip_tests;
 
 struct Harness {
     app: DesktopApp,
@@ -249,6 +251,201 @@ fn alignment_guide_count(output: &egui::FullOutput) -> usize {
             )
         })
         .count()
+}
+
+fn split_fixture(size: egui::Vec2, scale: f32) -> (Harness, Id, Id, Id, Id) {
+    let (mut h, _, _, schedule, door) = fixture(size, scale);
+    let first = Sheet::new("core.sheet", SheetParams::new("B101", "Door list"));
+    let next = Sheet::new("core.sheet", SheetParams::new("B102", "Continuation"));
+    let ids = (first.id(), next.id());
+    let mut commands = vec![Command::AddSheet(first), Command::AddSheet(next)];
+    for n in 2..=5 {
+        let mut params = h.app.editor.document.model().openings[&door]
+            .parameters
+            .clone();
+        params.name = format!("D{n:02}");
+        params.offset = f64::from(n) * 1.2;
+        commands.push(Command::AddOpening(Opening::new("core.opening", params)));
+    }
+    h.app.editor.commands("Schedule fixture", commands).unwrap();
+    h.app.open_sheet(ids.0);
+    h.settle();
+    (h, ids.0, ids.1, schedule, door)
+}
+
+fn check_segment(page: &SheetPage, title: &str, doors: &[&str]) {
+    let labels: Vec<_> = page
+        .marks()
+        .iter()
+        .filter_map(|m| match &m.kind {
+            os_render::sheet::PaperMarkKind::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        labels
+            .iter()
+            .any(|s| s.starts_with("Doors") && s.ends_with(title)),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&"Instance / name"), "{labels:?}");
+    let actual: Vec<_> = labels
+        .iter()
+        .copied()
+        .filter(|s| s.starts_with("D0"))
+        .collect();
+    assert_eq!(actual, doors);
+    let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
+    for door in doors {
+        let hex: String = door.bytes().map(|b| format!("{b:02X}")).collect();
+        assert!(pdf.contains(&format!("<{hex}> Tj")));
+    }
+}
+
+#[test]
+fn split_schedule_across_sheets_is_atomic_live_and_searchable_both_dpis() {
+    for (size, scale) in [
+        (egui::vec2(1280., 800.), 1.),
+        (egui::vec2(1000., 650.), 1.5),
+    ] {
+        let (mut h, first, next, schedule, door) = split_fixture(size, scale);
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats().undo_entries;
+        h.click("Split & Place");
+        h.click("B102 — Continuation");
+        h.frame(vec![escape()]);
+        assert!(h.app.plans.sheet_draft.as_ref().unwrap().split.is_none());
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Split & Place");
+        h.click("B102 — Continuation");
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Place segments");
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history + 1,
+            "{}",
+            h.app.status
+        );
+        let placed = h.app.editor.document.model().clone();
+        let a = &placed.sheets[&first].parameters.schedule_placements[0];
+        let b = &placed.sheets[&next].parameters.schedule_placements[0];
+        assert_eq!(a.schedule, schedule);
+        assert_eq!(a.paper_rect_mm.min_mm, b.paper_rect_mm.min_mm);
+        assert_eq!(a.segment.unwrap().series, b.segment.unwrap().series);
+        assert_ne!(a.id, b.id);
+        let page = h.app.sheet_page().unwrap();
+        check_segment(&page, "(1/2)", &["D01", "D02", "D03"]);
+        let continuation = h
+            .app
+            .sheet_page_for(&placed.sheets[&next].parameters)
+            .unwrap();
+        check_segment(&continuation, "(2/2)", &["D04", "D05"]);
+        assert!(
+            SheetPage::ordered_pdf(&[page, continuation])
+                .unwrap()
+                .starts_with(b"%PDF-")
+        );
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.editor.redo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &placed);
+        h.app
+            .editor
+            .command("Remove first", Command::RemoveOpening(door))
+            .unwrap();
+        check_segment(&h.app.sheet_page().unwrap(), "(1/2)", &["D02", "D03"]);
+        check_segment(
+            &h.app
+                .sheet_page_for(&placed.sheets[&next].parameters)
+                .unwrap(),
+            "(2/2)",
+            &["D04", "D05"],
+        );
+        h.app.editor.undo().unwrap();
+        let mut new = placed.openings[&door].parameters.clone();
+        new.name = "D06".into();
+        new.offset = 7.0;
+        h.app
+            .editor
+            .command(
+                "Add door",
+                Command::AddOpening(Opening::new("core.opening", new)),
+            )
+            .unwrap();
+        check_segment(
+            &h.app
+                .sheet_page_for(&placed.sheets[&next].parameters)
+                .unwrap(),
+            "(2/2)",
+            &["D04", "D05", "D06"],
+        );
+        let mut small = placed.sheets[&next].parameters.clone();
+        let p = &mut small.schedule_placements[0];
+        p.paper_rect_mm.max_mm.y =
+            p.paper_rect_mm.min_mm.y + os_render::sheet::schedule_height_mm(2);
+        assert!(
+            h.app
+                .sheet_page_for(&small)
+                .unwrap_err()
+                .to_string()
+                .contains("row overflow")
+        );
+        h.app.editor.undo().unwrap();
+        let draft = Draft::new(&h.app.editor, first);
+        let copy = h.app.duplicate_sheet_layout(&draft, false).unwrap();
+        check_segment(
+            &h.app
+                .sheet_page_for(&h.app.editor.document.model().sheets[&copy].parameters)
+                .unwrap(),
+            "(1/2)",
+            &["D01", "D02", "D03"],
+        );
+        h.app
+            .editor
+            .command("Remove continuation", Command::RemoveSheet(next))
+            .unwrap();
+        check_segment(
+            &h.app.sheet_page().unwrap(),
+            "",
+            &["D01", "D02", "D03", "D04", "D05"],
+        );
+    }
+}
+
+#[test]
+fn split_schedule_on_one_sheet_fits_independent_frames_and_merges_on_removal() {
+    let (mut h, sheet, _, _, _) = split_fixture(egui::vec2(1000., 650.), 1.5);
+    h.click("Add saved schedule to sheet");
+    h.click("Apply layout");
+    h.settle();
+    let before = h.app.editor.document.model().clone();
+    let original = &before.sheets[&sheet].parameters.schedule_placements[0];
+    h.click("Split selected");
+    h.click("Add column on this sheet");
+    h.click("Place segments");
+    let placements = &h.app.editor.document.model().sheets[&sheet]
+        .parameters
+        .schedule_placements;
+    assert_eq!(placements.len(), 2, "{}", h.app.status);
+    assert_eq!(placements[0].id, original.id);
+    assert!(placements[0].paper_rect_mm.max_mm.x < placements[1].paper_rect_mm.min_mm.x);
+    let mut draft = Draft::new(&h.app.editor, sheet);
+    draft.fit_schedule(&h.app.editor).unwrap();
+    let rect = draft.parameters.schedule_placements[0].paper_rect_mm;
+    assert_eq!(
+        rect.max_mm.y - rect.min_mm.y,
+        os_render::sheet::schedule_height_mm(3)
+    );
+    draft.parameters.schedule_placements.pop();
+    assert!(draft.page(&h.app).is_err());
+    draft.fit_schedule(&h.app.editor).unwrap();
+    check_segment(
+        &draft.page(&h.app).unwrap(),
+        "",
+        &["D01", "D02", "D03", "D04", "D05"],
+    );
+    h.app.editor.undo().unwrap();
+    assert_eq!(h.app.editor.document.model(), &before);
 }
 
 #[test]
@@ -775,6 +972,7 @@ fn transfer_saved_schedule_placement_preserves_identity_and_is_one_undo() {
     let placement = SheetSchedulePlacement {
         id: Id::new(),
         schedule,
+        segment: None,
         paper_rect_mm: SheetPaperRect {
             min_mm: Point2::new(43.25, 171.5),
             max_mm: Point2::new(237.75, 219.25),

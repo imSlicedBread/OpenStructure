@@ -23,6 +23,10 @@ pub use history::{HistoryLimits, HistoryStats};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", content = "data")]
 pub enum Command {
+    SetPositionPins {
+        ids: BTreeSet<Id>,
+        pinned: bool,
+    },
     AddProjectLink(ProjectLink),
     SetProjectLinkAttachment {
         id: Id,
@@ -534,6 +538,45 @@ impl Document {
     /// All commands validate together and either all commit or none do.
     pub fn execute(&mut self, label: &str, commands: Vec<Command>) -> Result<()> {
         let (candidate, changed) = self.prepare_commands(commands)?;
+        self.publish(label, candidate, changed)
+    }
+
+    pub fn set_opening_tag_leader(&mut self, id: Id, style: OpeningTagLeader) -> Result<()> {
+        let mut candidate = self.model.clone();
+        let tag = candidate
+            .opening_tags
+            .get_mut(&id)
+            .ok_or_else(|| Error::Invalid("opening tag missing".into()))?;
+        tag.set_leader_style(style)?;
+        candidate.validate()?;
+        self.publish("Change opening tag leader", candidate, BTreeSet::from([id]))
+    }
+
+    pub fn set_room_tag_area(&mut self, id: Id, show: bool) -> Result<()> {
+        let mut candidate = self.model.clone();
+        let tag = candidate
+            .room_tags
+            .get_mut(&id)
+            .ok_or_else(|| Error::Invalid("room tag missing".into()))?;
+        tag.set_show_area(show)?;
+        candidate.validate()?;
+        self.publish(
+            "Set room tag area visibility",
+            candidate,
+            BTreeSet::from([id]),
+        )
+    }
+
+    /// Host-only display setting. Does not extend the plugin command vocabulary.
+    pub fn set_project_length_display(&mut self, units: LengthDisplay) -> Result<()> {
+        let mut candidate = self.model.clone();
+        candidate.project.set_length_display(units)?;
+        candidate.validate()?;
+        let changed = BTreeSet::from([candidate.project.id()]);
+        self.publish("Set project length units", candidate, changed)
+    }
+
+    fn publish(&mut self, label: &str, candidate: Model, changed: BTreeSet<Id>) -> Result<()> {
         if candidate == self.model {
             return Ok(());
         }
@@ -598,6 +641,11 @@ impl Document {
                 other => other,
             };
             let id = match command {
+                Command::SetPositionPins { ids, pinned } => {
+                    candidate.set_position_pins(&ids, pinned)?;
+                    changed.extend(ids);
+                    candidate.project.id()
+                }
                 Command::CreateWallGroup { walls, view, name } => {
                     let (parameters, members) = GroupDefinitionParams::capture_wall_assembly(
                         &candidate, &walls, view, name,
@@ -2230,6 +2278,7 @@ impl Document {
                 )?;
             }
         }
+        candidate.check_position_pins(&self.model)?;
         os_constraints::validate(&candidate)?;
         // Embedded viewport UUIDs participate in change events as well as identity
         // validation. Retaining a UUID during an edit preserves its identity.
@@ -2255,6 +2304,20 @@ impl Document {
     fn emit(&mut self, h: &History, label: &str) {
         let mut invalidated = os_constraints::affected_entities(&h.before, &h.changed);
         invalidated.extend(os_constraints::affected_entities(&h.after, &h.changed));
+        if h.before.project.length_display() != h.after.project.length_display() {
+            invalidated.extend(h.after.views.keys().copied());
+            invalidated.extend(h.after.dimensions.keys().copied());
+            invalidated.extend(h.after.opening_tags.keys().copied());
+            invalidated.extend(
+                h.after
+                    .room_tags
+                    .values()
+                    .filter(|t| t.shows_area())
+                    .map(|t| t.id()),
+            );
+            invalidated.extend(h.after.schedules.keys().copied());
+            invalidated.extend(h.after.sheets.keys().copied());
+        }
         // Attachments affect composed views and room-backed ceilings.
         // Phase roster changes also invalidate the link mapping interpretation.
         if h.before.project_links != h.after.project_links

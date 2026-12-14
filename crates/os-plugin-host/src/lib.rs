@@ -189,11 +189,11 @@ impl PluginHost {
         }
         ensure(
             p.manifest.api_version == API_VERSION,
-            "native Model request requires API 92/schema 112; rebuild and reinstall older guests",
+            "native Model request requires API 99/schema 119; rebuild and reinstall older guests",
         )?;
         ensure(
             model.schema_version == REQUIRED_MODEL_SCHEMA_VERSION,
-            "native Model request requires schema 112",
+            "native Model request requires schema 119",
         )?;
         require(p, Permission::ModelRead)?;
         let geometry = matches!(request, Request::GenerateWall { .. });

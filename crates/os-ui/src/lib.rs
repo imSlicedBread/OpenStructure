@@ -18,6 +18,7 @@ use std::{
 mod curtain_test_support;
 mod exchange;
 mod grid_tools;
+mod length_input;
 mod opening_lengths;
 mod opening_schedule;
 mod opening_tools;
@@ -33,6 +34,7 @@ mod plan_graphics_rules_test_support;
 #[cfg(feature = "external-plugins")]
 pub mod plan_providers;
 mod plan_settings;
+mod plan_units;
 mod plan_workspace;
 #[cfg(feature = "external-plugins")]
 mod plugin_forms;
@@ -531,6 +533,7 @@ pub struct DesktopApp {
     pub editor: Editor,
     camera: Camera,
     viewport_cache: Option<viewport::ViewportCache>,
+    model_visibility: viewport::Visibility,
     links: project_links::Links,
     standalone_phase_session: Id,
     standalone_view: Option<Id>,
@@ -614,6 +617,7 @@ impl DesktopApp {
             editor,
             camera: Camera::default(),
             viewport_cache: None,
+            model_visibility: Default::default(),
             split_phase_scene: None,
             wall_quantities: None,
             plans: plan_workspace::PlanWorkspace::default(),
@@ -697,6 +701,7 @@ impl DesktopApp {
         };
     }
     fn select(&mut self, id: Option<Id>) {
+        self.model_visibility.picked_from_split = None;
         self.project_opening_selection = false;
         let id = id.map(|id| {
             self.editor
@@ -1291,11 +1296,13 @@ impl DesktopApp {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        crate::plan_units::sync(ctx, &self.editor.document);
         self.sync_standalone_view();
         let initial_focus = ctx.memory(|m| m.focused());
         let popup_owned_input = egui::Popup::is_any_open(ctx);
         let modal_owned_input = ctx.memory(|m| m.top_modal_layer().is_some());
         self.plans.clipboard_canvas = None;
+        self.plans.idle_split_input = false;
         let curtain_modal = self.plans.curtain_properties.is_some();
         let duplicate_modal = self.plans.plan_duplicate.is_some();
         let hidden_openings_modal = self.plans.hidden_openings.is_some();
@@ -1304,7 +1311,10 @@ impl DesktopApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(32));
         }
         let link_modal = self.links.open;
-        let plan_modal = duplicate_modal || hidden_openings_modal || link_modal;
+        let box_modal = self.section_box_dialog(ctx);
+        let workspace_modal = self.organization_dialog(ctx) || self.workspace_dialog(ctx);
+        let plan_modal =
+            duplicate_modal || hidden_openings_modal || link_modal || box_modal || workspace_modal;
         let modal_pointer = plan_modal.then(|| ctx.input(|input| input.pointer.clone()));
         if plan_modal {
             if link_modal {
@@ -1359,6 +1369,7 @@ impl DesktopApp {
                     .retain(|event| !matches!(event, egui::Event::Key { .. }));
             });
         }
+        self.prepare_navigation(ctx, !modal_owned_input && !popup_owned_input && !plan_modal);
         self.sync_lifecycle_draft();
         if !phase_modal {
             self.cancel_lifecycle_on_escape(ctx);
@@ -1407,6 +1418,13 @@ impl DesktopApp {
             && self.wall_type_draft.is_none()
             && self.save_destination.is_none();
         if shortcuts_allowed && !ctx.wants_keyboard_input() {
+            if !popup_owned_input
+                && !modal_owned_input
+                && !curtain_modal
+                && self.material_graphics_draft.is_none()
+            {
+                self.navigation_shortcuts(ctx);
+            }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
                 self.history(false);
             }
@@ -1517,11 +1535,13 @@ fn default_wall(level: Id) -> WallParams {
 
 #[cfg(test)]
 mod desktop_tests {
+    mod navigation_tests;
     mod phase_tests;
     mod plan_phase_tests;
     mod plan_rule_graphics_tests;
     mod project_link_desktop_tests;
     mod split_phase_tests;
+    mod visibility_tests;
     use super::*;
     mod opening_family_tests;
     mod opening_length_tests;
@@ -2022,7 +2042,7 @@ mod desktop_tests {
             h.app
                 .wall_gesture
                 .as_ref()
-                .is_some_and(|gesture| gesture.is_installed()),
+                .is_some_and(|gesture| gesture.is_installed() && !gesture.can_draw_wall_run()),
             "installed Wall gesture missing after toolbar click: active={:?}, ready={}, status={}",
             h.app.plans.active,
             h.app.plans.ready(),

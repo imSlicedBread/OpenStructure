@@ -6,7 +6,7 @@ use eframe::egui;
 use os_core::Id;
 use os_model::{Model, OpeningKind};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(usize)]
 pub(super) enum Category {
     Wall,
@@ -112,12 +112,14 @@ impl Category {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SelectionFilters {
     enabled: [bool; Category::ALL.len()],
+    select_pinned: bool,
 }
 
 impl Default for SelectionFilters {
     fn default() -> Self {
         Self {
             enabled: [true; Category::ALL.len()],
+            select_pinned: true,
         }
     }
 }
@@ -133,13 +135,20 @@ impl SelectionFilters {
 
     /// Enables every category and reports whether eligibility changed.
     pub(super) fn reset_all(&mut self) -> bool {
-        let changed = self.enabled.iter().any(|&enabled| !enabled);
+        let changed = !self.select_pinned || self.enabled.iter().any(|&enabled| !enabled);
+        self.select_pinned = true;
         self.enabled.fill(true);
         changed
     }
 
     pub(super) fn allows(&self, model: &Model, id: Id) -> bool {
         self.enabled[category_for_id(model, id) as usize]
+            && (self.select_pinned
+                || model.position_pins().is_empty()
+                || (!model.is_pinned(id)
+                    && !model
+                        .group_instance_for_member(id)
+                        .is_some_and(|g| model.is_pinned(g.id()))))
     }
 
     /// Returns whether eligibility changed. The caller must cancel transient
@@ -155,6 +164,9 @@ impl SelectionFilters {
                     Category::ALL.len()
                 ));
                 ui.separator();
+                changed |= ui
+                    .checkbox(&mut self.select_pinned, "Select pinned elements")
+                    .changed();
                 for category in Category::ALL {
                     let mut enabled = self.enabled[category as usize];
                     if ui.checkbox(&mut enabled, category.label()).changed() {
@@ -179,6 +191,24 @@ pub(super) fn category_for_id(model: &Model, id: Id) -> Category {
 mod tests {
     use super::*;
     use os_model::{Opening, OpeningDefinition, OpeningParams, OpeningType, OpeningTypeParams};
+
+    #[test]
+    fn position_pin_filter_is_independent_of_category_and_resettable() {
+        let mut model = Model::new("Pins");
+        let id = insert_opening(&mut model, OpeningKind::Door, true);
+        let other = insert_opening(&mut model, OpeningKind::Door, true);
+        model.set_position_pins(&[id].into(), true).unwrap();
+        let mut filters = SelectionFilters::default();
+        assert!(filters.allows(&model, id));
+        filters.select_pinned = false;
+        assert!(!filters.allows(&model, id));
+        assert!(filters.allows(&model, other));
+        assert!(filters.reset_all());
+        assert!(filters.allows(&model, id));
+        filters.set_enabled(Category::Door, false);
+        assert!(!filters.allows(&model, id));
+        assert!(model.is_pinned(id));
+    }
 
     fn insert_opening(model: &mut Model, kind: OpeningKind, typed: bool) -> Id {
         let definition = if typed {

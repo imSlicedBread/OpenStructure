@@ -1,5 +1,87 @@
 # Native wall edit inspection
 
+## Check project units and paper output
+
+Dimension a 2 m wall. Preview **Feet and inches (1/16)** in **Units**.
+The plan should say `6'-6 3/4"` while a sheet still shows `2.000 m` in
+a default project. Choose **Units → Use for project**, save, reopen and
+confirm the sheet dimension and exported PDF now match the plan. Preview
+millimetres and choose **Restore project units** to return to the saved
+format without changing the drawing.
+
+## Check mixed-unit entry
+
+Choose **Draw wall in plan → X,Y** and enter `-1' 6", 0.5`. Switch to
+**ΔXY** and enter `8'-2 1/2", 0`. Verify the preview, commit and check
+a 2.5019 m wall starting at plan X −0.4572 m. Undo once. Try `1' 6"`
+alone in the coordinate field. It must remain uncommitted because it is
+a single distance. See [length input](plan-wall-edit-gestures.md#enter-feet-and-inches).
+
+## Check coordinate entry
+
+Select a horizontal straight wall. Choose **Resize end → X,Y → ΔXY**.
+Enter `3, 0` and check the plan preview before pressing Enter. The start
+stays fixed. In split view the committed wall remains visible in 3D until
+Apply. Undo once. Repeat with **World XY** in a rotated plan to check a
+known project endpoint. See [coordinate entry](plan-wall-edit-gestures.md#enter-exact-wall-coordinates).
+
+## Check placement protection
+
+[Pin a wall](native-position-pins.md) in Properties and check that its endpoint
+grips disappear. Unpin it, then pin a hosted window with an end clearance lock.
+Extending that end would move the window. The transaction must fail without
+changing the wall, the window or undo history.
+
+## Foyer partition in split view
+
+On 2026-12-12 a headless desktop check opened `outputs/courtyard-studios.osb`
+at 1280×800 and 100% scaling. It picked the revealed D03 symbol in Entry,
+chose [Inspect in 3D](native-3d-visibility.md), showed the host wall and
+selected the partition on the plan. Both endpoint grips appeared.
+
+Dragging the right grip 30 logical pixels to the right left model, revision,
+history, committed meshes and 3D pixels unchanged during preview. Release
+advanced the revision once, changed the wall and the rendered host, and
+preserved all opening records. Undo and redo each recovered the corresponding
+model and 3D pixels exactly. The check left the sample unsaved. Native-window
+acceptance remains open.
+
+## Wall edits with aligned openings
+
+A door or window can [follow a center, jamb, grid, wall axis or finished face](native-hosted-openings.md#align-jambs-centers-and-datums-schema-118).
+A wall edit resolves the linked stations and checks host fit before commit.
+Resizing a reference wall can move openings on another wall even if the
+reference itself has no openings. Changes to a compound wall's thickness
+update its outer face references. Two straight walls hosting an
+opening-to-opening projection must stay parallel or antiparallel.
+Release the lock before splitting the wall that carries the following
+opening. Whole-wall Align remains a one-time operation.
+
+[Reference plans](native-hosted-openings.md#align-across-floors) can
+supply a door, window, wall axis or face from another level in the same
+building. When editing a wall, check the affected openings on every linked
+floor. A blocked opening on a different floor rejects the originating edit.
+The transient drawing respects the active plan's range. After release,
+both host meshes and following panels update together.
+
+A circular axis or outer face must cross the opening host exactly once
+within the stored sweep. The plan uses the effective thickness and the
+wall's travel direction to identify the face. Reflecting the reference swaps
+Left and Right, even when the following opening is outside the selection.
+The installed provider cannot apply that companion edit in a single wall
+request. Use the native Wall provider for this mirror.
+
+## Circular references in wall edits
+
+[Wall snap controls](plan-snap-controls.md) list the additional targets and
+one-pick overrides. The automated checks in
+`crates/os-ui/src/plan_workspace/arc_snap_tests.rs` exercise the existing endpoint
+grip through egui frames at 1280×800/100% and 1000×650/150%. The earlier native
+window observations below predate these changes. Native-window inspection of
+the new controls remains open.
+
+## Earlier native inspection
+
 2026-09-12, current default desktop build, native window 11535656, 1280×800
 client area. Computer-use skill drove actual pointer and keyboard input; no
 synthetic controller calls were used for this checkpoint.
@@ -97,9 +179,9 @@ profiles exercised the existing grip input workflow.
 ## Hosted opening endpoint preflight — 2026-10-06
 
 Direct start/end handle and toolbar resizes now preview hosted door/window plan
-symbols from the edited wall candidate. Stored opening offsets and all instance
-parameters remain unchanged; positions therefore follow the wall's host-relative
-axis. Every attached opening is checked, even when hidden in the active view.
+symbols from the edited wall candidate. Openings with **Keep centered** follow
+the new wall midpoint. All others keep their original host-relative offsets.
+Every attached opening is checked, even when hidden in the active view.
 The candidate model, host cut and component meshes are preflighted together.
 Invalid fit, overlap, geometry or clearance-lock states reject the full edit
 without changing model, scene or history. A valid commit remains one Wall edit;
@@ -109,8 +191,9 @@ the same host/opening geometry in split 2D/3D.
 Focused egui tests exercise typed and legacy doors/windows on both endpoint
 grips and DPI profiles, unchanged parameters, preview isolation,
 category/phase visibility, history and regeneration, plus hidden-fit and
-clearance-lock rejection. Native visual QA,
-automatic constraint settlement, and annotation/join repair are not claimed.
+clearance-lock rejection. The EQ split-view regression also checks recentering
+and undo/redo of both scene meshes. Native visual QA, general constraints and
+annotation/join repair remain open.
 
 ## Rotate/mirror — automated follow-up, 2026-09-27
 
@@ -236,8 +319,7 @@ properties, opening offsets and type assignments remain stable. Headless tests
 at both DPI profiles cover transient preview, one-step history, split 2D/3D
 regeneration and pointer precedence. Geometry and stale-context checks pass.
 The installed-worker test is present but was not executed in this pass.
-Joined/annotated sources are unsupported. Persistent locked alignment and a
-constraint solver are not implemented; this does not establish Revit parity.
+Joined or annotated sources and persistent wall-to-wall locks remain unsupported.
 
 ## Split — automated follow-up, 2026-09-27
 
@@ -252,6 +334,9 @@ and room signatures are preserved or remapped in one validated transaction.
 Start and End clearance locks stay with the openings on the segments that
 contain those original endpoints. A split that separates an opening from its
 locked end or leaves dimension/room dependencies unresolved is rejected.
+Release **Keep centered** or **Equal spacing** before splitting a wall with
+an EQ constraint. Resizing the wall by its endpoint solves wall-wide equal
+gaps on the candidate, then checks all openings before a single commit.
 Tags keep their opening target and world position.
 
 Native circular walls can also split at an interior centerline station.

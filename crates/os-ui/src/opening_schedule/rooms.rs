@@ -237,8 +237,10 @@ impl RoomRow {
         &self,
         column: ScheduleColumn,
         definition: &ScheduleParams,
+        units: Units,
     ) -> String {
-        display::measurement(Some(definition), column, self.measurement(column))
+        units
+            .measurement(Some(definition), column, self.measurement(column))
             .unwrap_or_else(|| self.cell(column))
     }
 
@@ -306,12 +308,12 @@ fn group_label(row: &RoomRow, field: ScheduleGroupField) -> String {
     }
 }
 
-fn group_total(members: &[&RoomRow], measurement: fn(&RoomRow) -> Option<f64>) -> String {
+fn group_total(members: &[&RoomRow], column: ScheduleColumn, units: Units) -> String {
     members
         .iter()
-        .filter_map(|room| measurement(room))
+        .filter_map(|room| room.measurement(column))
         .reduce(|sum, value| sum + value)
-        .map(|total| format!("{total:.2}"))
+        .map(|total| units.formatted(column, total, None))
         .unwrap_or_default()
 }
 
@@ -330,16 +332,19 @@ pub(super) fn ordered_by_group<'a>(
 pub(super) fn itemized<'a>(
     rows: &'a [RoomRow],
     definition: &ScheduleParams,
+    units: Units,
 ) -> Vec<grouping::ItemizedRow<'a, RoomRow>> {
     grouping::itemize(group_report(
         &ordered_by_group(rows, definition),
         definition,
+        units,
     ))
 }
 
 pub(super) fn group_report<'a, 'r>(
     sorted: &'a [&'r RoomRow],
     definition: &ScheduleParams,
+    units: Units,
 ) -> Vec<grouping::GroupReportRow<'a, 'r, RoomRow>> {
     grouping::group_report(
         sorted,
@@ -348,25 +353,33 @@ pub(super) fn group_report<'a, 'r>(
         |row, key| format!("{}: {}", key.label(), group_label(row, key)),
         |members, title| {
             let mut line = format!("{title} · Count: {}", members.len());
-            for (column, label, unit) in [
-                (ScheduleColumn::Area, "Area", "m²"),
-                (ScheduleColumn::Perimeter, "Perimeter", "m"),
+            for (column, label) in [
+                (ScheduleColumn::Area, "Area"),
+                (ScheduleColumn::Perimeter, "Perimeter"),
             ] {
+                let unit = units.suffix(column);
                 if definition.columns.contains(&column)
                     && (!definition.collapse_groups
                         || definition.calculation(column) == os_model::ScheduleCalculation::None)
-                    && let Some(value) = calculations::value(
+                    && let Some(value) = calculations::value_in(
                         members,
                         column,
                         os_model::ScheduleCalculation::Total,
                         RoomRow::measurement,
                         definition.column_precision(column),
+                        units,
                     )
                 {
                     line.push_str(&format!(" · {label}: {value} {unit}"));
                 }
             }
-            calculations::append_totals(&mut line, members, definition, RoomRow::measurement);
+            calculations::append_totals(
+                &mut line,
+                members,
+                definition,
+                RoomRow::measurement,
+                units,
+            );
             line
         },
     )
@@ -375,11 +388,12 @@ pub(super) fn group_report<'a, 'r>(
 pub(super) fn grouped_table(
     rows: &[RoomRow],
     definition: &ScheduleParams,
+    units: Units,
 ) -> os_render::sheet::PaperTable {
     let keys = &definition.group_by;
     let sorted = ordered_by_group(rows, definition);
     let mut columns = grouping::summary_columns(keys);
-    columns.extend(["Area (m²)".into(), "Perimeter (m)".into()]);
+    columns.extend([units.title("Area (m²)"), units.title("Perimeter (m)")]);
     os_render::sheet::PaperTable {
         heading: definition.name.clone(),
         columns,
@@ -394,10 +408,12 @@ pub(super) fn grouped_table(
         .into_iter()
         .map(|mut group| {
             if let Some(members) = group.members {
-                group.cells.push(group_total(members, |room| room.area));
                 group
                     .cells
-                    .push(group_total(members, |room| room.perimeter));
+                    .push(group_total(members, ScheduleColumn::Area, units));
+                group
+                    .cells
+                    .push(group_total(members, ScheduleColumn::Perimeter, units));
             } else {
                 group.cells.extend([String::new(), String::new()]);
             }
@@ -410,7 +426,11 @@ pub(super) fn grouped_table(
     }
 }
 
-pub(super) fn area_summary(rows: &[RoomRow], definition: &ScheduleParams) -> Vec<String> {
+pub(super) fn area_summary(
+    rows: &[RoomRow],
+    definition: &ScheduleParams,
+    units: Units,
+) -> Vec<String> {
     if !definition.columns.contains(&ScheduleColumn::Area) {
         return vec![];
     }
@@ -423,7 +443,11 @@ pub(super) fn area_summary(rows: &[RoomRow], definition: &ScheduleParams) -> Vec
         let precision = definition
             .column_precision(ScheduleColumn::Area)
             .unwrap_or(2);
-        summary.push(format!("Area subtotal: {area:.precision$} m²"));
+        summary.push(format!(
+            "Area subtotal: {} {}",
+            units.formatted(ScheduleColumn::Area, area, Some(precision)),
+            units.suffix(ScheduleColumn::Area)
+        ));
     }
     let unresolved = rows.len() - count;
     if unresolved > 0 {
@@ -433,7 +457,7 @@ pub(super) fn area_summary(rows: &[RoomRow], definition: &ScheduleParams) -> Vec
 }
 
 impl DesktopApp {
-    pub(super) fn select_schedule_room(&mut self, id: Id) {
+    pub(crate) fn select_schedule_room(&mut self, id: Id) {
         let Some(room) = self.editor.document.model().rooms.get(&id) else {
             return;
         };
@@ -452,7 +476,8 @@ impl DesktopApp {
     }
 
     pub(super) fn room_schedule_rows(&mut self, ui: &mut egui::Ui, definition: &ScheduleParams) {
-        ui.label("Materials and finish codes • Area in m² from schedule-phase boundaries • Click a row to edit room properties");
+        let units = Units::project(self.editor.document.model());
+        ui.label(format!("Materials and finish codes • Area in {} from schedule-phase boundaries • Click a row to edit room properties",units.suffix(ScheduleColumn::Area)));
         match rows_with_sources(self.editor.document.model(), definition, Some(&self.editor)) {
             Err(error) => {
                 ui.colored_label(crate::theme::ERROR, error.to_string());
@@ -467,8 +492,9 @@ impl DesktopApp {
                         .show(ui, |ui| {
                             collapsed::show(
                                 ui,
+                                units,
                                 definition,
-                                collapsed::rooms(&sorted, definition),
+                                collapsed::rooms(&sorted, definition, units),
                                 |ui, members| {
                                     ui.button("Select rooms")
                                         .clicked()
@@ -489,7 +515,7 @@ impl DesktopApp {
                     return;
                 }
                 if definition.group_by.is_empty() {
-                    for line in area_summary(&rows, definition) {
+                    for line in area_summary(&rows, definition, units) {
                         ui.label(line);
                     }
                 }
@@ -502,7 +528,7 @@ impl DesktopApp {
                 let mut selected = None;
                 egui::ScrollArea::both().show(ui, |ui| {
                     if !definition.group_by.is_empty() && !definition.itemize_groups {
-                        let table = grouped_table(&rows, definition);
+                        let table = grouped_table(&rows, definition, units);
                         ui.heading("Grouped room totals");
                         ui.label(
                             "Area and perimeter totals include rooms with resolved measurements.",
@@ -529,12 +555,12 @@ impl DesktopApp {
                         .show(ui, |ui| {
                             for &column in &definition.columns {
                                 display::cell(ui, Some(definition), column, |ui| {
-                                    ui.strong(display::heading(Some(definition), column));
+                                    ui.strong(units.heading(Some(definition), column));
                                 });
                             }
                             ui.end_row();
                             let lines = if definition.itemize_groups {
-                                itemized(&rows, definition)
+                                itemized(&rows, definition, units)
                             } else {
                                 rows.iter().map(grouping::ItemizedRow::Instance).collect()
                             };
@@ -561,7 +587,7 @@ impl DesktopApp {
                                                 if ui
                                                     .selectable_label(
                                                         self.selected == Some(row.id),
-                                                        row.display_cell(column, definition),
+                                                        row.display_cell(column, definition, units),
                                                     )
                                                     .clicked()
                                                 {

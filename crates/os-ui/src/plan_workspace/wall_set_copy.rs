@@ -398,9 +398,15 @@ impl Identities {
         }
         for (&source, &id) in &self.openings {
             if let Some(clearance) = original.opening_clearances.get(&source) {
+                let copied = match clearance.alignment_rule().map(|rule| rule.target) {
+                    // A same-position level copy shares the building's original grid.
+                    Some(os_model::AlignmentTarget::Grid) if transfer.is_some() => *clearance,
+                    Some(target) if target.is_wall() => clearance.remap(&self.walls)?,
+                    _ => clearance.remap(&self.openings)?,
+                };
                 commands.push(Command::SetOpeningClearance {
                     id,
-                    clearance: Some(*clearance),
+                    clearance: Some(copied),
                 });
             }
         }

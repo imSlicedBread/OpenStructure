@@ -30,6 +30,7 @@ fn room_tag_bounds_crop_and_pick_share_stable_uuid() {
         room: Id::new(),
         anchor: Point2::new(0., 0.),
         label: "101 · Office".into(),
+        shows_area: false,
         diagnostic: None,
     };
     for label in ["101 · Office".to_string(), "x".repeat(500)] {

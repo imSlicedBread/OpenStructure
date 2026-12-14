@@ -10,7 +10,12 @@ use std::collections::BTreeSet;
 mod angular;
 mod annotations;
 mod callouts;
+mod chain_labels;
+mod length_display;
+pub use length_display::LengthDisplay;
+mod temporary;
 mod text_notes;
+mod underlay;
 pub use callouts::PlanCalloutGraphic;
 pub use text_notes::{NoteGraphic, NoteLayout};
 mod arc_length;
@@ -233,6 +238,15 @@ impl PlanDimensionItem {
         camera: PlanCamera,
         viewport: [f64; 2],
     ) -> Result<Option<[Point2; 2]>> {
+        self.label_bounds_in(context, camera, viewport, Default::default())
+    }
+    pub fn label_bounds_in(
+        &self,
+        context: PlanContext,
+        camera: PlanCamera,
+        viewport: [f64; 2],
+        units: LengthDisplay,
+    ) -> Result<Option<[Point2; 2]>> {
         let (anchor, width, height) = if let Some(value) = self.value_m {
             let Some((start, end)) =
                 crop_dimension_segment(context, self.line_start, self.line_end)?
@@ -243,7 +257,7 @@ impl PlanDimensionItem {
                 Point2::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5),
                 viewport,
             )?;
-            let width = format!("{value:.3} m").len() as f64 * 8.0;
+            let width = units.length(value).len() as f64 * 8.0;
             (
                 Point2::new(center.x - width * 0.5, center.y - 25.0),
                 width,
@@ -274,6 +288,9 @@ impl PlanDimensionItem {
     }
 
     pub fn label(&self) -> String {
+        self.label_in(Default::default())
+    }
+    pub fn label_in(&self, units: LengthDisplay) -> String {
         self.value_m.map_or_else(
             || match self.diagnostic.as_deref() {
                 Some(reason) if reason.contains('(') => {
@@ -281,7 +298,7 @@ impl PlanDimensionItem {
                 }
                 _ => "Dimension lost reference".into(),
             },
-            |value| format!("{value:.3} m"),
+            |value| units.length(value),
         )
     }
 
@@ -416,10 +433,14 @@ impl PlanRoomItem {
 /// Bounded initial polygon IR. Drawing adapters can consume the same ordered list
 /// as picking; screen/output adapters and curves/text/styles are later D/E work.
 pub struct PlanDrawing {
+    pub(crate) project_units: LengthDisplay,
+    screen_units: LengthDisplay,
     callouts: Vec<PlanCalloutGraphic>,
     text_notes: Vec<NoteGraphic>,
     section_strokes: bool,
     section_reference_lines: Vec<crate::sheet::PlanReferenceLine>,
+    underlay: Vec<crate::sheet::PlanReferenceLine>,
+    temporary: bool,
     material_colors: BTreeMap<Id, [u8; 3]>,
     line_surfaces: BTreeMap<(Id, u32), os_geometry::SurfaceIdentity>,
     identity: Id,
@@ -461,6 +482,17 @@ pub struct PlanDrawing {
     appearances: BTreeMap<Id, PlanElementAppearance>,
 }
 impl PlanDrawing {
+    /// Freeze the output format with the rest of this drawing's project data.
+    pub fn with_project_units(mut self, units: LengthDisplay) -> Self {
+        self.project_units = units;
+        self.screen_units = units;
+        self
+    }
+
+    /// Match interactive dimension picking to the desktop label layout.
+    pub fn set_screen_units(&mut self, units: LengthDisplay) {
+        self.screen_units = units;
+    }
     pub fn with_material_colors(mut self, colors: BTreeMap<Id, [u8; 3]>) -> Self {
         self.material_colors = colors;
         self
@@ -634,6 +666,8 @@ impl PlanDrawing {
             lines: Vec::new(),
             section_fills: Vec::new(),
             section_reference_lines: Vec::new(),
+            underlay: Vec::new(),
+            temporary: false,
             section_hatches: Vec::new(),
             rooms: Vec::new(),
             section_strokes: false,
@@ -651,6 +685,8 @@ impl PlanDrawing {
             dimensions: Vec::new(),
             angular_dimensions: Vec::new(),
             arc_length_dimensions: Vec::new(),
+            project_units: Default::default(),
+            screen_units: Default::default(),
             identity: Id::new(),
             floors: Vec::new(),
             ceilings: Vec::new(),
@@ -723,7 +759,7 @@ impl PlanDrawing {
     pub fn snap(
         &self,
         current: PlanContext,
-        query: crate::snapping::SnapQuery,
+        query: impl Into<crate::snapping::SnapRequest>,
     ) -> Result<crate::snapping::SnapResult> {
         self.items(current)?;
         self.snaps
@@ -757,7 +793,7 @@ impl PlanDrawing {
     pub fn snap_excluding(
         &self,
         current: PlanContext,
-        query: crate::snapping::SnapQuery,
+        query: impl Into<crate::snapping::SnapRequest>,
         excluded: &std::collections::BTreeSet<Id>,
     ) -> Result<crate::snapping::SnapResult> {
         self.items(current)?;
@@ -772,7 +808,7 @@ impl PlanDrawing {
     pub fn snap_on_axis(
         &self,
         current: PlanContext,
-        query: crate::snapping::SnapQuery,
+        query: impl Into<crate::snapping::SnapRequest>,
         excluded: &std::collections::BTreeSet<Id>,
         axis: crate::snapping::SnapAxis,
     ) -> Result<crate::snapping::SnapResult> {
@@ -1547,61 +1583,65 @@ impl PlanDrawing {
             }
         }
         for dimension in self.arc_length_dimensions.iter().rev() {
-            if dimension.hit(current, camera, viewport, pointer, radius_pixels)? {
+            if dimension.hit_in(
+                current,
+                camera,
+                viewport,
+                pointer,
+                radius_pixels,
+                self.screen_units,
+            )? {
                 hits.push(dimension.entity);
             }
         }
-        for dimension in dimensions
-            .iter()
-            .rev()
-            .flat_map(|item| item.graphics().rev())
-        {
-            let hit = if dimension.value_m.is_some() {
-                let mut near_line = false;
-                for (start, end) in dimension.lines() {
-                    if let Some((start, end)) = crop_dimension_segment(current, start, end)? {
-                        let a = camera.project(start, viewport)?;
-                        let b = camera.project(end, viewport)?;
-                        near_line |= point_segment_distance(pointer, a, b) <= radius_pixels;
+        for root in dimensions.iter().rev() {
+            let labels = root.screen_labels_in(current, camera, viewport, self.screen_units)?;
+            for (dimension, label) in root.graphics().rev().zip(labels.into_iter().rev()) {
+                let hit = if dimension.value_m.is_some() {
+                    let mut near_line = false;
+                    for (start, end) in dimension.lines() {
+                        if let Some((start, end)) = crop_dimension_segment(current, start, end)? {
+                            let a = camera.project(start, viewport)?;
+                            let b = camera.project(end, viewport)?;
+                            near_line |= point_segment_distance(pointer, a, b) <= radius_pixels;
+                        }
                     }
-                }
-                let center_hit = if let Some((a, b)) =
-                    crop_dimension_segment(current, dimension.line_start, dimension.line_end)?
-                {
-                    pointer.distance(
-                        camera
-                            .project(Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5), viewport)?,
-                    ) <= radius_pixels + 16.0
-                } else {
-                    false
-                };
-                near_line
-                    || center_hit
-                    || dimension
-                        .label_bounds(current, camera, viewport)?
-                        .is_some_and(|[min, max]| {
+                    let center_hit = if let Some((a, b)) =
+                        crop_dimension_segment(current, dimension.line_start, dimension.line_end)?
+                    {
+                        pointer.distance(
+                            camera.project(
+                                Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5),
+                                viewport,
+                            )?,
+                        ) <= radius_pixels + 16.0
+                    } else {
+                        false
+                    };
+                    near_line
+                        || center_hit
+                        || label.is_some_and(|[min, max]| {
                             pointer.x >= min.x - radius_pixels
                                 && pointer.x <= max.x + radius_pixels
                                 && pointer.y >= min.y - radius_pixels
                                 && pointer.y <= max.y + radius_pixels
                         })
-            } else {
-                current
-                    .crop
-                    .is_none_or(|crop| point_in_crop(crop, dimension.orphan_hint))
-                    && (pointer.distance(camera.project(dimension.orphan_hint, viewport)?)
-                        <= radius_pixels + 8.0
-                        || dimension
-                            .label_bounds(current, camera, viewport)?
-                            .is_some_and(|[min, max]| {
+                } else {
+                    current
+                        .crop
+                        .is_none_or(|crop| point_in_crop(crop, dimension.orphan_hint))
+                        && (pointer.distance(camera.project(dimension.orphan_hint, viewport)?)
+                            <= radius_pixels + 8.0
+                            || label.is_some_and(|[min, max]| {
                                 pointer.x >= min.x
                                     && pointer.x <= max.x
                                     && pointer.y >= min.y
                                     && pointer.y <= max.y
                             }))
-            };
-            if hit {
-                hits.push(dimension.entity);
+                };
+                if hit {
+                    hits.push(dimension.entity);
+                }
             }
         }
         Ok(hits)

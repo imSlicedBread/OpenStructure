@@ -121,7 +121,7 @@ pub(crate) fn homes_water(a: &mut Assembly, m: &Model, ground: Id) -> Result<()>
             vec![],
             (-0.008, 0.012),
         );
-        receiver(a, m, ground, gallery, side, cy, sign, copper, steel)?;
+        receiver(a, m, ground, gallery, (side, cy, sign), copper, steel)?;
     }
     kitchens::recess_sinks(a, m)
 }
@@ -178,9 +178,7 @@ fn receiver(
     m: &Model,
     ground: Id,
     gallery: &Level,
-    side: &str,
-    cy: f64,
-    sign: f64,
+    (side, cy, sign): (&str, f64, f64),
     copper: Id,
     steel: Id,
 ) -> Result<()> {

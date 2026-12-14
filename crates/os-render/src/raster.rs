@@ -77,9 +77,14 @@ impl RasterFrame {
         selected: Option<Id>,
         style: RasterStyle,
     ) -> Result<Self> {
-        Self::render_with_color(triangles, logical_size, scale, selected, style, |s| {
-            s.color()
-        })
+        Self::render_with_color(
+            triangles,
+            logical_size,
+            scale,
+            |id| selected == Some(id),
+            style,
+            |s| s.color(),
+        )
     }
     /// Native project rendering resolves material appearance from the current model.
     pub fn render_with_materials(
@@ -87,6 +92,24 @@ impl RasterFrame {
         logical_size: [f32; 2],
         scale: f32,
         selected: Option<Id>,
+        style: RasterStyle,
+        materials: &BTreeMap<Id, [u8; 3]>,
+    ) -> Result<Self> {
+        Self::render_with_selection(
+            triangles,
+            logical_size,
+            scale,
+            |id| selected == Some(id),
+            style,
+            materials,
+        )
+    }
+    /// Selection is a color override only. Preserve member IDs for hit testing.
+    pub fn render_with_selection(
+        triangles: &[Triangle],
+        logical_size: [f32; 2],
+        scale: f32,
+        selected: impl Fn(Id) -> bool,
         style: RasterStyle,
         materials: &BTreeMap<Id, [u8; 3]>,
     ) -> Result<Self> {
@@ -100,7 +123,7 @@ impl RasterFrame {
         triangles: &[Triangle],
         logical_size: [f32; 2],
         scale: f32,
-        selected: Option<Id>,
+        selected: impl Fn(Id) -> bool,
         style: RasterStyle,
         surface_color: impl Fn(os_geometry::SurfaceIdentity) -> Option<[u8; 3]>,
     ) -> Result<Self> {
@@ -186,7 +209,7 @@ impl RasterFrame {
                 .max(0.)
                 .min(height as f64) as usize;
             let owner = index[&t.entity];
-            let base = if selected == Some(t.entity) {
+            let base = if selected(t.entity) {
                 style.selected
             } else {
                 surface_color(t.surface).unwrap_or(style.normal)
@@ -218,6 +241,51 @@ impl RasterFrame {
         }
         Ok(frame)
     }
+    /// Darken visible silhouettes and depth creases after rasterization.
+    /// Orthographic depth is affine over a flat face. A change of slope
+    /// across three samples detects steps and corners without drawing a
+    /// diagonal across a triangulated face. Ownership and depth stay intact.
+    pub fn shade_visible_edges(&mut self, pixels_per_metre: f64) {
+        if !(pixels_per_metre.is_finite() && pixels_per_metre > 0.) {
+            return;
+        }
+        let dx = f64::from(self.logical_size[0]) / self.width as f64 / pixels_per_metre;
+        let dy = f64::from(self.logical_size[1]) / self.height as f64 / pixels_per_metre;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let i = y * self.width + x;
+                let owner = self.owners[i];
+                if owner == EMPTY {
+                    continue;
+                }
+                let d = self.depths[i];
+                let edge = |a: usize, b: usize, step: f64| {
+                    if self.owners[a] != owner || self.owners[b] != owner {
+                        // Only ink the closer side of a shared edge. Equal
+                        // depths use the same stable order as the raster.
+                        return [a, b].into_iter().any(|j| {
+                            self.owners[j] != owner
+                                && (self.depths[j] < d
+                                    || (self.depths[j] == d && owner < self.owners[j]))
+                        });
+                    }
+                    let left = d - self.depths[a];
+                    let right = self.depths[b] - d;
+                    // Draw the convex side of a depth discontinuity.
+                    left - right > 0.45 * step
+                };
+                let horizontal = x > 0 && x + 1 < self.width && edge(i - 1, i + 1, dx);
+                let vertical =
+                    y > 0 && y + 1 < self.height && edge(i - self.width, i + self.width, dy);
+                if horizontal || vertical {
+                    for channel in &mut self.rgba[i][..3] {
+                        *channel = (u16::from(*channel) * 9 / 20) as u8;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn pick(&self, x: f32, y: f32) -> Option<Id> {
         if !x.is_finite()
             || !y.is_finite()

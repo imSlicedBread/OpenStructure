@@ -227,17 +227,121 @@ fn encode_opening_clearance(lock: OpeningClearance) -> String {
     let end = match lock.end {
         ClearanceEnd::Start => "Start",
         ClearanceEnd::End => "End",
+        ClearanceEnd::Equal => "Equal",
+        ClearanceEnd::AlignedTo(reference) => return format!("Align:{reference}"),
+        ClearanceEnd::Align(rule) => {
+            use os_model::{AlignmentTarget as Target, OpeningAnchor as Anchor};
+            let name = |anchor| match anchor {
+                Anchor::Start => "Start",
+                Anchor::Center => "Center",
+                Anchor::End => "End",
+            };
+            let target = match rule.target {
+                Target::Opening(anchor) => name(anchor),
+                Target::Grid => "Grid",
+                Target::WallAxis => "Axis",
+                Target::LeftFace => "Left",
+                Target::RightFace => "Right",
+            };
+            return format!("Anchor:{}:{target}:{}", name(rule.anchor), rule.reference);
+        }
+        ClearanceEnd::EqualGaps(member) => {
+            let mut record = format!("Gaps:{}:{}", member.index, member.count);
+            if let Some([first, last]) = member.anchors {
+                record.push_str(&format!(":{first}:{last}"));
+            }
+            return record;
+        }
     };
     format!("{end}:{:?}", lock.distance)
 }
 
 fn decode_opening_clearance(text: &str) -> Result<OpeningClearance> {
+    if let Some(record) = text.strip_prefix("Anchor:") {
+        use os_model::{AlignmentTarget as Target, OpeningAnchor as Anchor};
+        let bad = || step::bad("invalid opening alignment record");
+        let mut fields = record.split(':');
+        let anchor = |s| match s {
+            "Start" => Ok(Anchor::Start),
+            "Center" => Ok(Anchor::Center),
+            "End" => Ok(Anchor::End),
+            _ => Err(bad()),
+        };
+        let moving = anchor(fields.next().ok_or_else(bad)?)?;
+        let target = match fields.next().ok_or_else(bad)? {
+            "Grid" => Target::Grid,
+            "Axis" => Target::WallAxis,
+            "Left" => Target::LeftFace,
+            "Right" => Target::RightFace,
+            value => Target::Opening(anchor(value)?),
+        };
+        let reference = Id(fields.next().ok_or_else(bad)?.parse().map_err(|_| bad())?);
+        let lock = os_model::OpeningAlignment {
+            anchor: moving,
+            target,
+            reference,
+        }
+        .clearance();
+        lock.validate()?;
+        ensure(
+            encode_opening_clearance(lock) == text,
+            "IFC: noncanonical opening alignment record",
+        )?;
+        return Ok(lock);
+    }
+    if let Some(reference) = text.strip_prefix("Align:") {
+        let id = Id(reference
+            .parse()
+            .map_err(|_| step::bad("invalid alignment reference"))?);
+        let lock = OpeningClearance::aligned_to(id);
+        lock.validate()?;
+        ensure(
+            encode_opening_clearance(lock) == text,
+            "IFC: noncanonical alignment reference",
+        )?;
+        return Ok(lock);
+    }
+    if let Some(series) = text.strip_prefix("Gaps:") {
+        let invalid = || step::bad("invalid equal spacing record");
+        let mut parts = series.split(':');
+        let index = parts
+            .next()
+            .ok_or_else(invalid)?
+            .parse()
+            .map_err(|_| invalid())?;
+        let count = parts
+            .next()
+            .ok_or_else(invalid)?
+            .parse()
+            .map_err(|_| invalid())?;
+        let anchors = match (parts.next(), parts.next()) {
+            (None, None) => None,
+            (Some(first), Some(last)) => Some([
+                Id(first.parse().map_err(|_| invalid())?),
+                Id(last.parse().map_err(|_| invalid())?),
+            ]),
+            _ => return Err(invalid()),
+        };
+        let lock = os_model::GapMember {
+            anchors,
+            index,
+            count,
+        }
+        .clearance();
+        lock.validate()?;
+        ensure(
+            encode_opening_clearance(lock) == text,
+            "IFC: noncanonical equal spacing record",
+        )?;
+        return Ok(lock);
+    }
     let (end, distance) = text
         .split_once(':')
         .ok_or_else(|| step::bad("missing opening clearance distance"))?;
     let end = match end {
         "Start" => ClearanceEnd::Start,
         "End" => ClearanceEnd::End,
+        "Equal" => ClearanceEnd::Equal,
         _ => return Err(step::bad("unsupported opening clearance end")),
     };
     let value = distance
@@ -247,10 +351,12 @@ fn decode_opening_clearance(text: &str) -> Result<OpeningClearance> {
         value.is_finite() && value >= 0. && distance == format!("{value:?}"),
         "IFC: invalid opening clearance distance",
     )?;
-    Ok(OpeningClearance {
+    let lock = OpeningClearance {
         end,
         distance: value,
-    })
+    };
+    lock.validate()?;
+    Ok(lock)
 }
 
 enum SidelightOperation {

@@ -56,7 +56,29 @@ pub enum WallEdit {
     OffsetCopy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NextWallSnap {
+    Session,
+    Off,
+    Endpoint,
+    Intersection,
+    Perpendicular,
+    Tangent,
+    Midpoint,
+    Center,
+    Quadrant,
+    Nearest,
+}
+
+mod chain;
+mod coordinates;
+mod rectangle;
 pub struct WallGesture {
+    pub(crate) rectangle: bool,
+    pub(crate) chain: Option<chain::Chain>,
+    coordinates: coordinates::Coordinates,
+    pub(crate) next_snap: NextWallSnap,
+    pub(crate) snap_prefix_time: Option<f64>,
     context: PlanContext,
     activation: Id,
     installed: bool,
@@ -122,11 +144,16 @@ impl WallGesture {
             parameters,
             edit: None,
             start: None,
+            coordinates: Default::default(),
+            rectangle: false,
+            chain: None,
             length: String::new(),
             angle_degrees: String::new(),
             arc: false,
             arc_bulge: None,
             new_wall_room_bounding: true,
+            next_snap: NextWallSnap::Session,
+            snap_prefix_time: None,
         })
     }
     /// Explicit independent Wall adapter. It uses the existing API-2 metre-field
@@ -492,10 +519,11 @@ impl WallGesture {
     /// Fully specified drafts do not need snap acquisition. Invalid exact text
     /// still follows this route so its validation error is not masked by snapping.
     pub fn has_exact_destination(&self) -> bool {
-        self.start.is_some()
-            && !self.length.trim().is_empty()
-            && (self.edit_mode() == Some(WallEdit::OffsetCopy)
-                || !self.angle_degrees.trim().is_empty())
+        self.uses_coordinates()
+            || self.start.is_some()
+                && !self.length.trim().is_empty()
+                && (self.edit_mode() == Some(WallEdit::OffsetCopy)
+                    || !self.angle_degrees.trim().is_empty())
     }
     pub fn snap_exclusion(&self) -> Option<Id> {
         self.start.and(self.edit.map(|(id, _)| id))
@@ -521,6 +549,22 @@ impl WallGesture {
         })
     }
     pub fn prompt(&self) -> &'static str {
+        if self.chain.is_some() {
+            return if self.chain_closed() {
+                "Closed chain"
+            } else if self.start.is_none() {
+                "Pick chain start"
+            } else {
+                "Pick next corner"
+            };
+        }
+        if self.rectangle {
+            return if self.start.is_none() {
+                "Choose first corner"
+            } else {
+                "Choose opposite corner"
+            };
+        }
         if self.arc {
             return if self.start.is_none() {
                 "Arc: click start"
@@ -564,6 +608,15 @@ impl WallGesture {
             })
     }
     pub fn parameters(&self, pointer: Point2) -> Result<WallParams> {
+        let typed = self
+            .uses_coordinates()
+            .then(|| self.coordinate_point())
+            .transpose()?;
+        let pointer = typed.map_or(pointer, |(p, _)| p);
+        let to_world = |point, exact: Option<Point2>| {
+            exact.map_or_else(|| self.context.basis.plane_to_world(point), Ok)
+        };
+        let exact_world = typed.map(|(_, world)| world);
         if self.arc {
             let start = self
                 .start
@@ -573,9 +626,9 @@ impl WallGesture {
                 .ok_or_else(|| os_core::Error::Invalid("Choose a point on the curve".into()))?;
             let mut result = self.parameters.clone();
             result.path = os_model::WallPath::through_three_points(
-                self.context.basis.plane_to_world(start)?,
-                self.context.basis.plane_to_world(bulge)?,
-                self.context.basis.plane_to_world(pointer)?,
+                to_world(start, self.coordinates.start_world)?,
+                to_world(bulge, self.coordinates.bulge_world)?,
+                to_world(pointer, exact_world)?,
             )?;
             result.validate()?;
             return Ok(result);
@@ -599,9 +652,7 @@ impl WallGesture {
                 None
             } else {
                 Some(
-                    self.length
-                        .trim()
-                        .parse::<f64>()
+                    crate::length_input::metres(&self.length)
                         .map_err(|_| os_core::Error::Invalid("Offset needs a number".into()))?,
                 )
             };
@@ -666,6 +717,7 @@ impl WallGesture {
         let measured = delta.x.hypot(delta.y);
         let moving = self.edit_mode() == Some(WallEdit::Move);
         if moving
+            && !self.uses_coordinates()
             && measured == 0.0
             && self.length.trim().is_empty()
             && self.angle_degrees.trim().is_empty()
@@ -683,7 +735,12 @@ impl WallGesture {
         let length = if self.length.trim().is_empty() {
             measured
         } else {
-            parse(&self.length, "Length")?
+            crate::length_input::metres(&self.length).map_err(|_| {
+                os_core::Error::Invalid(format!(
+                    "Length needs a number. {}",
+                    crate::length_input::HELP
+                ))
+            })?
         };
         ensure(
             length.is_finite() && (length > 1e-6 || (moving && length == 0.0)),
@@ -713,7 +770,11 @@ impl WallGesture {
             let dx = destination.x - start.x;
             let dy = destination.y - start.y;
             let (s, c) = self.context.basis.rotation.sin_cos();
-            let world = Point2::new(c * dx - s * dy, s * dx + c * dy);
+            let world = if self.uses_coordinates() {
+                self.coordinate_translation()?
+            } else {
+                Point2::new(c * dx - s * dy, s * dx + c * dy)
+            };
             *parameters.path.straight_start_mut()? = Point2::new(
                 parameters.start().x + world.x,
                 parameters.start().y + world.y,
@@ -723,15 +784,8 @@ impl WallGesture {
             parameters.validate()?;
             return Ok(parameters);
         }
-        *parameters.path.straight_start_mut()? = self.context.basis.plane_to_world(start)?;
-        // With no exact override, preserve the snapped endpoint's original bits.
-        *parameters.path.straight_end_mut()? = self.context.basis.plane_to_world(
-            if self.length.trim().is_empty() && self.angle_degrees.trim().is_empty() {
-                pointer
-            } else {
-                end
-            },
-        )?;
+        *parameters.path.straight_start_mut()? = to_world(start, self.coordinates.start_world)?;
+        *parameters.path.straight_end_mut()? = to_world(destination, exact_world)?;
         match self.edit_mode() {
             Some(WallEdit::ResizeStart | WallEdit::TrimStart) => {
                 *parameters.path.straight_start_mut()? = parameters.end();
@@ -754,7 +808,11 @@ impl WallGesture {
             self.current(editor, active),
             "Wall gesture is stale; start again",
         )?;
+        ensure(self.chain.is_none(), "Use Finish to commit a wall chain")?;
         let mut parameters = self.parameters(point)?;
+        if self.rectangle {
+            return self.commit_rectangle(editor, &parameters);
+        }
         if let Some((source, _)) = self.edit
             && editor
                 .document

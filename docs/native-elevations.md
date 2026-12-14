@@ -5,13 +5,23 @@ Model schema 64 adds `ViewKind::Elevation` and strict, versioned
 `Left`/`Right` side, and finite, ordered station/project-elevation crop bounds.
 Schema 63→64 advances native headers without changing opaque metadata. Legacy
 documents containing an elevation field (even null) or kind are rejected as
-ambiguous. Current full-model providers require API 92/schema 112; generic API 2
+ambiguous. Current full-model providers require API 99/schema 119; generic API 2
 and container 2 are unchanged.
 
 Select a native straight wall in plan, then choose **Wall elevation → View left
 side / View right side**. The saved elevation is available in the named-view
 picker. Use **Fit elevation**, drag to pan, and scroll to zoom. **Elevation crop**
 edits the persisted horizontal/vertical bounds and viewed side with one Apply.
+
+## Editing aligned jambs
+
+Create the [alignment in the floor plan](native-hosted-openings.md#align-jambs-centers-and-datums-schema-118).
+For a locked jamb, resize from the opposite grip. Dragging the pinned
+jamb cancels without moving either edge. For a locked center, dragging
+either jamb mirrors the other about the projected center. An explicit horizontal move requires
+unlocking the alignment in the opening properties. The reference keeps its
+own station and width. `elevation_resize_tests.rs` exercises both display
+profiles and a center away from the wall midpoint.
 
 ## Phase-specific elevations
 

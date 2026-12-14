@@ -240,7 +240,7 @@ impl GroupDefinitionParams {
             if openings.contains(&opening) {
                 template
                     .opening_clearances
-                    .insert(source_to_slot[&opening], *clearance);
+                    .insert(source_to_slot[&opening], clearance.remap(&source_to_slot)?);
             }
         }
         Ok((
@@ -315,7 +315,7 @@ impl GroupDefinitionParams {
         for (&slot, clearance) in &self.template.opening_clearances {
             materialized
                 .opening_clearances
-                .insert(members[&slot], *clearance);
+                .insert(members[&slot], clearance.remap(members)?);
         }
         Ok(materialized)
     }
@@ -373,6 +373,9 @@ impl GroupTemplate {
                 .all(|id| self.openings.contains_key(id)),
             "Group opening clearance has no opening slot",
         )?;
+        for lock in self.opening_clearances.values() {
+            lock.validate()?;
+        }
         ensure(
             self.walls
                 .values()
@@ -812,6 +815,71 @@ mod tests {
             .relationships
             .insert("foreign-template-slot".into(), vec![foreign_slot]);
         assert!(model.validate().is_err());
+    }
+
+    #[test]
+    fn aligned_opening_group_copy_rebinds_reference_to_local_instance() {
+        let mut model = Model::new("Aligned openings");
+        let first = add_wall(&mut model, "First", 0.);
+        let second = add_wall(&mut model, "Second", 0.);
+        let wall = &mut model.walls.get_mut(&second).unwrap().parameters;
+        wall.path = wall.path.translated(Point2::new(0., 4.));
+        let reference = add_door(&mut model, first);
+        let follower = add_door(&mut model, second);
+        model
+            .opening_clearances
+            .insert(follower, OpeningClearance::aligned_to(reference));
+        let view = add_plan_view(&mut model);
+        let instance = add_group(&mut model, [first, second].into(), view, "Pair");
+        model.validate().unwrap();
+        let mut copy = model.group_instances[&instance].parameters.clone();
+        let definition = &model.group_definitions[&copy.definition].parameters;
+        let mut remap = BTreeMap::new();
+        for id in copy.members.values_mut() {
+            let replacement = Id::new();
+            remap.insert(*id, replacement);
+            *id = replacement;
+        }
+        let placed = definition.materialize(&copy).unwrap();
+        assert_eq!(
+            placed.opening_clearances[&remap[&follower]].alignment(),
+            Some(remap[&reference])
+        );
+    }
+
+    #[test]
+    fn equal_gaps_group_captures_local_anchors_and_rebinds_every_copy() {
+        let mut model = Model::new("Equal gaps");
+        let wall = add_wall(&mut model, "Host", 0.);
+        let view = add_plan_view(&mut model);
+        let ids = [1., 4., 7.].map(|offset| {
+            let id = add_door(&mut model, wall);
+            model.openings.get_mut(&id).unwrap().parameters.offset = offset;
+            id
+        });
+        model.opening_clearances = model
+            .equal_gap_locks(&ids.into(), GapExtent::OuterOpenings)
+            .unwrap();
+        let instance = add_group(&mut model, [wall].into(), view, "Openings");
+        model.validate().unwrap();
+        let mut copy = model.group_instances[&instance].parameters.clone();
+        let definition = &model.group_definitions[&copy.definition].parameters;
+        let mut remap = BTreeMap::new();
+        for id in copy.members.values_mut() {
+            let replacement = Id::new();
+            remap.insert(*id, replacement);
+            *id = replacement;
+        }
+        let placed = definition.materialize(&copy).unwrap();
+        assert_eq!(
+            placed.opening_clearances[&remap[&ids[1]]]
+                .gap_member()
+                .unwrap()
+                .anchors,
+            Some([remap[&ids[0]], remap[&ids[2]]])
+        );
+        remap.remove(&ids[0]);
+        assert!(model.opening_clearances[&ids[1]].remap(&remap).is_err());
     }
 
     #[test]

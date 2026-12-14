@@ -272,12 +272,48 @@ Voids/Fills/DefinesByType relationships.
 Missing, duplicate, wrong-kind and orphan relationships fail. Every filling
 must share its host's storey. Import constructs a temporary model and runs
 `Model::validate` (including clearance/overlap checks) before returning it.
-An optional `clearance=Start:<metres>` or `clearance=End:<metres>` occurrence
-field preserves the opening's exact host-end lock on straight walls. It is
+The optional occurrence field `clearance=Start:<metres>`,
+`clearance=End:<metres>` or `clearance=Equal:0.0` preserves a fixed host-end
+lock or equal end gaps on straight walls. The equality record is native
+metadata and requires the canonical zero difference. Each lock is
 checked against the IFC placement, host length and effective opening width
 before import succeeds. OpenStructure restores the native lock so later
 host-length and opening-width edits continue to settle it. Other IFC tools
 can use the exported placement and dimensions.
+
+For a series on one straight wall, the OpenStructure occurrence field
+`clearance=Gaps:<index>:<count>` identifies a wall-wide series. Two further
+colon-separated UUIDs identify the first and last opening for an anchored
+span. The reader requires canonical integers, complete unique positions
+and valid references. It checks measured placement against the reconstructed
+gaps. The IFC4 test suite checks both record forms, and the independent
+validator compares wall-wide gaps on the exported typed and legacy cases.
+External tools can read the geometry without implementing these native rules.
+
+For supported straight walls, `clearance=Align:<reference-uuid>` in the
+OpenStructure occurrence description identifies the opening that drives
+the exported center. The native reader verifies the canonical UUID, the
+projection against the stored placement and the complete dependency graph.
+The Rust exchange test covers legacy doors and typed windows, moving the
+reference after import and corrupt records. The independent validator
+derives each center from the IFC void's world placement, the wall's
+direction and the filling's overall width. It compares both projected
+stations in building XY, verifies the expected elevation of each containing
+storey and checks that both storeys belong to one building. Typed fixtures
+retain two storeys for opening centers, jambs, wall axes and outer faces.
+The rule is specific to
+OpenStructure. Interoperability with other editors is limited to the
+exported geometry and placement.
+
+Other opening alignments use
+`clearance=Anchor:<moving>:<target>:<reference-uuid>` in the same field.
+Moving anchors are `Start`, `Center` and `End`. A target is one of those
+opening features or `Grid`, `Axis`, `Left` or `Right`. A center-to-center
+pair retains the shorter `Align` record above. The reader rejects aliases,
+unknown features, malformed UUIDs and inconsistent stations. For the
+independent check, IfcOpenShell reads world placements, jamb widths, grid
+polylines and wall solids. The validator compares each exported moving
+point with the stated reference.
 
 Supported fillings export a `Body`/`Tessellation` representation at their authored pose,
 with a closed `IfcTriangulatedFaceSet` per native panel, pane, sash part or mullion.

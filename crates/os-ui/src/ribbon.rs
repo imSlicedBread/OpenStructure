@@ -53,6 +53,7 @@ impl DesktopApp {
                             .on_hover_text(&history_help);
                     }
                     ui.separator();
+                    self.view_tabs(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(egui::RichText::new("OpenStructure").color(theme::MUTED));
                         if self.editor.is_dirty() {

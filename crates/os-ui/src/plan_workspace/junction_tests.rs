@@ -686,6 +686,9 @@ fn junction_drag_rejects_competing_third_wall_atomically() {
         perpendicular: false,
         intersections: false,
         axis_extensions: false,
+        tangents: false,
+        centers: false,
+        quadrants: false,
     };
     h.press(h.point(Point2::new(0.0, 0.0)));
     let p = h.point(Point2::new(0.5, 0.0));
@@ -786,6 +789,9 @@ fn junction_drag_snap_excludes_both_walls_and_stays_on_axis() {
                     perpendicular: false,
                     intersections: false,
                     axis_extensions: false,
+                    tangents: false,
+                    centers: false,
+                    quadrants: false,
                 };
                 h.press(h.point(Point2::new(0.0, 0.0)));
                 let x = match case {
@@ -1384,6 +1390,9 @@ fn junction_graph_snap_excludes_downstream_walls_and_ranks_only_legal_points() {
                 perpendicular: false,
                 intersections: false,
                 axis_extensions: false,
+                tangents: false,
+                centers: false,
+                quadrants: false,
             };
             let after = graph_drag(&mut h, Point2::new(0.0, 0.0), Point2::new(0.98, 0.0), true);
             let node = after.walls[&h.wall].parameters.end();

@@ -22,9 +22,8 @@ impl Intent {
                     text.chars().count() <= 64,
                     "Width is limited to 64 characters",
                 )?;
-                let width = text.trim().parse::<f64>().map_err(|_| {
-                    Error::Invalid("Width: enter a decimal number in metres".into())
-                })?;
+                let width = crate::length_input::metres(text)
+                    .map_err(|_| Error::Invalid("Width: enter metres, feet or inches".into()))?;
                 os_core::ensure(
                     width.is_finite() && width >= 0.001,
                     "Width must be finite and at least 0.001 m",
@@ -55,7 +54,12 @@ impl OpeningPlacementDraft {
         let mut exact = self.exact_width.is_exact();
         let base_hint = base.as_ref().map_or_else(
             |error| format!("Cannot resolve the current width: {error}"),
-            |resolved| format!("Current effective width: {:.3} m", resolved.width),
+            |resolved| {
+                format!(
+                    "Current effective width: {}",
+                    crate::plan_units::get(ui.ctx()).length(resolved.width)
+                )
+            },
         );
         if ui
             .checkbox(&mut exact, "Exact width")
@@ -75,7 +79,8 @@ impl OpeningPlacementDraft {
             };
         }
         if let Intent::Exact(text) = &mut self.exact_width {
-            ui.label("Width (m)");
+            ui.label("Width (m)")
+                .on_hover_text(crate::length_input::HELP);
             let response = ui.add(
                 egui::TextEdit::singleline(text)
                     .id(egui::Id::new("opening_placement_width"))

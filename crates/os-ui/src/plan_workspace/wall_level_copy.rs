@@ -52,7 +52,7 @@ fn floor_level(model: &Model, id: Id) -> Result<Id> {
     Ok(level)
 }
 
-fn destination_level(model: &Model, source: Id, destination: Id) -> Result<Id> {
+pub(super) fn destination_level(model: &Model, source: Id, destination: Id) -> Result<Id> {
     let source = floor_level(model, source)?;
     let destination = floor_level(model, destination)?;
     ensure(
@@ -715,6 +715,7 @@ impl Preview {
             super::room_tags::paint(
                 &painter,
                 &room_tags,
+                &[],
                 None,
                 &self.staged,
                 self.context,

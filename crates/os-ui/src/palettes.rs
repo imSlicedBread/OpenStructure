@@ -1,5 +1,43 @@
 use super::*;
 
+pub(crate) fn opening_leader_controls(ui: &mut egui::Ui, style: &mut os_model::OpeningTagLeader) {
+    ui.horizontal_wrapped(|ui| {
+        use os_model::OpeningTagLeader::*;
+        ui.label("Leader");
+        for (choice, name) in [(Straight, "Straight"), (Elbow, "Elbow"), (Hidden, "Hidden")] {
+            ui.selectable_value(style, choice, name);
+        }
+    });
+}
+
+pub(crate) fn opening_tag_preset(
+    ui: &mut egui::Ui,
+    id: &str,
+    prefix: &str,
+    value: &mut os_model::OpeningTagLabelPreset,
+) {
+    use os_model::OpeningTagLabelPreset::*;
+    let presets = [
+        Full,
+        Mark,
+        InstanceName,
+        TypeAndDimensions,
+        DimensionsOnly,
+        CreatedPhase,
+        DemolishedPhase,
+        PhaseStatus,
+    ];
+
+    egui::ComboBox::from_id_salt(id)
+        .height(presets.len() as f32 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y))
+        .selected_text(format!("{prefix}{}", opening_tag_preset_name(*value)))
+        .show_ui(ui, |ui| {
+            for preset in presets {
+                ui.selectable_value(value, preset, opening_tag_preset_name(preset));
+            }
+        });
+}
+
 fn opening_tag_preset_name(preset: os_model::OpeningTagLabelPreset) -> &'static str {
     use os_model::OpeningTagLabelPreset::*;
     match preset {
@@ -88,6 +126,7 @@ impl DesktopApp {
     }
 
     fn properties_contents(&mut self, ui: &mut egui::Ui) {
+        let units = crate::plan_units::get(ui.ctx());
         if self
             .selected
             .is_some_and(|id| self.editor.document.model().rooms.contains_key(&id))
@@ -100,7 +139,53 @@ impl DesktopApp {
             self.select(self.selected);
             self.status = "Room edit cancelled: document changed.".into();
         }
-        ui.heading("Properties");
+        ui.horizontal(|ui| {
+            ui.heading("Properties");
+            let ids = &self.selected_ids;
+            let model = self.editor.document.model();
+            if ids.is_empty() || !ids.iter().all(|&id| model.can_pin(id)) {
+                return;
+            }
+            let count = ids.iter().filter(|&&id| model.is_pinned(id)).count();
+            let pin = count < ids.len()
+                && ui
+                    .button("Pin")
+                    .on_hover_text(
+                        "Protect the selected positions against moves and deletion across views.",
+                    )
+                    .clicked();
+            let unpin = count > 0
+                && ui
+                    .button("Unpin")
+                    .on_hover_text("Allow the selected elements to move again.")
+                    .clicked();
+            if count > 0 && ids.len() > 1 {
+                ui.weak(format!("{count}/{}", ids.len()))
+                    .on_hover_text("Pinned / selected");
+            }
+            if pin || unpin {
+                let action = if pin {
+                    "Pin selection"
+                } else {
+                    "Unpin selection"
+                };
+                let result = self.editor.command(
+                    action,
+                    Command::SetPositionPins {
+                        ids: ids.clone(),
+                        pinned: pin,
+                    },
+                );
+                self.report(
+                    result,
+                    if pin {
+                        "Selection pinned."
+                    } else {
+                        "Selection unpinned."
+                    },
+                );
+            }
+        });
         if let Some(curtain) = self.selected.and_then(|id| {
             self.editor
                 .document
@@ -122,8 +207,9 @@ impl DesktopApp {
             ui.label("Native curtain assembly");
             ui.label(&curtain.parameters.name);
             ui.label(format!(
-                "Height: {:.3} m · Base offset: {:.3} m",
-                curtain.parameters.height, curtain.parameters.base_offset
+                "Height: {} · Base offset: {}",
+                units.length(curtain.parameters.height),
+                units.length(curtain.parameters.base_offset)
             ));
             ui.label(format!(
                 "{} panels · {} mullions",
@@ -201,8 +287,10 @@ impl DesktopApp {
             ui.label(format!("{:?} type: {}", p.kind, p.name));
             self.opening_instance_selection_menu(ui, id);
             ui.label(format!(
-                "Width: {:.3} m · Height: {:.3} m · Sill: {:.3} m",
-                p.width, p.height, p.sill
+                "Width: {} · Height: {} · Sill: {}",
+                units.length(p.width),
+                units.length(p.height),
+                units.length(p.sill)
             ));
             ui.label(format!("Placed instances: {instances}"));
             if ui.button("Manage opening type…").clicked() {
@@ -235,10 +323,11 @@ impl DesktopApp {
             ui.label("Native floor / slab");
             ui.label(&floor.parameters.name);
             ui.label(format!("Level: {level_name}"));
-            ui.label(format!("Area: {:.2} m²", floor.parameters.area()));
+            ui.label(format!("Area: {}", units.area(floor.parameters.area())));
             ui.label(format!(
-                "Thickness: {:.3} m · top offset: {:+.3} m",
-                floor.parameters.thickness, floor.parameters.top_offset
+                "Thickness: {} · top offset: {}",
+                units.length(floor.parameters.thickness),
+                units.signed(floor.parameters.top_offset)
             ));
             ui.label(format!("Slab openings: {}", floor.parameters.holes.len()));
             if let Some(view) = self.plans.active
@@ -321,7 +410,7 @@ impl DesktopApp {
                 "Host: {}",
                 self.editor.document.model().walls[&p.host].parameters.name
             ));
-            ui.label(format!("Offset: {} m", p.offset));
+            ui.label(format!("Offset: {}", units.length(p.offset)));
             if let Some(lock) = self
                 .editor
                 .document
@@ -329,10 +418,41 @@ impl DesktopApp {
                 .opening_clearances
                 .get(&opening.id())
             {
-                ui.label(format!(
-                    "Locked to host {:?}: {:.3} m · edit/unlock in opening properties",
-                    lock.end, lock.distance
-                ));
+                if let Some(reference) = lock.alignment_rule() {
+                    ui.label(crate::opening_tools::alignment_label(
+                        self.editor.document.model(),
+                        reference,
+                    ))
+                    .on_hover_text("Unlock alignment in Edit opening");
+                } else if let Some(member) = lock.gap_member() {
+                    ui.label(format!(
+                        "EQ · opening {} of {} · release in opening properties",
+                        member.index + 1,
+                        member.count
+                    ));
+                } else if lock.end == os_model::ClearanceEnd::Equal {
+                    ui.label(format!(
+                        "EQ · {} at each wall end · unlock in opening properties",
+                        units.length(p.offset)
+                    ));
+                } else {
+                    ui.label(format!(
+                        "Locked to host {:?}: {} · edit/unlock in opening properties",
+                        lock.end,
+                        units.length(lock.distance)
+                    ));
+                }
+            }
+            let followers = self
+                .editor
+                .document
+                .model()
+                .opening_clearances
+                .values()
+                .filter(|lock| lock.alignment() == Some(opening.id()))
+                .count();
+            if followers > 0 {
+                ui.label(format!("Openings following this reference · {followers}"));
             }
             if resolved.kind == os_model::OpeningKind::Door {
                 ui.label(format!(
@@ -341,11 +461,10 @@ impl DesktopApp {
                 ));
             }
             ui.label(format!(
-                "{} · {:.3} × {:.3} m · sill {:.3} m",
+                "{} · {} · sill {}",
                 resolved.type_name.as_deref().unwrap_or("Legacy dimensions"),
-                resolved.width,
-                resolved.height,
-                resolved.sill
+                units.pair(resolved.width, resolved.height),
+                units.length(resolved.sill)
             ));
             ui.horizontal(|ui| {
                 if ui.button("Copy opening").clicked() {
@@ -393,7 +512,7 @@ impl DesktopApp {
                     os_model::DimensionReference::WallFace {
                         side, station_m, ..
                     } => {
-                        format!("Wall {side:?} face at {station_m:.3} m")
+                        format!("Wall {side:?} face at {}", units.length(station_m))
                     }
                     os_model::DimensionReference::WallEndpoint { endpoint, .. } => {
                         format!("Wall endpoint {endpoint:?}")
@@ -427,7 +546,10 @@ impl DesktopApp {
             if parameters.layout == os_model::DimensionLayout::ArcLength {
                 match parameters.resolve_arc_length(self.editor.document.model()) {
                     Ok(arc) => {
-                        ui.label(format!("Full wall axis: {:.3} m", arc.length_metres));
+                        ui.label(format!(
+                            "Full wall axis: {}",
+                            units.length(arc.length_metres)
+                        ));
                     }
                     Err(reason) => {
                         ui.colored_label(theme::ERROR, format!("Broken reference: {reason:?}"));
@@ -436,7 +558,7 @@ impl DesktopApp {
             } else if parameters.layout.is_elevation() || parameters.layout.is_section() {
                 match parameters.resolve(self.editor.document.model()) {
                     Ok(r) => {
-                        ui.label(format!("{:.3} m", r.length_metres));
+                        ui.label(units.length(r.length_metres));
                     }
                     Err(reason) => {
                         ui.colored_label(theme::ERROR, format!("Broken reference: {reason:?}"));
@@ -461,10 +583,10 @@ impl DesktopApp {
                                 0
                             };
                             ui.label(format!(
-                                "{}–{}: {:.3} m",
+                                "{}–{}: {}",
                                 from + 1,
                                 i + 1,
-                                points[from].distance(points[i])
+                                units.length(points[from].distance(points[i]))
                             ));
                         }
                     }
@@ -492,7 +614,7 @@ impl DesktopApp {
                     },
                 );
                 ui.add(
-                    egui::DragValue::new(&mut self.dimension_offset_draft)
+                    crate::length_input::drag(&mut self.dimension_offset_draft)
                         .speed(0.01)
                         .range(-1_000_000.0..=1_000_000.0),
                 );
@@ -501,7 +623,7 @@ impl DesktopApp {
                 ui.horizontal(|ui| {
                     ui.label("Baseline spacing (model m)");
                     ui.add(
-                        egui::DragValue::new(&mut self.dimension_spacing_draft)
+                        crate::length_input::drag(&mut self.dimension_spacing_draft)
                             .speed(0.01)
                             .range(0.000001..=1_000_000.0),
                     );
@@ -526,8 +648,8 @@ impl DesktopApp {
         {
             ui.label("Room separator · level-owned room boundary");
             ui.label(format!(
-                "Length: {:.3} m",
-                line.parameters.start.distance(line.parameters.end)
+                "Length: {}",
+                units.length(line.parameters.start.distance(line.parameters.end))
             ));
             ui.label("Same-level plans · no thickness or 3D geometry");
             ui.small("Drag the selected line to move; drag an endpoint to resize.");
@@ -568,8 +690,8 @@ impl DesktopApp {
         {
             ui.label("Detail line · independent view drafting");
             ui.label(format!(
-                "Length: {:.3} m",
-                line.parameters.start.distance(line.parameters.end)
+                "Length: {}",
+                units.length(line.parameters.start.distance(line.parameters.end))
             ));
             ui.label("Solid black · 0.25 mm on paper");
             ui.small("Drag the selected line to move; drag an endpoint to resize.");
@@ -596,33 +718,13 @@ impl DesktopApp {
                 .show(ui, |ui| {
                     ui.label("Opening tag · live label");
                     ui.label(format!("Opening: {}", tag.parameters.opening));
-                    use os_model::OpeningTagLabelPreset::*;
-                    let presets = [
-                        Full,
-                        Mark,
-                        InstanceName,
-                        TypeAndDimensions,
-                        DimensionsOnly,
-                        CreatedPhase,
-                        DemolishedPhase,
-                        PhaseStatus,
-                    ];
                     ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("opening_tag_label_preset")
-                            .height(
-                                presets.len() as f32
-                                    * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
-                            )
-                            .selected_text(opening_tag_preset_name(self.opening_tag_label_preset))
-                            .show_ui(ui, |ui| {
-                                for preset in presets {
-                                    ui.selectable_value(
-                                        &mut self.opening_tag_label_preset,
-                                        preset,
-                                        opening_tag_preset_name(preset),
-                                    );
-                                }
-                            });
+                        opening_tag_preset(
+                            ui,
+                            "opening_tag_label_preset",
+                            "",
+                            &mut self.opening_tag_label_preset,
+                        );
                         if self.can_tag_by_example(&tag) && ui.button("Tag by Example…").clicked()
                         {
                             self.begin_tag_by_example(&tag);
@@ -660,6 +762,16 @@ impl DesktopApp {
                     });
                     if ui.button("Apply tag position").clicked() {
                         self.apply_opening_tag_properties();
+                    }
+                    let mut style = tag.leader_style();
+                    opening_leader_controls(ui, &mut style);
+                    if style != tag.leader_style() {
+                        let result = self
+                            .editor
+                            .document
+                            .set_opening_tag_leader(tag.id(), style)
+                            .and_then(|()| self.editor.regenerate());
+                        self.report(result, "Opening tag leader updated.");
                     }
                     if ui.button("Delete opening tag").clicked() {
                         let result = self
@@ -700,6 +812,19 @@ impl DesktopApp {
             });
             if ui.button("Apply tag position").clicked() {
                 self.apply_room_tag_properties();
+            }
+            let mut show_area = tag.shows_area();
+            if ui
+                .checkbox(&mut show_area, "Show area")
+                .on_hover_text("Use the room boundary in this plan and the saved project units.")
+                .changed()
+            {
+                let result = self
+                    .editor
+                    .document
+                    .set_room_tag_area(tag.id(), show_area)
+                    .and_then(|()| self.editor.regenerate());
+                self.report(result, "Room tag display updated.");
             }
             if ui.button("Delete room tag").clicked() {
                 let result = self
@@ -747,9 +872,9 @@ impl DesktopApp {
                                 });
                         match derived {
                             Some(item) if item.diagnostic.is_none() => {
-                                ui.label(format!("Area: {:.2} m²", item.area_m2));
+                                ui.label(format!("Area: {}", units.area(item.area_m2)));
                                 if let Some(perimeter) = item.perimeter_m {
-                                    ui.label(format!("Perimeter: {perimeter:.2} m"));
+                                    ui.label(format!("Perimeter: {}", units.length(perimeter)));
                                 }
                             }
                             Some(item) => {
@@ -869,11 +994,11 @@ impl DesktopApp {
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Height");
-                        ui.add(egui::DragValue::new(&mut self.draft.height).speed(0.01));
+                        ui.add(crate::length_input::drag(&mut self.draft.height).speed(0.01));
                     });
                     ui.horizontal(|ui| {
                         ui.label("Thickness");
-                        ui.add(egui::DragValue::new(&mut self.draft.thickness).speed(0.01));
+                        ui.add(crate::length_input::drag(&mut self.draft.thickness).speed(0.01));
                     });
                 },
             );
@@ -1065,7 +1190,7 @@ impl DesktopApp {
                 ui.end_row();
                 ui.label("Height");
                 ui.add(
-                    egui::DragValue::new(&mut self.draft.height)
+                    crate::length_input::drag(&mut self.draft.height)
                         .speed(0.1)
                         .range(0.001..=100000.0)
                         .suffix(" m"),
@@ -1082,7 +1207,7 @@ impl DesktopApp {
                 self.draft_length = self.draft.length();
                 if ui
                     .add(
-                        egui::DragValue::new(&mut self.draft_length)
+                        crate::length_input::drag(&mut self.draft_length)
                             .speed(0.1)
                             .range(0.001..=100000.0)
                             .suffix(" m"),
@@ -1105,7 +1230,7 @@ impl DesktopApp {
                             .wall_type_assignments
                             .contains_key(&id)
                     }),
-                    egui::DragValue::new(&mut self.draft.thickness)
+                    crate::length_input::drag(&mut self.draft.thickness)
                         .speed(0.01)
                         .range(0.001..=1000.0)
                         .suffix(" m"),
@@ -1118,12 +1243,12 @@ impl DesktopApp {
             .min_col_width(78.0)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                let fields: Vec<(&str, &mut f64)> = match &mut self.draft.path {
+                let fields: Vec<(&str, egui::DragValue<'_>)> = match &mut self.draft.path {
                     os_model::WallPath::Straight { start, end } => vec![
-                        ("Start X", &mut start.x),
-                        ("Start Y", &mut start.y),
-                        ("End X", &mut end.x),
-                        ("End Y", &mut end.y),
+                        ("Start X", crate::length_input::drag(&mut start.x)),
+                        ("Start Y", crate::length_input::drag(&mut start.y)),
+                        ("End X", crate::length_input::drag(&mut end.x)),
+                        ("End Y", crate::length_input::drag(&mut end.y)),
                     ],
                     os_model::WallPath::CircularArc {
                         center,
@@ -1131,16 +1256,16 @@ impl DesktopApp {
                         start_angle_rad,
                         signed_sweep_rad,
                     } => vec![
-                        ("Center X (m)", &mut center.x),
-                        ("Center Y (m)", &mut center.y),
-                        ("Radius (m)", radius),
-                        ("Start (rad)", start_angle_rad),
-                        ("Sweep (rad)", signed_sweep_rad),
+                        ("Center X (m)", crate::length_input::drag(&mut center.x)),
+                        ("Center Y (m)", crate::length_input::drag(&mut center.y)),
+                        ("Radius (m)", crate::length_input::drag(radius)),
+                        ("Start (rad)", egui::DragValue::new(start_angle_rad)),
+                        ("Sweep (rad)", egui::DragValue::new(signed_sweep_rad)),
                     ],
                 };
                 for (label, value) in fields {
                     ui.label(label);
-                    ui.add(egui::DragValue::new(value).speed(0.01));
+                    ui.add(value.speed(0.01));
                     ui.end_row();
                 }
             });
@@ -1157,29 +1282,14 @@ impl DesktopApp {
     }
 
     fn browser_contents(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Project Browser");
-        ui.separator();
+        if self.browser_search(ui) {
+            return;
+        }
         let model = self.editor.document.model().clone();
-        let active_perspective = self
-            .standalone_view_id()
-            .filter(|_| self.plans.active.is_none() && self.plans.active_sheet.is_none());
         egui::ScrollArea::vertical().id_salt("project_browser_scroll").auto_shrink([false,false]).show(ui, |ui| {
             // A fixed ID preserves expansion when the project is renamed.
             egui::CollapsingHeader::new(&model.project.parameters.name).id_salt("project_root").default_open(true).show(ui, |ui| {
-                egui::CollapsingHeader::new("Views").id_salt("views").default_open(true).show(ui, |ui| {
-                    if !model.views.values().any(|v| v.parameters.kind == os_model::ViewKind::Perspective) && ui.selectable_label(self.plans.active.is_none(),"3D").on_hover_text("Focus the current 3D view.").clicked() {
-                        self.focus_plan(None);
-                        ui.ctx().memory_mut(|m| { if let Some(id)=m.focused() { m.surrender_focus(id); } });
-                    }
-                    for (id, view) in &model.views {
-                        if view.parameters.kind == os_model::ViewKind::Perspective && ui.push_id(id, |ui| ui.selectable_label(active_perspective == Some(*id), &view.parameters.name)).inner.clicked() {
-                            self.focus_perspective(*id);
-                        }
-                        if view.parameters.kind == os_model::ViewKind::Plan && ui.selectable_label(self.plans.active == Some(*id), &view.parameters.name).clicked() {
-                            self.focus_plan(Some(*id));
-                        }
-                    }
-                });
+                self.browser_views(ui, &model);
                 egui::CollapsingHeader::new("Levels").id_salt("levels").default_open(true).show(ui, |ui| {
                     for (id,level) in &model.levels {
                         ui.push_id(id, |ui| {

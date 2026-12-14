@@ -4,6 +4,9 @@ use os_model::*;
 #[path = "../../../../os-document/tests/support/hidden_openings.rs"]
 mod support;
 
+#[path = "../temporary_tests.rs"]
+mod temporary_tests;
+
 fn app() -> (DesktopApp, Id, Vec<Id>) {
     let (m, view, ids) = support::fixture();
     let mut app = DesktopApp::new().unwrap();

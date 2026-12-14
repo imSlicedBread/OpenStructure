@@ -552,6 +552,197 @@ fn tag_by_example_copies_the_preset_and_updates_existing_in_one_step() {
 }
 
 #[test]
+fn tag_all_avoids_an_existing_crossing_leader_at_both_dpis() {
+    use os_model::{Opening, OpeningTag, OpeningTagLabelPreset, OpeningTagParams, Wall, WallPath};
+    for (size, scale) in PROFILES {
+        let (mut h, view, door) = setup(size, scale);
+        let level = h.app.active_level;
+        let model = h.app.editor.document.model();
+        let mut settings = model.views[&view].parameters.plan.unwrap();
+        settings.scale_denominator = 100.;
+        let mut params = model.openings[&door].parameters.clone();
+        // The default leader from (1.45, 0) runs up to y=0.5. The
+        // pre-existing leader spans both sides of it at y=0.25.
+        let wall = Wall::new(
+            os_walls::WALL_TYPE,
+            WallParams {
+                name: "Return".into(),
+                path: WallPath::Straight {
+                    start: Point2::new(-6., 0.25),
+                    end: Point2::new(-2., 0.25),
+                },
+                height: 3.,
+                thickness: 0.2,
+                level,
+                material: None,
+            },
+        );
+        params.host = wall.id();
+        params.name = "Side".into();
+        let other = Opening::new("core.opening", params);
+        let fixed = OpeningTag::new(
+            "core.opening_tag",
+            OpeningTagParams {
+                view,
+                opening: other.id(),
+                position: Point2::new(8., 0.25),
+                label_preset: OpeningTagLabelPreset::InstanceName,
+            },
+        );
+        h.app
+            .editor
+            .update_floor_plan(view, "Crossing", level, settings)
+            .unwrap();
+        h.app
+            .editor
+            .commands(
+                "Fixed leader",
+                vec![
+                    Command::AddWall(wall),
+                    Command::AddOpening(other),
+                    Command::AddOpeningTag(fixed.clone()),
+                ],
+            )
+            .unwrap();
+        h.settle_plan();
+        h.frame(vec![]);
+        let before = h.app.editor.document.model().clone();
+        h.click("View");
+        h.click("Tag All Untagged…");
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Apply opening tags");
+        h.settle_plan();
+        let after = h.app.editor.document.model();
+        assert_eq!(after.opening_tags[&fixed.id()], fixed);
+        assert_eq!(after.opening_tags.len(), 2, "{}", h.app.status);
+        let drawing = h.app.editor.native_drawing(view).unwrap();
+        let ctx = h.app.editor.native_plan_context(view).unwrap();
+        let tags = drawing.opening_tags(ctx).unwrap();
+        let new = tags.iter().find(|tag| tag.opening == door).unwrap();
+        assert!(new.anchor.y < 0., "{:?}", new.anchor);
+        let existing = tags.iter().find(|tag| tag.entity == fixed.id()).unwrap();
+        assert!(existing.leader_source.unwrap().x < new.leader_source.unwrap().x);
+        assert!(existing.anchor.x > new.anchor.x);
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &before);
+    }
+}
+
+#[test]
+fn tag_all_mixed_categories_apply_live_presets_and_undo_at_both_dpis() {
+    use os_model::{Opening, OpeningDefinition, OpeningKind, OpeningTagLabelPreset};
+    for (size, scale) in PROFILES {
+        let (mut h, view, door) = setup(size, scale);
+        let mut p = h.app.editor.document.model().openings[&door]
+            .parameters
+            .clone();
+        p.name = "W-02".into();
+        p.offset = 2.6;
+        p.definition = OpeningDefinition::Legacy {
+            kind: OpeningKind::Window,
+            width: 1.,
+            height: 1.2,
+            sill: 0.8,
+        };
+        let window = Opening::new("core.opening", p);
+        let window_id = window.id();
+        h.app
+            .editor
+            .command("Window", Command::AddOpening(window))
+            .unwrap();
+        h.settle_plan();
+        h.click("Room");
+        h.click_at(h.plan_point(view, Point2::new(1., 1.5)));
+        h.frame(vec![escape()]);
+        h.settle_plan();
+        let before = h.app.editor.document.model().clone();
+        let room = *before.rooms.keys().next().unwrap();
+        let history = h.app.editor.document.history_stats();
+        h.app.select(Some(room));
+        h.frame(vec![]);
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.click("Rooms");
+        h.frame(vec![]);
+        h.click("Selected elements");
+        h.click("Include room area");
+        h.frame(vec![]);
+        assert!(h.visible_text_rect("1 proposed · 0 skipped").is_some());
+        h.click("Cancel tags");
+        assert_eq!(h.app.editor.document.model(), &before);
+        assert_eq!(h.app.editor.document.history_stats(), history);
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.click("Elbow");
+        h.click("Door · Full");
+        h.frame(vec![]);
+        h.click("Instance name");
+        h.frame(vec![]);
+        h.click("Window · Full");
+        h.frame(vec![]);
+        h.click("Dimensions only");
+        h.click("Rooms");
+        h.frame(vec![]);
+        assert!(h.visible_text_rect("3 proposed · 0 skipped").is_some());
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.click("Apply tags");
+        h.settle_plan();
+        let after = h.app.editor.document.model().clone();
+        assert_eq!(after.room_tags.len(), 1, "{}", h.app.status);
+        assert_eq!(after.opening_tags.len(), 2);
+        let tag = after.room_tags.values().next().unwrap();
+        assert!(tag.shows_area());
+        assert_eq!(tag.parameters.room, room);
+        let preset = |id| {
+            after
+                .opening_tags
+                .values()
+                .find(|t| t.parameters.opening == id)
+                .unwrap()
+                .parameters
+                .label_preset
+        };
+        assert!(
+            after
+                .opening_tags
+                .values()
+                .all(|tag| tag.leader_style() == os_model::OpeningTagLeader::Elbow)
+        );
+        assert_eq!(preset(door), OpeningTagLabelPreset::InstanceName);
+        assert_eq!(preset(window_id), OpeningTagLabelPreset::DimensionsOnly);
+        let drawing = h.app.editor.native_drawing(view).unwrap();
+        let context = h.app.editor.native_plan_context(view).unwrap();
+        assert!(
+            drawing.room_tags(context).unwrap()[0]
+                .label
+                .ends_with("12.00 m²")
+        );
+        assert!(
+            drawing
+                .opening_tags(context)
+                .unwrap()
+                .iter()
+                .any(|t| t.label == "D-01")
+        );
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.click("Rooms");
+        h.frame(vec![]);
+        assert!(h.visible_text_rect("0 proposed · 3 skipped").is_some());
+        h.click("Apply tags");
+        assert_eq!(h.app.editor.document.model(), &after);
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.history(true);
+        assert_eq!(h.app.editor.document.model(), &after);
+    }
+}
+
+#[test]
 fn tag_all_untagged_respects_view_and_selection_and_commits_one_batch() {
     use os_model::{
         Opening, OpeningDefinition, OpeningKind, OpeningTag, OpeningTagParams, PlanViewCrop, Wall,
@@ -1171,7 +1362,7 @@ fn escape() -> egui::Event {
         modifiers: egui::Modifiers::NONE,
     }
 }
-fn setup(size: egui::Vec2, scale: f32) -> (Harness, Id, Id) {
+pub(super) fn setup(size: egui::Vec2, scale: f32) -> (Harness, Id, Id) {
     let mut h = Harness::at_size(size, scale);
     let level = h.app.active_level;
     for (start, end) in [
@@ -1337,41 +1528,41 @@ fn assert_tag_leader_count(
         ),
         pixels_per_metre: ppm,
     };
-    let (a, b) = graphic
-        .leader(context, camera, size)
-        .unwrap()
-        .expect("visible leader");
-    let expected = [
-        rect.min + egui::vec2(a.x as f32, a.y as f32),
-        rect.min + egui::vec2(b.x as f32, b.y as f32),
-    ];
-    assert_eq!(
-        h.output
-            .shapes
-            .iter()
-            .filter(|shape| matches!(&shape.shape,
+    let legs = graphic.leader_segments(context, camera, size).unwrap();
+    assert!(legs[0].is_some(), "visible leader");
+    for (a, b) in legs.into_iter().flatten() {
+        let expected = [
+            rect.min + egui::vec2(a.x as f32, a.y as f32),
+            rect.min + egui::vec2(b.x as f32, b.y as f32),
+        ];
+        assert_eq!(
+            h.output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(&shape.shape,
         egui::Shape::LineSegment { points, .. } if points[0].distance(expected[0]) < 0.05
             && points[1].distance(expected[1]) < 0.05))
-            .count(),
-        count,
-        "derived leader paint count"
-    );
-    assert!(expected.iter().all(|p| rect.contains(*p)));
-    let midpoint = Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-    assert!(
-        !graphic.hit(context, camera, size, midpoint).unwrap(),
-        "leader must not pick the tag"
-    );
-    assert_eq!(
-        h.app
-            .plans
-            .drawing
-            .as_ref()
-            .unwrap()
-            .pick_opening_tag_screen(context, camera, size, midpoint)
-            .unwrap(),
-        None
-    );
+                .count(),
+            count,
+            "derived leader paint count"
+        );
+        assert!(expected.iter().all(|p| rect.contains(*p)));
+        let midpoint = Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+        assert!(
+            !graphic.hit(context, camera, size, midpoint).unwrap(),
+            "leader must not pick the tag"
+        );
+        assert_eq!(
+            h.app
+                .plans
+                .drawing
+                .as_ref()
+                .unwrap()
+                .pick_opening_tag_screen(context, camera, size, midpoint)
+                .unwrap(),
+            None
+        );
+    }
 }
 
 fn reveal_browser(h: &mut Harness, label: &str) -> egui::Rect {
@@ -1730,6 +1921,71 @@ fn opening_tag_phase_presets_apply_undo_and_update_canvas_sheet_and_pdf_at_both_
         let pdf = String::from_utf8(page.to_pdf().unwrap()).unwrap();
         let hex: String = "Demolished".bytes().map(|b| format!("{b:02X}")).collect();
         assert!(pdf.contains(&format!("<{hex}> Tj")));
+    }
+}
+
+#[test]
+fn opening_tag_leader_choice_paints_both_legs_and_round_trips_at_both_dpis() {
+    use os_model::OpeningTagLeader::*;
+    for (size, scale) in PROFILES {
+        let (mut h, view, opening) = setup(size, scale);
+        let tag = place(&mut h, view, opening);
+        h.app.properties_fraction = 0.5;
+        h.app.select(Some(tag));
+        h.frame(vec![]);
+        let before = h.app.editor.document.model().clone();
+        let history = h.app.editor.document.history_stats();
+        let original = tag_graphic(&h, view);
+        assert_eq!(original.leader_style, Straight);
+        h.reveal_property("Elbow");
+        h.click("Elbow");
+        h.settle_plan();
+        h.frame(vec![]);
+        let elbow = tag_graphic(&h, view);
+        assert_eq!(elbow.leader_style, Elbow);
+        assert_eq!(elbow.anchor, original.anchor);
+        assert_eq!(elbow.leader_source, original.leader_source);
+        assert_eq!(elbow.label, original.label);
+        assert_tag_leader(&h, view, &elbow);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("elbow.osb");
+        h.app.editor.save(&path).unwrap();
+        h.reveal_property("Hidden");
+        h.click("Hidden");
+        h.settle_plan();
+        h.frame(vec![]);
+        let hidden = tag_graphic(&h, view);
+        assert_eq!(hidden.leader_style, Hidden);
+        assert_eq!(hidden.leader_source, original.leader_source);
+        assert_eq!(hidden.label, original.label);
+        assert_tag_leader_count(&h, view, &elbow, 0);
+        h.app.history(false);
+        assert_eq!(
+            h.app.editor.document.model().opening_tags[&tag].leader_style(),
+            Elbow
+        );
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.history(true);
+        assert_eq!(
+            h.app.editor.document.model().opening_tags[&tag].leader_style(),
+            Elbow
+        );
+        h.app
+            .editor
+            .document
+            .set_opening_tag_leader(tag, Straight)
+            .unwrap();
+        assert_eq!(h.app.editor.document.model(), &before);
+        h.app.editor.open(&path).unwrap();
+        assert_eq!(
+            h.app.editor.document.model().opening_tags[&tag].leader_style(),
+            Elbow
+        );
     }
 }
 

@@ -3,7 +3,9 @@ use early_studies::rectangular_post;
 use std::collections::BTreeMap;
 
 mod new_homes;
+mod pinefold;
 pub(super) use new_homes::{copper_kite, corbel_garden, loomlight};
+pub(super) use pinefold::pinefold;
 
 // Opening offsets are measured from the first endpoint of each wall.
 type Aperture<'a> = (&'a str, f64, Id);
@@ -216,8 +218,7 @@ pub(super) fn lime_court(a: &mut Assembly, ground: Id) -> Result<()> {
     for x in [5.60, 9.60] {
         h.post(
             &format!("Pergola post {x}"),
-            x,
-            3.63,
+            p(x, 3.63),
             -0.015,
             2.355,
             0.13,
@@ -365,8 +366,7 @@ pub(super) fn lantern_stair(a: &mut Assembly, ground: Id, building: Id) -> Resul
     );
     h.stair(
         "Oak stair",
-        ground,
-        upper,
+        (ground, upper),
         p(5.02, 4.21),
         p(5.02, 9.14),
         1.16,
@@ -557,7 +557,7 @@ pub(super) fn reedbank(a: &mut Assembly, ground: Id, building: Id) -> Result<()>
     let xs = [0.42, 3.82, 7.54, 10.98];
     for x in xs {
         for y in [-2.01, 0.22, 5.10] {
-            h.post(&format!("Pier {x} {y}"), x, y, 0.0, 0.86, 0.26, h.stone);
+            h.post(&format!("Pier {x} {y}"), p(x, y), 0.0, 0.86, 0.26, h.stone);
         }
     }
     for y in [-2.01, 0.22, 5.10] {
@@ -571,8 +571,7 @@ pub(super) fn reedbank(a: &mut Assembly, ground: Id, building: Id) -> Result<()>
     }
     h.stair(
         "Boardwalk stair",
-        ground,
-        level,
+        (ground, level),
         p(-2.44, -1.16),
         p(-0.12, -1.16),
         1.12,
@@ -730,8 +729,7 @@ pub(super) fn reedbank(a: &mut Assembly, ground: Id, building: Id) -> Result<()>
     for x in xs {
         h.post(
             &format!("Veranda standard {x}"),
-            x,
-            -2.01,
+            p(x, -2.01),
             0.0,
             front.height(x, -2.01) - 0.27,
             0.14,
@@ -740,8 +738,7 @@ pub(super) fn reedbank(a: &mut Assembly, ground: Id, building: Id) -> Result<()>
         for (y, plane) in [(0.22, &front), (5.10, &back)] {
             h.post(
                 &format!("Fly roof packer {x} {y}"),
-                x,
-                y,
+                p(x, y),
                 2.80,
                 plane.height(x, y) - 0.27 - 2.80,
                 0.14,
@@ -986,12 +983,12 @@ impl<'a> House<'a> {
             0.0,
         );
     }
-    fn post(&mut self, name: &str, x: f64, y: f64, base: f64, height: f64, width: f64, mat: Id) {
+    fn post(&mut self, name: &str, at: Point2, base: f64, height: f64, width: f64, mat: Id) {
         rectangular_post(
             self.a,
             self.level,
             name.into(),
-            p(x, y),
+            at,
             [width, width, height],
             base,
             mat,
@@ -1189,8 +1186,7 @@ impl<'a> House<'a> {
     fn stair(
         &mut self,
         name: &str,
-        lower: Id,
-        upper: Id,
+        (lower, upper): (Id, Id),
         start: Point2,
         end: Point2,
         width: f64,

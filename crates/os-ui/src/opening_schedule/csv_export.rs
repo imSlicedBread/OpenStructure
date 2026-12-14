@@ -112,7 +112,10 @@ fn quantity_report_with_sources(
             "Configure room grouping first",
         )?;
         let rows = rooms::rows_with_sources(model, definition, editor)?;
-        return encode_grouped(rooms::grouped_table(&rows, definition), numeric_start);
+        return encode_grouped(
+            rooms::grouped_table(&rows, definition, Units::default()),
+            numeric_start,
+        );
     }
     let rows = schedule_rows(model, Some(definition), editor)?;
     if !definition.group_by.is_empty() {
@@ -133,7 +136,10 @@ fn collapsed_report_with_sources(
         .parameters;
     os_core::ensure(definition.collapse_groups, "Configure collapsed rows first")?;
     // Mixed-value markers are text even when they appear in a numeric column.
-    encode_grouped(paper_table_with_sources(model, id, editor)?, usize::MAX)
+    encode_grouped(
+        collapsed::paper_in(model, definition, editor, Units::default())?,
+        usize::MAX,
+    )
 }
 
 fn encode_grouped(

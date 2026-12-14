@@ -6,6 +6,7 @@ mod graphics;
 #[cfg(test)]
 mod rule_tests;
 mod rules;
+mod underlay;
 
 const LABELS: [&str; 12] = [
     "Top offset (m)",
@@ -33,6 +34,7 @@ pub(super) struct PlanDraft {
     annotation_crop: bool,
     annotation_values: [String; 4],
     visibility: PlanVisibility,
+    underlay: Option<os_model::PlanUnderlay>,
     hidden_project_links: BTreeSet<Id>,
     target_phase: Option<Id>,
     phase_filter: os_model::PhaseFilter,
@@ -89,6 +91,7 @@ impl PlanDraft {
                 [c.min.x, c.min.y, c.max.x, c.max.y].map(|v| v.to_string())
             },
             visibility: s.visibility,
+            underlay: s.underlay,
             hidden_project_links: editor
                 .document
                 .model()
@@ -172,6 +175,7 @@ impl PlanDraft {
                 max: Point2::new(numbers[10], numbers[11]),
             }),
             visibility: self.visibility,
+            underlay: self.underlay,
         };
         let mut parameters = editor.document.model().views[&self.view].parameters.clone();
         parameters.name = self.name.clone();
@@ -258,8 +262,11 @@ impl DesktopApp {
                 });
             }
             let link_controls_height = (ui.min_size().y - height_before_links).max(0.0);
+            // Reserve the viewport on the first layout pass. Otherwise a centered
+            // modal grows a row per frame and a quick click hits the next field.
+            let form_height = (ctx.content_rect().height() - 230.0 - link_controls_height).max(120.0);
             egui::ScrollArea::vertical().id_salt("plan_settings_scroll")
-                .max_height((ctx.content_rect().height()-230.0-link_controls_height).max(120.0)).show(ui, |ui| {
+                .min_scrolled_height(form_height).max_height(form_height).show(ui, |ui| {
                 egui::Grid::new("plan_settings_fields").num_columns(2).show(ui, |ui| {
                     ui.label("Plan name");
                     ui.add(egui::TextEdit::singleline(&mut draft.name).char_limit(256).desired_width(220.0)); ui.end_row();
@@ -272,6 +279,7 @@ impl DesktopApp {
                                 ui.selectable_value(&mut draft.level,Some(*id),&level.parameters.name);
                             }
                         }); ui.end_row();
+                    draft.underlay_controls(ui, self.editor.document.model());
                     ui.label("Target phase");
                     egui::ComboBox::from_id_salt("plan_target_phase")
                         .selected_text(draft.target_phase.and_then(|id| self.editor.document.model().phases.get(&id))

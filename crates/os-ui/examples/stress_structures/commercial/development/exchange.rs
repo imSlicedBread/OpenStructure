@@ -252,11 +252,11 @@ pub(crate) fn mill_view_phases(e: &mut Editor) -> Result<()> {
         if let Some(s) = parameters.perspective.as_mut() {
             s.phase = SectionPhase::Latest;
         }
-        if let Some(s) = parameters.plan.as_mut() {
-            if parameters.name != "Mill survey" {
-                s.target_phase = m.latest_phase();
-                s.phase_filter = PhaseFilter::ShowComplete;
-            }
+        if let Some(s) = parameters.plan.as_mut()
+            && parameters.name != "Mill survey"
+        {
+            s.target_phase = m.latest_phase();
+            s.phase_filter = PhaseFilter::ShowComplete;
         }
         if parameters != view.parameters {
             changes.push(Command::UpdateView {

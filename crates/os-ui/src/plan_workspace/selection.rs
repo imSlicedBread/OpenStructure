@@ -145,7 +145,7 @@ impl DesktopApp {
     pub(crate) fn focus_visible_opening(&mut self, view: Id, opening: Id) -> Result<bool> {
         let context = self.editor.native_plan_context(view)?;
         // Use current native visibility, even if the canvas is still refreshing.
-        let drawing = self.editor.native_drawing(view)?;
+        let drawing = self.interactive_plan(view)?;
         let mut points = drawing
             .provider_lines(context)?
             .iter()
@@ -330,7 +330,7 @@ impl DesktopApp {
         };
         let ids: BTreeSet<_> = if let Some(view) = view {
             let context = self.editor.native_plan_context(view)?;
-            let drawing = self.editor.native_drawing(view)?;
+            let drawing = self.interactive_plan(view)?;
             let unavailable = drawing.unavailable(context)?;
             drawing
                 .items(context)?
@@ -426,7 +426,7 @@ impl DesktopApp {
             // Re-derive the current view so a pending canvas refresh cannot select
             // an opening that has just been cropped, hidden, or phased out.
             let context = self.editor.native_plan_context(view)?;
-            let drawing = self.editor.native_drawing(view)?;
+            let drawing = self.interactive_plan(view)?;
             let unavailable = drawing.unavailable(context)?;
             drawing
                 .provider_lines(context)?

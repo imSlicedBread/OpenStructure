@@ -325,6 +325,118 @@ fn room_tag_real_frames_invalid_release_escape_and_stale_cancel_through_release(
 }
 
 #[test]
+fn tag_all_rooms_respects_crop_open_boundaries_and_plain_labels() {
+    let (mut h, view, room) = setup(PROFILES[0].0, PROFILES[0].1);
+    let level = h.app.active_level;
+    let original = h.app.editor.document.model().views[&view]
+        .parameters
+        .plan
+        .unwrap();
+    let mut cropped = original;
+    cropped.crop = Some(os_model::PlanViewCrop {
+        min: Point2::new(2., -1.),
+        max: Point2::new(6., 5.),
+    });
+    h.app
+        .editor
+        .update_floor_plan(view, "Cropped", level, cropped)
+        .unwrap();
+    let run = |h: &mut Harness, expected: &str| {
+        h.settle_plan();
+        h.frame(vec![]);
+        h.click("View");
+        h.click("Tag All Untagged…");
+        h.click("Rooms");
+        h.frame(vec![]);
+        h.click("Include room area");
+        h.frame(vec![]);
+        assert!(h.visible_text_rect(expected).is_some(), "{}", h.app.status);
+        h.click("Apply tags");
+    };
+    run(&mut h, "0 proposed · 1 skipped");
+    assert!(h.app.editor.document.model().room_tags.is_empty());
+    h.app
+        .editor
+        .update_floor_plan(view, "Uncropped", level, original)
+        .unwrap();
+    let wall = *h.app.editor.document.model().walls.keys().next().unwrap();
+    h.app
+        .editor
+        .command("Remove boundary", Command::RemoveWall(wall))
+        .unwrap();
+    run(&mut h, "0 proposed · 1 skipped");
+    assert!(h.app.editor.document.model().room_tags.is_empty());
+    h.app.editor.undo().unwrap();
+    run(&mut h, "1 proposed · 0 skipped");
+    let model = h.app.editor.document.model();
+    let tag = model.room_tags.values().next().unwrap();
+    assert!(!tag.shows_area());
+    assert_eq!(tag.parameters.room, room);
+    assert_ne!(tag.parameters.position, model.rooms[&room].parameters.seed);
+}
+
+#[test]
+fn room_tag_show_area_is_live_undoable_and_persistent_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        let (mut h, view, room) = setup(size, scale);
+        let tag = place(&mut h, view, room);
+        h.app.properties_fraction = 0.45;
+        h.app.select(Some(tag));
+        h.frame(vec![]);
+        let original = h.app.editor.document.model().clone();
+        let p = &original.rooms[&room].parameters;
+        let base = format!("{} · {}", p.number, p.name);
+        let history = h.app.editor.document.history_stats().undo_entries;
+        assert!(!original.room_tags[&tag].shows_area());
+        h.click("Show area");
+        h.settle_plan();
+        h.frame(vec![]);
+        assert!(
+            h.app.editor.document.model().room_tags[&tag].shows_area(),
+            "{}",
+            h.app.status
+        );
+        assert_eq!(canvas_text(&h, &format!("{base} · 12.00 m²")), 1);
+        assert_eq!(canvas_text(&h, "12.00 m²"), 0);
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history + 1
+        );
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &original);
+        h.app.history(true);
+        h.app
+            .editor
+            .document
+            .set_project_length_display(os_model::LengthDisplay::DecimalFeet)
+            .unwrap();
+        let label = |editor: &crate::Editor| {
+            let ctx = editor.native_plan_context(view).unwrap();
+            editor.native_drawing(view).unwrap().room_tags(ctx).unwrap()[0]
+                .label
+                .clone()
+        };
+        let imperial = format!("{base} · 129.17 ft²");
+        assert_eq!(label(&h.app.editor), imperial);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("room-tag.osb");
+        h.app.editor.save(&path).unwrap();
+        h.app.editor.open(&path).unwrap();
+        assert_eq!(label(&h.app.editor), imperial);
+        let wall = *original.walls.keys().next().unwrap();
+        h.app
+            .editor
+            .command("Open boundary", Command::RemoveWall(wall))
+            .unwrap();
+        assert_eq!(label(&h.app.editor), format!("{base} · Area unavailable"));
+        h.app.editor.undo().unwrap();
+        assert_eq!(label(&h.app.editor), imperial);
+        h.app.editor.document.set_room_tag_area(tag, false).unwrap();
+        assert_eq!(label(&h.app.editor), base);
+    }
+}
+
+#[test]
 fn room_tag_browser_focus_properties_position_delete_and_orphan_access() {
     for (size, scale) in PROFILES {
         let (mut h, view, room) = setup(size, scale);

@@ -172,6 +172,18 @@ impl PlanDrawing {
         {
             return Ok(Some(id));
         }
+        self.pick_grid_screen(current, camera, viewport, pointer, radius_pixels)
+    }
+
+    /// Explicit datum tools can acquire a visible grid where it crosses a wall.
+    pub fn pick_grid_screen(
+        &self,
+        current: PlanContext,
+        camera: PlanCamera,
+        viewport: [f64; 2],
+        pointer: Point2,
+        radius_pixels: f64,
+    ) -> Result<Option<Id>> {
         let scene = crate::snapping::SnapScene::new(
             current,
             self.grids(current)?

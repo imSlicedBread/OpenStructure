@@ -1,4 +1,117 @@
-# Native .osb format, container 2 / model schema 112
+# Native .osb format, container 2 / model schema 119
+
+Schema 119 adds an optional `underlay` object to a floor plan or reflected
+ceiling plan. A view without a reference omits the field. For example,
+a plan looking down from the next level above its base can store
+
+```json
+{"underlay":{"base":"bbc78b15-0cf0-4eda-af6f-e75908f813e0","top":"48154aba-e969-40c4-95b1-93930843b5f4","direction":"LookDown"}}
+```
+
+Both UUIDs refer to levels in the plan's building. The top is strictly
+higher than the base. A required `top` of `null` means **Unbounded**.
+The two directions are `LookDown` and `LookUp`. An explicit null underlay,
+an unknown field, an incomplete record or an unresolved level is invalid.
+The project stores no copied geometry, source view or cache. Plan settings
+remain at version 4. Container 2 is unchanged.
+
+Schema 118 migrates by updating headers, leaving underlays off. Models
+labelled 118 or earlier must omit the field, including null values.
+The [underlay storage tests](../crates/os-storage/tests/plan_settings.rs)
+exercise a two-storey 118 file, its opening locks and sheet, both directions
+and invalid payloads. Full-model plugins require native API 99.
+
+Schema 118 adds `Align` to the native `opening_clearances` records. For
+example, the following record fixes the End jamb to a grid.
+
+```json
+{"end":{"Align":{"anchor":"End","reference":"bbc78b15-0cf0-4eda-af6f-e75908f813e0","target":"Grid"}},"distance":0.0}
+```
+
+The moving anchor is `Start`, `Center` or `End`. A target is an opening
+station such as `{"Opening":"Start"}`, or one of `Grid`, `WallAxis`,
+`LeftFace` and `RightFace`. The reference UUID must resolve to the
+corresponding entity. Use the original `AlignedTo` representation for
+center-to-center locks. A duplicate representation or a distance other
+than positive zero fails validation.
+
+The offset equals the projected station less the anchor's share of the
+effective width, within 1e-8 m. Grids, opening targets and wall targets
+must share the follower's building. Resolve each wall's level to obtain
+the building. Compare plan coordinates in building XY, independently of
+storey elevation. Neither the temporary reference plan nor its drawing
+is stored. Files with cross-level locks require a reader supporting those
+references. Earlier readers restricted wall and opening targets to the
+same level. The solver checks all affected openings before committing.
+Earlier files keep their existing locks during header
+migration. Model or template data labeled 117 or earlier must omit
+`Align`. Schema 118 used native Model API 98.
+
+Wall axis and face targets also resolve against circular walls. They use
+one crossing on the finite sweep. The wall UUID, path and effective
+thickness determine the reference. No sampled segments or intersection
+index are stored. Files using these locks require a reader that supports
+curved wall references. Earlier schema 118 builds limited them to straight
+walls.
+
+Schema 117 adds a directed center alignment to `opening_clearances`. The
+key is the opening that follows. Its record stores the reference opening
+UUID and a canonical positive zero distance, for example
+`{"end":{"AlignedTo":"bbc78b15-0cf0-4eda-af6f-e75908f813e0"},"distance":0.0}`.
+The two hosts must be distinct and in the same building. The saved jamb
+station must agree with the projected reference center minus half the
+effective width to within 1e-8 m. The loader rejects missing references,
+cycles (including paths through EQ spans), invalid projections and
+inconsistent positions. Group templates use local opening slots.
+
+Migration advances model and entity headers without adding locks. An
+alignment record in a file labeled 116 or older fails migration, including
+in a group template. Native full-model transport uses API 97.
+
+Schema 116 adds `EqualGaps` to the native `opening_clearances` records.
+Each driven opening stores a zero difference, a zero-based index, the
+number of driven members, and optional anchor UUIDs. For example, the
+first member of a wall-wide pair stores
+`{"end":{"EqualGaps":{"anchors":null,"index":0,"count":2}},"distance":0.0}`.
+
+Wall ends bound a series of 2–256 driven openings when anchors are null.
+Two distinct opening UUIDs on the same host bound 1–254 interior members.
+The ordered pair identifies the facing jambs. Indices must cover exactly
+0 through count minus one on that host and span. A driven member cannot
+be an anchor. Positions must agree with the calculated gaps within 1e-8 m.
+The solver subtracts all effective member widths from the available length,
+then divides by the number of members plus one. All gaps must be at least
+1 mm. Native group templates store local slot identities for anchor pairs.
+
+Migration advances headers without creating locks and rejects series in
+files labeled 115 or earlier, including templates. The container remains at
+version 2. Schema 116 used native API 96.
+
+Schema 115 adds the `Equal` variant to `opening_clearances` in the model and
+group templates. The canonical record is `{"end":"Equal","distance":0.0}`.
+The stored difference between the two gaps must be positive zero. The
+opening offset must equal half the host length minus half the effective
+opening width within the existing 1e-8 m tolerance. Migration advances native
+headers, preserves existing fixed locks and leaves unlocked placements free.
+Older files containing an equality record are rejected before migration.
+The container stays at version 2. Native full-model transport uses API 95.
+
+Schema 114 allows different positive `rows_per_segment` values at different
+orders of one schedule series. The wire fields are unchanged. Null across the
+series means even distribution. In manual mode each distinct order consumes
+up to its own limit, and the last order receives the remainder. Duplicate
+placements of an order must agree on its limit. Mixed modes are rejected.
+Migration checks that schema 113 used a uniform limit before advancing its
+headers. Full-model transport uses API 94.
+
+Schema 113 adds optional `segment` metadata to a sheet schedule placement.
+A non-nil `series` UUID identifies the split. Each distinct zero-based
+`order` (0–999) receives a slice in ascending order. Repeated orders display
+the same slice. A shared nullable `rows_per_segment` selects even distribution
+or a positive line limit (up to 10,000) with the remainder on the last page.
+All members reference the same saved schedule. No row snapshots are stored.
+Older placements keep the whole table. Migration rejects segment keys in
+earlier schemas before adoption. Full-model transport uses API 93.
 
 Schema 112 adds optional ordered schedule `conditional_formatting` rules and
 `conditional_format_on_sheets`. Rules reference a selected target column,

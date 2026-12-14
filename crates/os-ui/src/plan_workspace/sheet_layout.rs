@@ -4,7 +4,11 @@ use os_model::{SheetPaperRect, SheetSchedulePlacement};
 
 mod align_placements;
 mod alignment;
+mod breaks;
+mod grips;
 mod renumber;
+mod split;
+pub(super) use split::Segments;
 
 const LAYOUT_AREA: SheetPaperRect = SheetPaperRect {
     min_mm: Point2 { x: 8.0, y: 8.0 },
@@ -57,6 +61,71 @@ fn validate_title_block(parameters: &SheetParams) -> Result<()> {
     .validate_title_block()
 }
 
+fn placement_frames(parameters: &SheetParams) -> Vec<(Id, SheetPaperRect)> {
+    parameters
+        .viewports
+        .iter()
+        .map(|v| {
+            (
+                v.id,
+                SheetPaperRect {
+                    min_mm: Point2::new(
+                        v.paper_center_mm.x - v.width_mm / 2.0,
+                        v.paper_center_mm.y - v.height_mm / 2.0,
+                    ),
+                    max_mm: Point2::new(
+                        v.paper_center_mm.x + v.width_mm / 2.0,
+                        v.paper_center_mm.y + v.height_mm / 2.0,
+                    ),
+                },
+            )
+        })
+        .chain(
+            parameters
+                .schedule_placements
+                .iter()
+                .map(|p| (p.id, p.paper_rect_mm)),
+        )
+        .collect()
+}
+
+fn free_table_frame(
+    frames: &[(Id, SheetPaperRect)],
+    size: Point2,
+    preferred: &[Point2],
+) -> Result<SheetPaperRect> {
+    let is_free = |rect| inside_layout(rect) && !frames.iter().any(|(_, r)| overlaps(rect, *r));
+    if let Some(rect) = preferred
+        .iter()
+        .map(|&p| sized_frame(p, size))
+        .find(|&r| is_free(r))
+    {
+        return Ok(rect);
+    }
+    // A free rectangle can slide up and left until it meets a frame or the margin.
+    let mut xs = vec![LAYOUT_AREA.min_mm.x];
+    let mut ys = vec![LAYOUT_AREA.min_mm.y];
+    for (_, frame) in frames {
+        xs.push(frame.max_mm.x);
+        ys.push(frame.max_mm.y);
+    }
+    for edges in [&mut xs, &mut ys] {
+        edges.sort_by(f64::total_cmp);
+        edges.dedup();
+    }
+    ys.iter()
+        .flat_map(|&y| {
+            xs.iter()
+                .map(move |&x| sized_frame(Point2::new(x, y), size))
+        })
+        .find(|&rect| is_free(rect))
+        .ok_or_else(|| {
+            Error::Invalid(
+                "No free space for this schedule; rearrange placements or use another sheet".into(),
+            )
+        })
+}
+
 pub(super) struct Draft {
     sheet: Id,
     session: Id,
@@ -68,6 +137,10 @@ pub(super) struct Draft {
     pub(super) source: Option<Id>,
     schedule: Option<Id>,
     renumber: Option<renumber::Batch>,
+    split: Option<split::Batch>,
+    related: BTreeMap<Id, SheetParams>,
+    grip: Option<grips::Drag>,
+    grip_notice: Option<String>,
     align_batch: Option<align_placements::Batch>,
     drag: Option<(Id, egui::Pos2, SheetPaperRect, bool, f32)>,
     #[cfg(test)]
@@ -92,6 +165,10 @@ impl Draft {
             source: None,
             schedule: None,
             renumber: None,
+            split: None,
+            related: BTreeMap::new(),
+            grip: None,
+            grip_notice: None,
             align_batch: None,
             drag: None,
             #[cfg(test)]
@@ -111,7 +188,7 @@ impl Draft {
                 .is_some_and(|s| s.parameters == self.original)
     }
     pub(super) fn dirty(&self) -> bool {
-        self.original != self.parameters
+        self.original != self.parameters || !self.related.is_empty() || self.grip.is_some()
     }
 
     fn add_view(&mut self, editor: &Editor, view: Id) -> Result<()> {
@@ -169,23 +246,7 @@ impl Draft {
         {
             default
         } else {
-            // A free rectangle can slide up and left until it meets a frame or the margin.
-            let mut xs = vec![LAYOUT_AREA.min_mm.x];
-            let mut ys = vec![LAYOUT_AREA.min_mm.y];
-            for (_, frame) in &frames {
-                xs.push(frame.max_mm.x);
-                ys.push(frame.max_mm.y);
-            }
-            for edges in [&mut xs, &mut ys] {
-                edges.sort_by(f64::total_cmp);
-                edges.dedup();
-            }
-            ys.iter()
-                .flat_map(|&y| xs.iter().map(move |&x| sized_frame(Point2::new(x, y), size)))
-                .find(|&rect| is_free(rect))
-                .ok_or_else(|| {
-                    Error::Invalid("No free space for this schedule; rearrange placements or use another sheet".into())
-                })?
+            free_table_frame(&frames, size, &[])?
         };
         let id = Id::new();
         self.parameters
@@ -193,6 +254,7 @@ impl Draft {
             .push(SheetSchedulePlacement {
                 id,
                 schedule,
+                segment: None,
                 paper_rect_mm: rect,
             });
         self.selected = Some(id);
@@ -208,7 +270,8 @@ impl Draft {
             .ok_or_else(|| Error::Invalid("Select a schedule placement".into()))?;
         let placement = &self.parameters.schedule_placements[index];
         let original = placement.paper_rect_mm;
-        let size = schedule_size(editor, placement.schedule)?;
+        let table = crate::opening_schedule::paper_table_for_editor(editor, placement.schedule)?;
+        let size = self.segments(editor).page(&table, placement)?.size_mm();
         self.parameters.schedule_placements[index].paper_rect_mm =
             sized_frame(original.min_mm, size);
         if let Err(error) = self.validate(editor) {
@@ -219,31 +282,7 @@ impl Draft {
     }
 
     fn frames(&self) -> Vec<(Id, SheetPaperRect)> {
-        self.parameters
-            .viewports
-            .iter()
-            .map(|v| {
-                (
-                    v.id,
-                    SheetPaperRect {
-                        min_mm: Point2::new(
-                            v.paper_center_mm.x - v.width_mm / 2.0,
-                            v.paper_center_mm.y - v.height_mm / 2.0,
-                        ),
-                        max_mm: Point2::new(
-                            v.paper_center_mm.x + v.width_mm / 2.0,
-                            v.paper_center_mm.y + v.height_mm / 2.0,
-                        ),
-                    },
-                )
-            })
-            .chain(
-                self.parameters
-                    .schedule_placements
-                    .iter()
-                    .map(|p| (p.id, p.paper_rect_mm)),
-            )
-            .collect()
+        placement_frames(&self.parameters)
     }
 
     fn set_frame(&mut self, id: Id, rect: SheetPaperRect) {
@@ -304,12 +343,13 @@ impl Draft {
         Ok(())
     }
 
-    fn canvas(&mut self, response: &egui::Response, painter: &egui::Painter) {
+    fn canvas(&mut self, editor: &Editor, response: &egui::Response, painter: &egui::Painter) {
         #[cfg(test)]
         {
             self.canvas_rect = Some(response.rect);
         }
         let Some((paper, scale)) = sheet_fit_rect(response.rect, 420.0, 297.0) else {
+            self.cancel_grip();
             self.drag = None;
             return;
         };
@@ -326,6 +366,9 @@ impl Draft {
                     .iter()
                     .any(|event| matches!(event, egui::Event::PointerGone))
         });
+        if self.schedule_grips(editor, response, painter, paper, scale, interrupted) {
+            return;
+        }
         if interrupted {
             self.drag = None;
         } else if response.contains_pointer() && response.ctx.input(|i| i.pointer.primary_pressed())
@@ -566,22 +609,7 @@ impl DesktopApp {
         )
     }
     fn apply_sheet_draft(&mut self, draft: &Draft) -> Result<()> {
-        os_core::ensure(
-            draft.current(&self.editor, self.plans.active_sheet),
-            "sheet draft is stale",
-        )?;
-        draft.validate(&self.editor)?;
-        self.sheet_page_for(&draft.parameters)?;
-        if draft.dirty() {
-            self.editor.command(
-                "Arrange sheet",
-                Command::UpdateSheet {
-                    id: draft.sheet,
-                    parameters: draft.parameters.clone(),
-                },
-            )?;
-        }
-        Ok(())
+        draft.commit_layout(self)
     }
 
     pub(super) fn sheet_workspace(&mut self, ui: &mut egui::Ui) {
@@ -598,8 +626,10 @@ impl DesktopApp {
             .take()
             .filter(|d| d.current(&self.editor, Some(sheet)))
             .unwrap_or_else(|| Draft::new(&self.editor, sheet));
-        let mut cancel =
-            draft.align_batch.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut cancel = draft.split.is_none()
+            && draft.grip.is_none()
+            && draft.align_batch.is_none()
+            && ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut apply = false;
         let mut duplicate = None;
         let mut navigate = None;
@@ -829,6 +859,7 @@ impl DesktopApp {
                 }
             }
         });
+        let applied = !draft.dirty();
         if let Some(v) = draft
             .parameters
             .viewports
@@ -856,6 +887,8 @@ impl DesktopApp {
             .find(|p| Some(p.id) == draft.selected)
         {
             let mut fit = false;
+            let mut split_selected = false;
+            let mut balance = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label("Table bounds left/top/right/bottom mm");
                 for value in [
@@ -867,7 +900,31 @@ impl DesktopApp {
                     ui.add(egui::DragValue::new(value).speed(0.5).max_decimals(2));
                 }
                 fit = ui.button("Fit schedule to content").clicked();
+                if p.segment.is_none() {
+                    split_selected = ui
+                        .add_enabled(applied, egui::Button::new("Split selected"))
+                        .clicked();
+                } else {
+                    balance = ui
+                        .add_enabled(
+                            p.segment.is_some_and(|s| s.rows_per_segment.is_some()),
+                            egui::Button::new("Balance rows"),
+                        )
+                        .on_hover_text(
+                            "Return this schedule to an even split across its placements",
+                        )
+                        .clicked();
+                }
             });
+            if split_selected {
+                draft.split = Some(split::Batch::new(sheet, p.schedule, Some(p)));
+                draft.drag = None;
+                self.plans.pending_pdf = None;
+            }
+            if balance {
+                let result = draft.balance(&self.editor);
+                self.report(result, "Balanced schedule rows. Apply layout to save.");
+            }
             if fit {
                 let result = draft.fit_schedule(&self.editor);
                 self.report(result, "Schedule frame fitted. Apply layout to save.");
@@ -904,6 +961,22 @@ impl DesktopApp {
                 let result = draft.add_schedule(&self.editor, id);
                 self.report(result, "Added draft table. Apply layout to save.");
             }
+            if ui
+                .add_enabled(
+                    draft.schedule.is_some() && !draft.dirty(),
+                    egui::Button::new("Split & Place"),
+                )
+                .on_hover_text("Split a saved schedule across sheets or columns")
+                .on_disabled_hover_text(
+                    "Select a saved schedule and apply or reset the layout first",
+                )
+                .clicked()
+                && let Some(id) = draft.schedule
+            {
+                draft.split = Some(split::Batch::new(sheet, id, None));
+                draft.drag = None;
+                self.plans.pending_pdf = None;
+            }
             ui.label("PDF path");
             ui.add(
                 egui::TextEdit::singleline(&mut self.plans.pdf_path)
@@ -914,9 +987,7 @@ impl DesktopApp {
         ui.add_enabled_ui(!draft.dirty(), |ui| {
             self.drawing_issues_ui(ui, draft.dirty())
         });
-        let page = draft
-            .validate(&self.editor)
-            .and_then(|()| self.sheet_page_for(&draft.parameters));
+        let page = draft.page(self);
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
@@ -928,19 +999,40 @@ impl DesktopApp {
             {
                 self.prepare_sheet_pdf(page);
             }
-            ui.label("Drag frame or corner grip. Hold Alt to bypass alignment.");
+            if draft
+                .parameters
+                .schedule_placements
+                .iter()
+                .any(|p| Some(p.id) == draft.selected)
+            {
+                ui.label("Z splits the table. Drag the dot to adjust rows or the arrows to merge.");
+            } else {
+                ui.label("Drag frame or corner grip. Hold Alt to bypass alignment.");
+            }
         });
-        let diagnostic = page.as_ref().err().map_or(
-            "Layout preview — model unchanged until Apply".into(),
-            ToString::to_string,
-        );
+        let diagnostic = draft
+            .grip_notice
+            .clone()
+            .or_else(|| page.as_ref().err().map(ToString::to_string))
+            .unwrap_or_else(|| {
+                if draft.related.is_empty() {
+                    "Layout preview — model unchanged until Apply".into()
+                } else {
+                    format!(
+                        "Preview across {} sheets · Apply layout saves all changes together",
+                        draft.related.len() + 1
+                    )
+                }
+            });
         ui.add_sized(
             [ui.available_width(), 30.0],
-            egui::Label::new(egui::RichText::new(diagnostic).color(if page.is_err() {
-                theme::ERROR
-            } else {
-                theme::MUTED
-            }))
+            egui::Label::new(egui::RichText::new(diagnostic).color(
+                if page.is_err() || draft.grip_notice.is_some() {
+                    theme::ERROR
+                } else {
+                    theme::MUTED
+                },
+            ))
             .truncate(),
         );
         let (response, painter) =
@@ -951,9 +1043,18 @@ impl DesktopApp {
         } else if let Some((rect, _)) = sheet_fit_rect(response.rect, 420.0, 297.0) {
             painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
         }
-        draft.canvas(&response, &painter);
+        draft.canvas(&self.editor, &response, &painter);
         if draft.dirty() {
             self.plans.pending_pdf = None;
+        }
+        if let Some(mut batch) = draft.split.take() {
+            if !batch.show(ui.ctx(), self, &draft) {
+                draft.split = Some(batch);
+            }
+            if draft.current(&self.editor, self.plans.active_sheet) {
+                self.plans.sheet_draft = Some(draft);
+            }
+            return;
         }
         if let Some(mut batch) = draft.align_batch.take() {
             let (closed, staged) = batch.show(ui.ctx(), &mut draft, &self.editor);

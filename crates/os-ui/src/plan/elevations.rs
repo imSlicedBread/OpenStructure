@@ -4,6 +4,7 @@ use os_model::{ElevationSide, ElevationViewSettings, Model};
 use os_render::plan::PlanLine;
 
 pub(crate) struct Snapshot {
+    units: os_model::LengthDisplay,
     context: PlanContext,
     geometry: Option<os_geometry::elevation::ElevationSnapshot>,
     dimensions: Vec<os_render::plan::PlanDimensionItem>,
@@ -37,6 +38,7 @@ impl Snapshot {
         .and_then(|drawing| {
             drawing
                 .with_line_surfaces(surfaces)
+                .with_project_units(self.units)
                 .with_dimensions(self.dimensions)
         })
     }
@@ -60,6 +62,7 @@ fn capture(model: &Model, context: PlanContext) -> Result<Snapshot> {
         }
         if !members.contains(&settings.host) {
             return Ok(Snapshot {
+                units: model.project.length_display(),
                 context,
                 geometry: None,
                 dimensions: Vec::new(),
@@ -92,6 +95,7 @@ fn capture(model: &Model, context: PlanContext) -> Result<Snapshot> {
         .map(|d| dimension_graphic(model, d.id(), &d.parameters))
         .collect();
     Ok(Snapshot {
+        units: model.project.length_display(),
         context,
         geometry: Some(geometry),
         dimensions,

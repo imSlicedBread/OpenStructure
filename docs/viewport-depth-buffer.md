@@ -1,5 +1,16 @@
 # Depth-buffered viewport slice
 
+[Section boxes](native-selection-box.md) clip visible triangles before
+projection. The renderer fills cuts in closed solids and preserves the
+entity ID through projection, display and depth-based picks. A clipped
+frame includes the current document revision, phase and link identities,
+source geometry, filter identity and box dimensions in its cache checks.
+
+[Temporary 3D visibility](native-3d-visibility.md) uses the same filtered
+meshes for fitting, projection and picking. Multi-selection highlights
+each selected surface while preserving distinct IDs. The optional edge
+pass reads the nearest depths and owners and darkens only visible pixels.
+
 The viewport no longer sorts whole triangles by average depth. `os-render`
 interpolates depth at each pixel centre and records color and the nearest entity.
 Clicks read the same entity-ID buffer, so the selected object is the surface

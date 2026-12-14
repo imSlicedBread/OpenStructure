@@ -34,6 +34,20 @@ pub struct SheetSchedulePlacement {
     pub id: Id,
     pub schedule: Id,
     pub paper_rect_mm: SheetPaperRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment: Option<SheetScheduleSegment>,
+}
+
+/// Stable order within one split schedule. Copies of the same order
+/// (for example on a duplicate sheet) show the same segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SheetScheduleSegment {
+    pub series: Id,
+    pub order: u16,
+    /// None balances the whole series. A positive limit applies to this order
+    /// and its mirrors. The final segment always gets the remainder.
+    pub rows_per_segment: Option<u16>,
 }
 
 /// Fixed supported page geometry in millimetres.
@@ -206,6 +220,16 @@ impl SheetParams {
                 model.schedules.contains_key(&placement.schedule),
                 "sheet schedule reference is missing",
             )?;
+            if let Some(segment) = placement.segment {
+                ensure(
+                    !segment.series.0.is_nil()
+                        && usize::from(segment.order) < MAX_SHEETS
+                        && segment
+                            .rows_per_segment
+                            .is_none_or(|rows| (1..=10_000).contains(&rows)),
+                    "invalid schedule segment series, order or row limit",
+                )?;
+            }
             let rect = placement.paper_rect_mm;
             ensure(
                 rect.min_mm.is_finite()
@@ -255,6 +279,8 @@ pub(crate) fn validate(model: &Model, ids: &mut BTreeSet<Id>) -> Result<()> {
         "model exceeds 1000 sheets",
     )?;
     let mut numbers = BTreeSet::new();
+    let mut series = std::collections::BTreeMap::new();
+    let mut order_limits = std::collections::BTreeMap::new();
     for sheet in model.sheets.values() {
         sheet.parameters.validate(model)?;
         ensure(
@@ -272,6 +298,22 @@ pub(crate) fn validate(model: &Model, ids: &mut BTreeSet<Id>) -> Result<()> {
                 ids.insert(placement.id),
                 "duplicate global schedule placement identity",
             )?;
+            if let Some(segment) = placement.segment {
+                let definition = (placement.schedule, segment.rows_per_segment.is_some());
+                ensure(
+                    *series.entry(segment.series).or_insert(definition) == definition,
+                    "schedule segments in one series must share a source and pagination mode",
+                )?;
+                if let Some(limit) = segment.rows_per_segment {
+                    ensure(
+                        *order_limits
+                            .entry((segment.series, segment.order))
+                            .or_insert(limit)
+                            == limit,
+                        "copies of a schedule segment must share a row limit",
+                    )?;
+                }
+            }
         }
     }
     Ok(())
@@ -320,6 +362,7 @@ mod tests {
         let placement = SheetSchedulePlacement {
             id: Id::new(),
             schedule: schedule_id,
+            segment: None,
             paper_rect_mm: SheetPaperRect {
                 min_mm: Point2::new(10.0, 10.0),
                 max_mm: Point2::new(50.0, 40.0),

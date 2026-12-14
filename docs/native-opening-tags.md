@@ -3,6 +3,15 @@
 Model schema 31 adds persistent, view-owned tags for hosted native doors and
 windows. Schema 41 adds four persisted label presets and schema 85 adds Mark.
 
+## Project units
+
+**Full**, **Type and dimensions** and **Dimensions only** show effective
+width × height in the saved [project units](plan-wall-edit-gestures.md#save-project-units).
+Temporary screen units leave these labels unchanged. Type and instance
+edits, including [schedule edits](native-hosted-openings.md#door-and-window-schedule-units),
+update the same tag in plans and printed sheets. Marks, names and phase
+labels keep their original text.
+
 ## Behavior
 
 - A tag associates one opening UUID with one floor-plan view UUID and a world-XY
@@ -39,6 +48,16 @@ windows. Schema 41 adds four persisted label presets and schema 85 adds Mark.
   clip. The leader stops at that box, outside the text clip, and is emitted as a
   clipped vector path before vector text in PDF. Long labels remain bounded.
   A tag-only plan remains renderable when its opening geometry is gone.
+
+## Opening tags on issued sheets
+
+Ordinary plan tags use the PDF font's measured width to size the label
+and stop the leader outside it. A small minimum box keeps short marks
+readable. The maximum width still limits long labels. Strict export checks
+linework and text against the viewport before bounding paint clips to the
+sheet. A visible tag on an uncropped plan can print without a model crop.
+A leader beyond the frame or text too wide for the label still blocks
+issue. See [the lobby example](native-hosted-openings.md#try-the-curved-lobby).
 
 ## Phase labels
 
@@ -135,10 +154,26 @@ and history untouched.
 ## Tag all untagged openings
 
 Open **View → Opening tags → Tag All Untagged…** in a floor plan. Choose
-**All visible openings** or **Selected openings**, and include doors, windows,
-or both. The tool previews
-new tags before **Apply opening tags**. Apply adds the batch in one undo step.
-Escape or **Cancel opening tags** discards the preview.
+**All visible openings** or **Selected openings** and check the categories
+to include. Choose a separate label preset for each opening category.
+For example, use **Mark** for doors and **Dimensions only** for windows.
+Both default to **Full**. Each proposed label uses its own target's data.
+
+Check **Rooms** to include rooms in the same batch. The scope choices
+then read **All visible elements** and **Selected elements**. Clear
+**Include room area** for a number and name label with area at the room
+seed. Room tags use the saved [project units](native-rooms.md#room-measurement-units).
+To tag only rooms, clear **Doors** and **Windows**.
+
+Review the proposed and skipped counts and the plan preview. Choose
+**Apply opening tags** (**Apply tags** with rooms enabled) to commit all
+categories in one undo step. Escape or Cancel discards the preview.
+
+Room proposals require a resolved enclosure and a seed in the model crop.
+They try the seed and nearby interior anchors, reserving the seed for the
+separate area readout when needed. Existing and proposed room badges
+reserve space before new opening labels are placed. The search can skip
+crowded rooms. Review long labels and other annotations on the sheet.
 
 The preview follows the saved view's range, phase, visibility, and model crop.
 An opening already tagged in the view keeps its existing tag, including when
@@ -151,6 +186,28 @@ The desktop acceptance test exercises the batch at 1280×800/100% and
 existing off-crop tags, cancellation, stale preview, repeat, one-step history,
 and complete labels and leaders on a composed sheet. All 11 opening-tag
 desktop tests and the annotation-crop renderer test passed.
+
+## Automatic leader placement
+
+**Tag All Untagged**, **Tag by Example** and **Tag on placement** try
+positions on both sides of the host wall. At the saved view scale, they
+check each straight leader from the opening center to the edge of its
+printed label. A candidate is rejected if its leader crosses or touches
+another leader, runs through another badge, or places a badge on an
+existing leader. The batch reserves the opening centers before placing
+room or opening labels. Room tag placement in the batch also respects
+existing opening leaders.
+
+The search keeps existing anchors fixed. When no candidate fits, batch
+placement counts the item as skipped. **Tag on placement** keeps the
+opening uncommitted so you can move it or turn off tagging. Manual tag
+moves remain unrestricted by this search.
+
+The layout uses the sheet label widths for opening tags and estimates
+room label extents. Screen badges have pixel limits, so changing zoom
+can change apparent overlaps. Check the printed view after changing
+label text or view scale. The search does not move existing tags to fix
+earlier conflicts, bend leaders or account for every drawing annotation.
 
 ## Tag by example
 

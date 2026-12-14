@@ -166,8 +166,7 @@ pub(crate) fn loomlight(a: &mut Assembly, ground: Id) -> Result<()> {
         );
         h.post(
             &format!("Loom / castle upright {x}"),
-            x,
-            2.47,
+            p(x, 2.47),
             0.76,
             0.80,
             0.08,
@@ -240,7 +239,8 @@ pub(crate) fn loomlight(a: &mut Assembly, ground: Id) -> Result<()> {
     let glass = h.glass;
     for (i, y) in [0.55, 4.22].into_iter().enumerate() {
         wells.push(rectangle(0.55, y + 0.10, 4.66, y + 3.04));
-        let corners = [p(0.45, y), p(4.76, y), p(4.76, y + 3.14), p(0.45, y + 3.14)];
+        let far_y = y + 3_140.0 / 1_000.0;
+        let corners = [p(0.45, y), p(4.76, y), p(4.76, far_y), p(0.45, far_y)];
         Hip {
             corners,
             ridge: [p(1.03, y + 2.42), p(4.18, y + 2.42)],
@@ -579,8 +579,7 @@ pub(crate) fn copper_kite(a: &mut Assembly, ground: Id, building: Id) -> Result<
     for x in [0.29, 6.92] {
         h.post(
             &format!("Porch column {x}"),
-            x,
-            -1.13,
+            p(x, -1.13),
             -0.02,
             2.82,
             0.14,
@@ -605,8 +604,7 @@ pub(crate) fn copper_kite(a: &mut Assembly, ground: Id, building: Id) -> Result<
     }
     h.stair(
         "Gallery stair",
-        ground,
-        upper,
+        (ground, upper),
         p(5.96, 2.53),
         p(5.96, 7.10),
         1.12,

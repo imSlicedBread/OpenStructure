@@ -261,33 +261,25 @@ pub(super) fn input(
                 ))
                 .ok()?;
         }
-        let query = os_render::snapping::SnapQuery {
+        let anchor = d
+            .original
+            .as_ref()
+            .map(|p| {
+                if d.mode == Mode::Start {
+                    p.end
+                } else {
+                    p.start
+                }
+            })
+            .or(d.anchor)
+            .and_then(|p| context.basis.world_to_plane(p).ok());
+        let query = snaps.point_query(
             camera,
-            viewport: size,
-            pointer: camera.project(plane, size).ok()?,
-            radius_pixels: 12.0,
-            endpoints: snaps.enabled && snaps.endpoints,
-            midpoints: snaps.enabled && snaps.midpoints,
-            intersections: snaps.enabled && snaps.intersections,
-            perpendicular_from: if snaps.enabled && snaps.perpendicular {
-                d.original
-                    .as_ref()
-                    .map(|p| {
-                        if d.mode == Mode::Start {
-                            p.end
-                        } else {
-                            p.start
-                        }
-                    })
-                    .or(d.anchor)
-                    .and_then(|p| context.basis.world_to_plane(p).ok())
-            } else {
-                None
-            },
-            nearest: snaps.enabled && snaps.nearest,
-            axis_extensions: snaps.enabled && snaps.axis_extensions,
-            exclude_entity: d.entity,
-        };
+            size,
+            camera.project(plane, size).ok()?,
+            anchor,
+            d.entity,
+        );
         let candidate = drawing
             .snap(context, query)
             .ok()?

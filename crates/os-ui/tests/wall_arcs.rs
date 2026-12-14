@@ -168,6 +168,73 @@ fn arc_plan_pick_analytic_snaps_crop_range_visibility_and_section_sheet() {
 }
 
 #[test]
+fn arc_snaps_follow_the_active_view_basis_and_disappear_with_the_source() {
+    use os_render::snapping::{SnapKind, SnapQuery, SnapRequest};
+    let (mut e, level, view, id) = fixture();
+    let mut settings = e.document.model().views[&view].parameters.plan.unwrap();
+    settings.basis.origin = Point2::new(12., -3.);
+    settings.basis.rotation = 0.37;
+    e.update_floor_plan(view, "Arcs", level, settings).unwrap();
+    let c = e.native_plan_context(view).unwrap();
+    let drawing = e.native_wall_plan(view).unwrap();
+    let center = c.basis.world_to_plane(Point2::default()).unwrap();
+    let camera = os_render::plan::PlanCamera {
+        center,
+        pixels_per_metre: 50.,
+    };
+    let viewport = [800., 600.];
+    let anchor = c.basis.world_to_plane(Point2::new(5., 0.)).unwrap();
+    let tangent = c.basis.world_to_plane(Point2::new(3.2, 2.4)).unwrap();
+    let request = |p| SnapRequest {
+        query: SnapQuery {
+            camera,
+            viewport,
+            pointer: camera.project(p, viewport).unwrap(),
+            radius_pixels: 12.,
+            endpoints: true,
+            midpoints: true,
+            intersections: true,
+            perpendicular_from: None,
+            nearest: true,
+            axis_extensions: false,
+            exclude_entity: None,
+        },
+        centers: true,
+        quadrants: true,
+        tangent_from: Some(anchor),
+    };
+    for (p, kind) in [
+        (center, SnapKind::Center),
+        (Point2::new(center.x, center.y + 4.), SnapKind::Quadrant),
+        (tangent, SnapKind::Tangent),
+    ] {
+        let q = request(p);
+        let hit = drawing
+            .snap(c, q)
+            .unwrap()
+            .candidate(c, q)
+            .unwrap()
+            .unwrap();
+        assert_eq!((hit.entity, hit.kind), (id, kind));
+        assert!(hit.point.distance(p) < 1e-10);
+    }
+    settings.visibility.walls = false;
+    e.update_floor_plan(view, "Arcs", level, settings).unwrap();
+    let new = e.native_plan_context(view).unwrap();
+    let q = request(center);
+    assert!(drawing.snap(new, q).is_err());
+    let hidden = e.native_wall_plan(view).unwrap();
+    assert!(
+        hidden
+            .snap(new, q)
+            .unwrap()
+            .candidate(new, q)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn arc_openings_are_hosted_while_joins_and_invalid_properties_fail_without_mutation() {
     let (mut e, level, view, id) = fixture();
     let second = Wall::new(

@@ -479,7 +479,7 @@ fn wall_split_rotated_basis_large_coordinates_and_legacy_wall() {
 
 #[test]
 fn wall_split_preserves_only_clearance_locks_on_the_openings_fragment_at_both_dpis() {
-    use os_model::ClearanceEnd::{End, Start};
+    use os_model::ClearanceEnd::{End, Equal, Start};
     use os_model::OpeningClearance;
 
     for (size, scale) in PROFILES {
@@ -488,11 +488,17 @@ fn wall_split_preserves_only_clearance_locks_on_the_openings_fragment_at_both_dp
         let fixture = h.app.editor.document.model().clone();
         let original = &fixture.walls[&h.wall].parameters;
         // The midpoint lies between the door on the Start side and window on the End side.
-        for (door_end, window_end) in [(End, End), (Start, Start), (Start, End)] {
+        for (door_end, window_end) in [(End, End), (Start, Start), (Equal, End), (Start, End)] {
             let mut before = fixture.clone();
             for (id, end) in [(door, door_end), (window, window_end)] {
                 let opening = &fixture.openings[&id].parameters;
                 let distance = match end {
+                    os_model::ClearanceEnd::EqualGaps(_)
+                    | os_model::ClearanceEnd::AlignedTo(_)
+                    | os_model::ClearanceEnd::Align(_) => {
+                        unreachable!("fixed and centered locks only")
+                    }
+                    Equal => 0.,
                     Start => opening.offset,
                     End => {
                         original.length()
@@ -504,17 +510,34 @@ fn wall_split_preserves_only_clearance_locks_on_the_openings_fragment_at_both_dp
                     .opening_clearances
                     .insert(id, OpeningClearance { end, distance });
             }
+            if door_end == Equal {
+                // Leave a 50 mm pier between the centered door and the window.
+                before
+                    .openings
+                    .get_mut(&door)
+                    .unwrap()
+                    .parameters
+                    .width_override = Some(0.3);
+                before.settle_opening_clearances(&fixture).unwrap();
+            }
             load(&mut h, before.clone());
             let revision = h.app.editor.document.revision();
             let history = h.app.editor.document.history_stats();
             h.app.begin_wall_transform(Mode::Split);
             h.frame(vec![]);
             assert!(h.app.plans.transform.is_some());
-            let midpoint = h.point(original.path.point(original.length() * 0.5));
-            h.click(midpoint);
+            let fraction = if door_end == Equal { 0.2 } else { 0.5 };
+            h.click(h.point(original.path.point(original.length() * fraction)));
             h.settle();
 
-            if door_end == End || window_end == Start {
+            if door_end == Equal {
+                assert!(
+                    h.app.status.contains("Unlock equal end clearances"),
+                    "{}",
+                    h.app.status
+                );
+            }
+            if door_end != Start || window_end != End {
                 assert!(h.app.status_error, "{}", h.app.status);
                 assert_eq!(h.app.editor.document.model(), &before);
                 assert_eq!(h.app.editor.document.revision(), revision);

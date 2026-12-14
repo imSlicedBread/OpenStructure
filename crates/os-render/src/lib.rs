@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 pub type Scene = BTreeMap<Id, Mesh>;
 pub mod plan;
 mod raster;
+mod section_box;
+pub use section_box::{SectionBox, SectionScene};
 pub mod sheet;
 pub mod snapping;
 pub use raster::{MAX_PIXELS, RasterFrame, RasterStyle};
@@ -56,19 +58,33 @@ impl Camera {
     }
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         self.yaw += f64::from(dx) * 0.008;
-        self.pitch = (self.pitch + f64::from(dy) * 0.008).clamp(0.08, 1.5);
+        // A horizontal orbit from a face-aligned view must stay level.
+        self.pitch = (self.pitch + f64::from(dy) * 0.008).clamp(0., 1.5);
     }
     pub fn zoom(&mut self, delta: f32) {
         self.pixels_per_metre =
             (self.pixels_per_metre * (f64::from(delta) * 0.002).exp()).clamp(0.001, 10000.0);
     }
     pub fn fit(&mut self, scene: &Scene, width: f32, height: f32) {
-        let vertices: Vec<_> = scene.values().flat_map(|m| m.vertices.iter()).collect();
-        if vertices.is_empty() {
+        self.fit_meshes(scene.values(), width, height);
+    }
+
+    /// Frame a filtered or composed scene without copying its source meshes.
+    /// An empty view keeps the previous camera.
+    pub fn fit_meshes<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = &'a Mesh>,
+        width: f32,
+        height: f32,
+    ) {
+        let mut vertices = meshes
+            .into_iter()
+            .flat_map(|m| m.vertices.iter())
+            .filter(|p| p.is_finite());
+        let Some(&first) = vertices.next() else {
             return;
-        }
-        let mut low = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-        let mut high = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        };
+        let (mut low, mut high) = (first, first);
         for v in vertices {
             low.x = low.x.min(v.x);
             low.y = low.y.min(v.y);
@@ -92,11 +108,22 @@ impl Camera {
 }
 
 pub fn project_scene(scene: &Scene, camera: &Camera, width: f32, height: f32) -> Vec<Triangle> {
+    project_meshes(scene, camera, width, height)
+}
+
+/// Apply visibility before projection so hidden primitives never enter the
+/// depth buffer, the selection buffer or the projected frame cache.
+pub fn project_meshes<'a>(
+    meshes: impl IntoIterator<Item = (&'a Id, &'a Mesh)>,
+    camera: &Camera,
+    width: f32,
+    height: f32,
+) -> Vec<Triangle> {
     let mut triangles = Vec::new();
     let (sy, cy) = camera.yaw.sin_cos();
     let (sp, cp) = camera.pitch.sin_cos();
     let toward_camera = Vec3::new(-sy * cp, cy * cp, sp);
-    for (id, mesh) in scene {
+    for (id, mesh) in meshes {
         for (index, indices) in mesh.triangles.iter().enumerate() {
             let [Some(a), Some(b), Some(c)] =
                 indices.map(|i| mesh.vertices.get(i as usize).copied())

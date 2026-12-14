@@ -321,6 +321,7 @@ fn opening_array_ui_entry_defaults_and_storage() {
     h.text_click("Apply array");
     h.settle();
     assert_eq!(h.app.editor.document.model().openings.len(), 2);
+    assert!(h.app.editor.document.model().opening_clearances.is_empty());
     assert_eq!(h.app.editor.document.model().opening_tags.len(), 1);
     let path = std::env::temp_dir().join(format!("opening-array-{}.os", Id::new()));
     ZipJsonStorage.save(&h.app.editor.document, &path).unwrap();
@@ -482,8 +483,12 @@ fn opening_array_fit_from_source_to_last_jamb_at_both_dpis() {
             h.frame(vec![]);
             h.frame(vec![]);
             h.text_click("Fit to wall end");
+            h.frame(vec![]);
+            h.text_click("Lock last jamb clearance");
+            assert!(h.app.plans.opening_array.as_ref().unwrap().lock_last);
             h.text_click("Fixed spacing");
             let draft = h.app.plans.opening_array.as_ref().unwrap();
+            assert!(!draft.lock_last);
             assert!(draft.last_clearance.is_none());
             let fixed = draft.preview(&before).unwrap();
             assert!(fixed.error.is_none(), "{:?}", fixed.error);
@@ -513,6 +518,10 @@ fn opening_array_fit_from_source_to_last_jamb_at_both_dpis() {
                 egui::Event::Text("0.375".into()),
             ]);
             h.frame(vec![]);
+            if toward_end {
+                h.text_click("Keep equal gaps");
+                h.text_click("Lock last jamb clearance");
+            }
             let draft = h.app.plans.opening_array.as_ref().unwrap();
             assert_eq!(draft.last_clearance.as_deref(), Some("0.375"));
             let fitted = draft.preview(&before).unwrap();
@@ -537,6 +546,10 @@ fn opening_array_fit_from_source_to_last_jamb_at_both_dpis() {
             let after = h.app.editor.document.model();
             assert_eq!(after.openings.len(), 4, "{}", h.app.status);
             assert_eq!(after.openings[&id], before.openings[&id]);
+            assert_eq!(
+                after.opening_clearances.len(),
+                if toward_end { 3 } else { 0 }
+            );
             for station in expected {
                 let placed = after
                     .openings
@@ -551,12 +564,487 @@ fn opening_array_fit_from_source_to_last_jamb_at_both_dpis() {
                 h.app.editor.document.history_stats().undo_entries,
                 history.undo_entries + 1
             );
+            if toward_end {
+                let prior = after.clone();
+                let anchors = ordered(&prior);
+                edit_count(&mut h, anchors[3]);
+                h.text_click("+");
+                h.text_click("Apply count");
+                h.settle();
+                let expanded = h.app.editor.document.model();
+                let ids = ordered(expanded);
+                assert_eq!(ids.len(), 5, "{}", h.app.status);
+                assert_eq!(ids[4], anchors[3]);
+                assert_eq!(expanded.openings[&ids[4]], prior.openings[&anchors[3]]);
+                assert_array_gaps(expanded, &ids);
+                h.app.editor.undo().unwrap();
+                h.settle();
+                assert_eq!(h.app.editor.document.model(), &prior);
+            }
             h.app.editor.undo().unwrap();
             h.settle();
             assert_eq!(h.app.editor.document.model(), &before);
             assert_eq!(h.app.editor.scene, scene);
         }
     }
+}
+
+fn assert_array_gaps(model: &Model, ordered: &[Id]) {
+    let gaps: Vec<_> = ordered
+        .windows(2)
+        .map(|pair| {
+            let first = &model.openings[&pair[0]].parameters;
+            model.openings[&pair[1]].parameters.offset
+                - first.offset
+                - model.resolve_opening(first).unwrap().width
+        })
+        .collect();
+    assert!(
+        gaps.iter().all(|g| *g > 0. && (*g - gaps[0]).abs() < 1e-9),
+        "{gaps:?}"
+    );
+}
+
+#[test]
+fn opening_array_linked_fit_follows_wall_width_and_anchor_after_reopen() {
+    for profile in 0..2 {
+        for kind in KINDS {
+            let end = kind == OpeningKind::Door;
+            let (mut h, id) = fixture(kind, !end, false, end, profile);
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            let scene = h.app.editor.scene.clone();
+            h.app.begin_opening_array();
+            let d = h.app.plans.opening_array.as_mut().unwrap();
+            assert!(!d.keep_gaps && !d.lock_last);
+            d.count = 4;
+            d.toward_end = end;
+            h.frame(vec![]);
+            h.frame(vec![]);
+            h.text_click("Fit to wall end");
+            h.frame(vec![]);
+            h.text_click("Keep equal gaps");
+            h.text_click("Lock last jamb clearance");
+            h.text_click("Copy tag in this plan");
+            let d = h.app.plans.opening_array.as_ref().unwrap();
+            assert!(d.keep_gaps && d.lock_last && d.copy_tag);
+            let preview = d.preview(&before).unwrap();
+            assert!(preview.error.is_none(), "{:?}", preview.error);
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            assert_eq!(h.app.editor.scene, scene);
+            h.text_click("Apply array");
+            h.settle();
+            let after = h.app.editor.document.model().clone();
+            assert_eq!(after.openings.len(), 4, "{}", h.app.status);
+            assert_eq!(after.opening_tags.len(), 4);
+            assert_eq!(after.opening_clearances.len(), 3);
+            assert!(!after.opening_clearances.contains_key(&id));
+            let mut ids: Vec<_> = after.openings.keys().copied().collect();
+            ids.sort_by(|a, b| {
+                after.openings[a]
+                    .parameters
+                    .offset
+                    .total_cmp(&after.openings[b].parameters.offset)
+            });
+            let last = ids[if end { 3 } else { 0 }];
+            assert_eq!(after.gap_members(ids[1]), [ids[1], ids[2]].into());
+            assert_array_gaps(&after, &ids);
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.editor.undo().unwrap();
+            assert_eq!(h.app.editor.document.model(), &before);
+            h.app.editor.redo().unwrap();
+            assert_eq!(h.app.editor.document.model(), &after);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("linked.osb");
+            ZipJsonStorage.save(&h.app.editor.document, &path).unwrap();
+            h.app.editor.document = ZipJsonStorage.open(&path).unwrap();
+            assert_eq!(h.app.editor.document.model(), &after);
+            if end {
+                let mut wall = after.walls[&h.wall].parameters.clone();
+                *wall.path.straight_end_mut().unwrap() = wall.path.point(wall.length() * 1.2);
+                h.app
+                    .editor
+                    .command(
+                        "Extend host",
+                        Command::UpdateWall {
+                            id: h.wall,
+                            parameters: wall,
+                        },
+                    )
+                    .unwrap();
+            } else {
+                let mut parameters = after.openings[&id].parameters.clone();
+                parameters.offset += 0.4;
+                h.app
+                    .editor
+                    .command("Move source", Command::UpdateOpening { id, parameters })
+                    .unwrap();
+            }
+            let moved = h.app.editor.document.model();
+            assert_array_gaps(moved, &ids);
+            assert!(
+                moved.openings[&ids[1]].parameters.offset
+                    > after.openings[&ids[1]].parameters.offset
+            );
+            let mut parameters = moved.openings[&last].parameters.clone();
+            parameters.width_override = Some(1.1);
+            h.app
+                .editor
+                .command(
+                    "Widen terminal",
+                    Command::UpdateOpening {
+                        id: last,
+                        parameters,
+                    },
+                )
+                .unwrap();
+            let changed = h.app.editor.document.model();
+            assert_array_gaps(changed, &ids);
+            let terminal = changed.openings[&last].parameters.offset;
+            let clearance = if end {
+                changed.walls[&h.wall].parameters.length() - terminal - 1.1
+            } else {
+                terminal
+            };
+            assert!((clearance - 0.5).abs() < 1e-9);
+            for member in ids {
+                assert_eq!(
+                    h.app.editor.scene[&member],
+                    crate::opening_tools::panel_mesh(changed, member).unwrap()
+                );
+            }
+        }
+    }
+}
+
+fn edit_count(h: &mut Harness, id: Id) {
+    h.app.select(Some(id));
+    h.settle();
+    h.app.begin_opening_array();
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.text_click("Edit array count");
+}
+
+fn ordered(model: &Model) -> Vec<Id> {
+    let mut ids: Vec<_> = model.openings.keys().copied().collect();
+    ids.sort_by(|a, b| {
+        model.openings[a]
+            .parameters
+            .offset
+            .total_cmp(&model.openings[b].parameters.offset)
+    });
+    ids
+}
+
+fn linked_fixture(kind: OpeningKind, profile: usize) -> (Harness, Id) {
+    let (mut h, id) = fixture(kind, false, false, true, profile);
+    h.app.begin_opening_array();
+    let d = h.app.plans.opening_array.as_mut().unwrap();
+    d.count = 4;
+    d.last_clearance = Some("0.5".into());
+    d.keep_gaps = true;
+    d.copy_tag = true;
+    d.lock_last = true;
+    h.app.apply_opening_array().unwrap();
+    h.settle();
+    (h, id)
+}
+
+#[test]
+fn opening_array_count_reopen_grow_shrink_and_confirm_both_profiles() {
+    for profile in 0..2 {
+        for kind in KINDS {
+            let (mut h, id) = linked_fixture(kind, profile);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("recount.osb");
+            ZipJsonStorage.save(&h.app.editor.document, &path).unwrap();
+            h.app.editor.document = ZipJsonStorage.open(&path).unwrap();
+            h.app.plans.poll(&h.app.editor);
+            h.app.focus_plan(Some(h.view));
+            let original = h.app.editor.document.model().clone();
+            let ids = ordered(&original);
+            let history = h.app.editor.document.history_stats();
+            let scene = h.app.editor.scene.clone();
+            edit_count(&mut h, id);
+            assert!(h.has_text("Current count 4"));
+            h.text_click("+");
+            h.text_click("Start");
+            h.text_click("Copy tag in this plan");
+            assert!(h.has_text("Clear gap:"));
+            assert_eq!(h.app.editor.document.model(), &original);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            assert_eq!(h.app.editor.scene, scene);
+            h.text_click("Apply count");
+            h.settle();
+            let five = h.app.editor.document.model().clone();
+            let grown = ordered(&five);
+            assert_eq!(grown.len(), 5, "{}", h.app.status);
+            assert_eq!(&grown[2..], &ids[1..]);
+            assert_eq!(five.openings[&id], original.openings[&id]);
+            assert_eq!(five.openings[&ids[3]], original.openings[&ids[3]]);
+            assert_eq!(
+                five.opening_clearances[&ids[3]],
+                original.opening_clearances[&ids[3]]
+            );
+            assert_eq!(five.opening_tags.len(), 5);
+            assert_array_gaps(&five, &grown);
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            for &member in &grown {
+                assert_eq!(
+                    h.app.editor.scene[&member],
+                    crate::opening_tools::panel_mesh(&five, member).unwrap()
+                );
+            }
+            h.app.editor.undo().unwrap();
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &original);
+            h.app.editor.redo().unwrap();
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &five);
+            edit_count(&mut h, grown[3]);
+            h.text_click("−");
+            assert!(h.has_text("Remove 1 opening(s) and 1 tag(s)"));
+            assert!(h.app.apply_opening_array().is_err());
+            h.text_click("Confirm listed removals");
+            h.text_click("Start");
+            assert!(h.app.apply_opening_array().is_err());
+            h.text_click("End");
+            h.text_click("Confirm listed removals");
+            assert_eq!(h.app.editor.document.model(), &five);
+            h.text_click("Apply count");
+            h.settle();
+            let four = h.app.editor.document.model();
+            assert_eq!(ordered(four), vec![id, grown[1], grown[2], grown[4]]);
+            assert_array_gaps(four, &ordered(four));
+            assert_eq!(four.opening_tags.len(), 4);
+            assert!(!h.app.editor.scene.contains_key(&grown[3]));
+            assert_eq!(h.app.selected, Some(id));
+            h.app.editor.undo().unwrap();
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &five);
+        }
+    }
+}
+
+#[test]
+fn opening_array_count_protects_dimensions_and_rejects_overfill() {
+    use os_model::{
+        Dimension, DimensionJamb, DimensionLayout, DimensionParams, DimensionReference,
+    };
+    let (mut h, id) = linked_fixture(OpeningKind::Window, 0);
+    let ids = ordered(h.app.editor.document.model());
+    let jamb = |jamb| DimensionReference::OpeningJamb {
+        opening: ids[2],
+        jamb,
+    };
+    let dimension = Dimension::new(
+        "core.dimension",
+        DimensionParams {
+            view: h.view,
+            layout: DimensionLayout::Aligned,
+            first: jamb(DimensionJamb::Start),
+            second: jamb(DimensionJamb::End),
+            additional: vec![],
+            baseline_spacing_m: 0.25,
+            offset_m: 0.4,
+            orphan_hint: Point2::default(),
+        },
+    );
+    h.app
+        .editor
+        .command("Dimension", Command::AddDimension(dimension))
+        .unwrap();
+    h.settle();
+    let before = h.app.editor.document.model().clone();
+    let history = h.app.editor.document.history_stats();
+    edit_count(&mut h, id);
+    h.text_click("−");
+    assert!(
+        h.app
+            .apply_opening_array()
+            .unwrap_err()
+            .to_string()
+            .contains("dimension")
+    );
+    h.text_click("Start");
+    assert!(h.has_text("Confirm listed removals"));
+    for _ in 0..5 {
+        h.text_click("+");
+    }
+    assert!(h.app.apply_opening_array().is_err());
+    h.text_click("Cancel array");
+    assert_eq!(h.app.editor.document.model(), &before);
+    assert_eq!(h.app.editor.document.history_stats(), history);
+}
+
+#[test]
+fn opening_array_count_wall_ends_and_two_anchor_limit() {
+    let (mut h, id) = linked_fixture(OpeningKind::Door, 0);
+    edit_count(&mut h, id);
+    h.text_click("−");
+    h.text_click("−");
+    assert!(h.has_text("Only the anchors remain"));
+    h.text_click("Confirm listed removals");
+    h.text_click("Apply count");
+    h.settle();
+    let model = h.app.editor.document.model();
+    let ids = ordered(model);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(model.opening_clearances.len(), 1);
+    let mut unlocked = model.clone();
+    unlocked.opening_clearances.clear();
+    let commands = unlocked
+        .equal_gap_locks(&ids.into_iter().collect(), os_model::GapExtent::WallEnds)
+        .unwrap()
+        .into_iter()
+        .map(|(id, c)| Command::SetOpeningClearance {
+            id,
+            clearance: Some(c),
+        })
+        .collect();
+    h.app
+        .editor
+        .document
+        .execute("Wall-wide spacing", commands)
+        .unwrap();
+    h.app.editor.regenerate().unwrap();
+    h.settle();
+    edit_count(&mut h, id);
+    h.text_click("+");
+    h.text_click("Apply count");
+    h.settle();
+    let model = h.app.editor.document.model();
+    let ids = ordered(model);
+    assert_eq!(ids.len(), 3);
+    assert_array_gaps(model, &ids);
+    let first = model.openings[&ids[0]].parameters.offset;
+    let last = model.openings[&ids[2]].parameters.offset;
+    assert!((model.walls[&h.wall].parameters.length() - last - 1. - first).abs() < 1e-9);
+}
+
+#[test]
+fn position_pin_copies_are_free_and_mixed_selection_changes_once() {
+    for profile in 0..2 {
+        let (mut h, source) = fixture(OpeningKind::Window, false, false, true, profile);
+        h.text_click("Pin");
+        h.settle();
+        h.app.begin_opening_array();
+        h.app.apply_opening_array().unwrap();
+        h.settle();
+        let mixed = h.app.editor.document.model().clone();
+        let ids = ordered(&mixed);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(mixed.position_pins(), &[source]);
+        h.app.selected_ids = ids.iter().copied().collect();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        assert!(h.has_text("1/2"));
+        let history = h.app.editor.document.history_stats();
+        h.text_click("Pin");
+        h.settle();
+        assert!(
+            ids.iter()
+                .all(|id| h.app.editor.document.model().is_pinned(*id))
+        );
+        assert_eq!(
+            h.app.editor.document.history_stats().undo_entries,
+            history.undo_entries + 1
+        );
+        h.text_click("Unpin");
+        h.settle();
+        assert!(h.app.editor.document.model().position_pins().is_empty());
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model().position_pins().len(), 2);
+        h.app.editor.undo().unwrap();
+        assert_eq!(h.app.editor.document.model(), &mixed);
+    }
+}
+
+#[test]
+fn position_pin_openings_survive_reopen_and_block_array_reflow() {
+    for profile in 0..2 {
+        for kind in KINDS {
+            let (mut h, source) = linked_fixture(kind, profile);
+            let ids = ordered(h.app.editor.document.model());
+            h.app.select(Some(ids[1]));
+            h.settle();
+            h.text_click("Pin");
+            h.settle();
+            let pinned = h.app.editor.document.model().clone();
+            assert!(pinned.is_pinned(ids[1]));
+            assert_eq!(h.jamb_handles(), 0);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pinned.osb");
+            ZipJsonStorage.save(&h.app.editor.document, &path).unwrap();
+            h.app.editor.document = ZipJsonStorage.open(&path).unwrap();
+            assert_eq!(h.app.editor.document.model(), &pinned);
+            h.app.plans.poll(&h.app.editor);
+            h.app.focus_plan(Some(h.view));
+            edit_count(&mut h, source);
+            let history = h.app.editor.document.history_stats();
+            h.text_click("+");
+            assert!(
+                h.app
+                    .apply_opening_array()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("pinned")
+            );
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            assert_eq!(h.app.editor.document.model(), &pinned);
+            h.text_click("Cancel array");
+            h.app.select(Some(ids[1]));
+            h.settle();
+            h.text_click("Unpin");
+            h.settle();
+            assert!(!h.app.editor.document.model().is_pinned(ids[1]));
+            h.app.editor.undo().unwrap();
+            assert_eq!(h.app.editor.document.model(), &pinned);
+        }
+    }
+}
+
+#[test]
+fn opening_array_lock_modes_are_independent() {
+    let (mut h, id) = fixture(OpeningKind::Window, false, false, true, 0);
+    h.app.begin_opening_array();
+    let d = h.app.plans.opening_array.as_mut().unwrap();
+    d.lock_last = true;
+    let before = h.app.editor.document.model().clone();
+    assert!(d.preview(&before).is_err());
+    d.last_clearance = Some("0.25".into());
+    d.keep_gaps = true;
+    assert!(d.preview(&before).is_err());
+    d.keep_gaps = false;
+    h.app.apply_opening_array().unwrap();
+    assert_eq!(h.app.editor.document.model().opening_clearances.len(), 1);
+    h.app.editor.undo().unwrap();
+    h.settle();
+    h.app.select(Some(id));
+    h.app.begin_opening_array();
+    let d = h.app.plans.opening_array.as_mut().unwrap();
+    d.count = 3;
+    d.keep_gaps = true;
+    h.app.apply_opening_array().unwrap();
+    let model = h.app.editor.document.model();
+    assert_eq!(model.opening_clearances.len(), 1);
+    assert!(
+        model
+            .opening_clearances
+            .values()
+            .next()
+            .unwrap()
+            .gap_member()
+            .is_some()
+    );
 }
 
 #[test]
@@ -587,6 +1075,8 @@ fn opening_array_fit_rejects_reversed_run_and_final_collision_without_partial_co
         draft.count = 3;
         draft.toward_end = toward_end;
         draft.last_clearance = Some(clearance.into());
+        draft.keep_gaps = true;
+        draft.lock_last = true;
         assert!(!matches!(draft.preview(&before), Ok(p) if p.error.is_none()));
         assert!(h.app.apply_opening_array().is_err());
         assert_eq!(h.app.editor.document.model(), &before);

@@ -14,6 +14,7 @@ pub(super) enum CollapsedRow<'a, 'r, T> {
 }
 
 fn collapse<'a, 'r, T>(
+    units: Units,
     rows: Vec<GroupReportRow<'a, 'r, T>>,
     definition: &ScheduleParams,
     cell: fn(&T, ScheduleColumn) -> String,
@@ -31,12 +32,13 @@ fn collapse<'a, 'r, T>(
                     .map(|&column| {
                         let calculation = definition.calculation(column);
                         if calculation != ScheduleCalculation::None {
-                            calculations::value(
+                            calculations::value_in(
                                 members,
                                 column,
                                 calculation,
                                 measure,
                                 definition.column_precision(column),
+                                units,
                             )
                             .unwrap_or_default()
                         } else if column == ScheduleColumn::Count {
@@ -45,7 +47,8 @@ fn collapse<'a, 'r, T>(
                             .iter()
                             .all(|row| same_value(first, row, column))
                         {
-                            display::measurement(Some(definition), column, measure(first, column))
+                            units
+                                .measurement(Some(definition), column, measure(first, column))
                                 .unwrap_or_else(|| cell(first, column))
                         } else {
                             definition.mixed_values_for(column).text().to_owned()
@@ -58,12 +61,21 @@ fn collapse<'a, 'r, T>(
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn openings<'a, 'r>(
     sorted: &'a [&'r Row],
     definition: &ScheduleParams,
 ) -> Vec<CollapsedRow<'a, 'r, Row>> {
+    openings_in(sorted, definition, Units::default())
+}
+pub(super) fn openings_in<'a, 'r>(
+    sorted: &'a [&'r Row],
+    definition: &ScheduleParams,
+    units: Units,
+) -> Vec<CollapsedRow<'a, 'r, Row>> {
     collapse(
-        grouping::opening_report(sorted, definition),
+        units,
+        grouping::opening_report(units, sorted, definition),
         definition,
         Row::cell,
         Row::same_value,
@@ -74,9 +86,11 @@ pub(super) fn openings<'a, 'r>(
 pub(super) fn rooms<'a, 'r>(
     sorted: &'a [&'r rooms::RoomRow],
     definition: &ScheduleParams,
+    units: Units,
 ) -> Vec<CollapsedRow<'a, 'r, rooms::RoomRow>> {
     collapse(
-        rooms::group_report(sorted, definition),
+        units,
+        rooms::group_report(sorted, definition, units),
         definition,
         rooms::RoomRow::cell,
         rooms::RoomRow::same_value,
@@ -118,8 +132,8 @@ fn append<T>(
     }
 }
 
-fn column_heading(definition: &ScheduleParams, column: ScheduleColumn) -> String {
-    let label = display::heading(Some(definition), column);
+fn column_heading(definition: &ScheduleParams, column: ScheduleColumn, units: Units) -> String {
+    let label = units.heading(Some(definition), column);
     let calculation = definition.calculation(column);
     if calculation == ScheduleCalculation::None {
         label
@@ -133,11 +147,21 @@ pub(super) fn paper(
     definition: &ScheduleParams,
     editor: Option<&Editor>,
 ) -> Result<PaperTable> {
-    let mut table = empty_instance_table(model, definition)?;
+    let units = Units::project(model);
+    paper_in(model, definition, editor, units)
+}
+pub(super) fn paper_in(
+    model: &Model,
+    definition: &ScheduleParams,
+    editor: Option<&Editor>,
+    units: Units,
+) -> Result<PaperTable> {
+    definition.validate()?;
+    let mut table = empty_instance_table(model, definition, units)?;
     table.columns = definition
         .columns
         .iter()
-        .map(|&column| column_heading(definition, column))
+        .map(|&column| column_heading(definition, column, units))
         .collect();
     if definition.category == ScheduleCategory::RoomFinish {
         let rows = rooms::rows_with_sources(model, definition, editor)?;
@@ -145,7 +169,7 @@ pub(super) fn paper(
         append(
             &mut table,
             definition,
-            rooms(&sorted, definition),
+            rooms(&sorted, definition, units),
             |row, filter| row.matches(model, filter),
             rooms::RoomRow::measurement,
         );
@@ -155,7 +179,7 @@ pub(super) fn paper(
         append(
             &mut table,
             definition,
-            openings(&sorted, definition),
+            openings_in(&sorted, definition, units),
             Row::matches,
             Row::measurement,
         );
@@ -165,6 +189,7 @@ pub(super) fn paper(
 
 pub(super) fn show<T>(
     ui: &mut egui::Ui,
+    units: Units,
     definition: &ScheduleParams,
     rows: Vec<CollapsedRow<'_, '_, T>>,
     mut select: impl FnMut(&mut egui::Ui, &[&T]) -> Option<BTreeSet<Id>>,
@@ -178,7 +203,7 @@ pub(super) fn show<T>(
             ui.strong("Action");
             for &column in &definition.columns {
                 display::cell(ui, Some(definition), column, |ui| {
-                    ui.strong(column_heading(definition, column));
+                    ui.strong(column_heading(definition, column, units));
                 });
             }
             ui.end_row();

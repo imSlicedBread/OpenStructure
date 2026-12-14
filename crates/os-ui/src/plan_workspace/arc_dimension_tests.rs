@@ -69,6 +69,49 @@ fn create(h: &mut Harness) -> Id {
 }
 
 #[test]
+fn project_units_arc_paper_uses_saved_format_without_changing_geometry() {
+    let mut h = fixture(PROFILES[0].0, PROFILES[0].1, -1.5 * PI);
+    create(&mut h);
+    let model = h.app.editor.document.model().clone();
+    h.app
+        .editor
+        .document
+        .set_project_length_display(os_model::LengthDisplay::FeetInches)
+        .unwrap();
+    let paper = project_units_tests::sheet(&h.app.editor, h.view, os_model::LengthDisplay::Metres);
+    project_units_tests::assert_pdf_label(
+        &paper,
+        &os_model::LengthDisplay::FeetInches.length(1.5 * PI),
+    );
+    assert_eq!(model.walls, h.app.editor.document.model().walls);
+}
+
+#[test]
+fn display_units_arc_label_and_pick_at_both_dpis() {
+    for (size, scale) in PROFILES {
+        let mut h = fixture(size, scale, -1.5 * PI);
+        let id = create(&mut h);
+        h.app.select(None);
+        xy_control(&mut h, "Units");
+        xy_control(&mut h, "Feet and inches (1/16)");
+        h.frame(vec![]);
+        let text = os_render::plan::LengthDisplay::FeetInches.length(1.5 * PI);
+        let label = h
+            .output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == text => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {text}"));
+        let edge = label.pos + label.galley.size() * 0.5 + egui::vec2(34., 0.);
+        h.click(edge);
+        assert_eq!(h.app.selected, Some(id));
+    }
+}
+
+#[test]
 fn single_curved_move_keeps_arc_length_anchor_at_both_dpis() {
     for (size, scale) in PROFILES {
         let mut h = fixture(size, scale, -1.5 * PI);

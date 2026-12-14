@@ -268,7 +268,38 @@ impl Draft {
         let mut parameters = self.original.clone();
         // Preserve the exact wire representation on a round trip through f32 UI coordinates.
         if delta.abs() * self.camera.pixels_per_metre > 0.001 && horizontal {
-            let width = if self.feature == F::Start {
+            let lock = model.opening_clearances.get(&self.id);
+            let anchor = if self.feature == F::Start {
+                os_model::OpeningAnchor::Start
+            } else {
+                os_model::OpeningAnchor::End
+            };
+            ensure(
+                lock.and_then(|lock| lock.alignment_rule())
+                    .is_none_or(|rule| rule.anchor != anchor),
+                "Unlock alignment before moving the aligned jamb",
+            )?;
+            let width = if let Some(member) = lock.and_then(|c| c.gap_member()) {
+                member.resized_width(
+                    resolved.offset,
+                    resolved.width,
+                    target.x,
+                    self.feature == F::Start,
+                )?
+            } else if let Some(center) = crate::opening_tools::locked_center(
+                lock,
+                wall.length(),
+                resolved.offset,
+                resolved.width,
+            ) {
+                let width = crate::opening_tools::centered_width(
+                    center,
+                    target.x,
+                    self.feature == F::Start,
+                )?;
+                parameters.offset = center - width * 0.5;
+                width
+            } else if self.feature == F::Start {
                 parameters.offset = target.x;
                 resolved.offset + resolved.width - target.x
             } else {
@@ -309,6 +340,13 @@ impl Draft {
         }
         let mut candidate = model.clone();
         candidate.openings.get_mut(&self.id).unwrap().parameters = parameters.clone();
+        let changed = candidate.settle_opening_clearances(model)?;
+        ensure(
+            !changed.contains(&self.id)
+                || model.opening_clearances[&self.id].gap_member().is_some()
+                || model.opening_clearances[&self.id].alignment().is_some(),
+            "Release the fixed end lock before moving this jamb",
+        )?;
         candidate.validate()?;
         crate::opening_tools::validate_host_mesh(&candidate, resolved.host)?;
         for opening in candidate

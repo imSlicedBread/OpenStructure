@@ -10,6 +10,7 @@ pub struct PlanOpeningTag {
     pub anchor: Point2,
     /// Derived opening center in the owning plan plane; absent for orphan tags.
     pub leader_source: Option<Point2>,
+    pub leader_style: os_model::OpeningTagLeader,
     pub label: String,
     pub diagnostic: Option<String>,
 }
@@ -77,24 +78,34 @@ impl PlanOpeningTag {
         Ok(Some(bounds))
     }
 
-    /// Screen-space leader, clipped to both the view crop and the canvas.
-    /// Use the visible badge box, matching the centered text at crop edges.
+    /// First visible segment, for callers that only need a single line.
     pub fn leader(
         &self,
         context: PlanContext,
         camera: PlanCamera,
         viewport: [f64; 2],
     ) -> Result<Option<(Point2, Point2)>> {
+        Ok(self
+            .leader_segments(context, camera, viewport)?
+            .into_iter()
+            .flatten()
+            .next())
+    }
+
+    /// Clip each leg independently so a cropped elbow never becomes a diagonal.
+    pub fn leader_segments(
+        &self,
+        context: PlanContext,
+        camera: PlanCamera,
+        viewport: [f64; 2],
+    ) -> Result<[Option<(Point2, Point2)>; 2]> {
         let Some(bounds) = self.bounds(context, camera, viewport)? else {
-            return Ok(None);
+            return Ok([None; 2]);
         };
-        let Some(source) = self.leader_source.filter(|_| self.diagnostic.is_none()) else {
-            return Ok(None);
+        let Some(source) = self.leader_source else {
+            return Ok([None; 2]);
         };
-        let Some((a, b)) = Self::leader_to_box(camera.project(source, viewport)?, bounds, 0.5)
-        else {
-            return Ok(None);
-        };
+        let mut segments = self.leader_path(camera.project(source, viewport)?, bounds, 0.5);
         let mut clip = PlanCrop {
             min: Point2::default(),
             max: Point2::new(viewport[0], viewport[1]),
@@ -108,9 +119,61 @@ impl PlanOpeningTag {
             clip.max.y = clip.max.y.min(max.y);
         }
         if clip.min.x >= clip.max.x || clip.min.y >= clip.max.y {
-            return Ok(None);
+            return Ok([None; 2]);
         }
-        grids::clip(a, b, Some(clip))
+
+        for segment in &mut segments {
+            if let Some((a, b)) = *segment {
+                *segment = grids::clip(a, b, Some(clip))?;
+            }
+        }
+        Ok(segments)
+    }
+
+    /// Project the style into the caller's coordinate space. An elbow lands
+    /// horizontally on a side, or vertically when the source is above/below.
+    pub fn leader_path(
+        &self,
+        source: Point2,
+        bounds: [Point2; 2],
+        touch: f64,
+    ) -> [Option<(Point2, Point2)>; 2] {
+        if self.diagnostic.is_some() {
+            return [None; 2];
+        }
+        Self::route_leader(self.leader_style, source, bounds, touch)
+    }
+
+    pub fn route_leader(
+        style: os_model::OpeningTagLeader,
+        source: Point2,
+        bounds: [Point2; 2],
+        touch: f64,
+    ) -> [Option<(Point2, Point2)>; 2] {
+        use os_model::OpeningTagLeader::*;
+        if style == Hidden {
+            return [None; 2];
+        }
+        let Some(straight) = Self::leader_to_box(source, bounds, touch) else {
+            return [None; 2];
+        };
+        if style == Straight {
+            return [Some(straight), None];
+        }
+        let [min, max] = bounds;
+        let cx = (min.x + max.x) * 0.5;
+        let cy = (min.y + max.y) * 0.5;
+        let (bend, end) = if source.x < min.x - touch || source.x > max.x + touch {
+            let edge = if source.x < cx { min.x } else { max.x };
+            (Point2::new(source.x, cy), Point2::new(edge, cy))
+        } else {
+            let edge = if source.y < cy { min.y } else { max.y };
+            (Point2::new(cx, source.y), Point2::new(cx, edge))
+        };
+        if source.distance(bend) <= touch {
+            return [Some(straight), None];
+        }
+        [Some((source, bend)), Some((bend, end))]
     }
 
     /// Intersect the source-to-box-center ray with the nearest box side.
@@ -300,6 +363,7 @@ mod tests {
             view: context.view_id,
             opening: Id::new(),
             anchor: Point2::default(),
+            leader_style: Default::default(),
             leader_source: Some(Point2::new(-10., 0.)),
             label: "D1".into(),
             diagnostic: None,

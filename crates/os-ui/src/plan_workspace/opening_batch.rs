@@ -19,6 +19,7 @@ pub(super) struct Scope {
 pub(super) struct Preview {
     pub commands: Vec<Command>,
     pub plan: Option<PlanPreview>,
+    pub equal_gap: Option<f64>,
 }
 
 pub(super) struct PlanPreview {
@@ -29,7 +30,7 @@ pub(super) struct PlanPreview {
 
 struct PlanScope {
     context: PlanContext,
-    visible: Option<VisibleTargets>,
+    visible: VisibleTargets,
 }
 
 struct VisibleTargets {
@@ -40,28 +41,23 @@ struct VisibleTargets {
 impl PlanScope {
     fn for_project(app: &DesktopApp, view: Id) -> Result<Self> {
         let context = app.editor.native_plan_context(view)?;
-        let drawing = app.editor.native_drawing(view)?;
+        let drawing = app.interactive_plan(view)?;
         let model = app.editor.document.model();
-        let selected_hosts: BTreeSet<_> = app
-            .selected_ids
-            .iter()
-            .map(|id| model.openings[id].parameters.host)
-            .collect();
         let hosts = drawing
             .items(context)?
             .iter()
             .map(|item| item.entity)
-            .filter(|id| selected_hosts.contains(id))
+            .filter(|id| model.walls.contains_key(id))
             .collect();
         let symbols = drawing
             .provider_lines(context)?
             .iter()
             .map(|line| line.entity)
-            .filter(|id| app.selected_ids.contains(id))
+            .filter(|id| model.openings.contains_key(id))
             .collect();
         Ok(Self {
             context,
-            visible: Some(VisibleTargets { hosts, symbols }),
+            visible: VisibleTargets { hosts, symbols },
         })
     }
 
@@ -71,75 +67,15 @@ impl PlanScope {
         ids: &BTreeSet<Id>,
         hosts: &BTreeSet<Id>,
     ) -> Result<PlanPreview> {
-        let (hosts, symbols) = match &self.visible {
-            Some(visible) => (
-                hosts.intersection(&visible.hosts).copied().collect(),
-                ids.intersection(&visible.symbols).copied().collect(),
-            ),
-            None => (hosts.clone(), ids.clone()),
-        };
+        let hosts: BTreeSet<_> = hosts.intersection(&self.visible.hosts).copied().collect();
+        let symbols: BTreeSet<_> = ids.intersection(&self.visible.symbols).copied().collect();
         let context = self.context;
-        let phase = model.views[&context.view_id]
-            .parameters
-            .plan
-            .and_then(|settings| settings.target_phase)
-            .or_else(|| model.latest_phase())
-            .ok_or_else(|| Error::Invalid("Plan phase missing".into()))?;
-        let (physical, diagnostics) = crate::viewport::physical_wall_membership(model, phase);
-        if let Some(error) = diagnostics.into_iter().next() {
-            return Err(Error::Invalid(error));
-        }
-        let mut host_cells = BTreeMap::new();
-        let mut host_seams = BTreeMap::new();
-        for &host in &hosts {
-            // A visible demolition host has an outline, but no physical apertures.
-            let mut members = &physical;
-            let ghost_scope;
-            if !physical.contains(&host) {
-                ghost_scope = BTreeSet::from([host]);
-                members = &ghost_scope;
-            }
-            let wall = os_geometry::walls::NativeWall::from_model_scoped(model, host, members)?;
-            let mut cells = Vec::new();
-            for (layer, footprints) in
-                wall.layer_plan_footprints(context.range, context.basis, context.crop)?
-            {
-                let surface = os_geometry::SurfaceIdentity {
-                    layer: layer.id,
-                    material: layer.material,
-                };
-                cells.extend(footprints.into_iter().map(|footprint| (surface, footprint)));
-            }
-            host_cells.insert(host, cells);
-            let seams = wall
-                .seams()
-                .into_iter()
-                .map(|(a, b)| {
-                    Ok((
-                        context.basis.world_to_plane(a)?,
-                        context.basis.world_to_plane(b)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            host_seams.insert(host, seams);
-        }
-        let mut lines = BTreeMap::new();
-        for &id in &symbols {
-            let p = model.resolve_opening(&model.openings[&id].parameters)?;
-            let wall = model.resolve_wall(p.host)?.parameters;
-            let elevation = model.levels[&wall.level].parameters.elevation;
-            lines.insert(
-                id,
-                crate::opening_tools::plan_symbol(id, &p, &wall, elevation, context)?,
-            );
-        }
-        let drawing = PlanDrawing::from_layered_footprints(
+        let drawing = crate::opening_tools::opening_batch_preview(
+            model,
+            &symbols.iter().copied().collect::<Vec<_>>(),
+            &hosts.iter().copied().collect::<Vec<_>>(),
             context,
-            &host_cells,
-            symbols.iter().copied().collect(),
-        )?
-        .without_wall_seams(&host_seams)?
-        .with_native_lines(lines)?;
+        )?;
         Ok(PlanPreview {
             drawing,
             hosts,
@@ -150,6 +86,14 @@ impl PlanScope {
 
 impl Scope {
     pub fn begin(app: &DesktopApp) -> Result<Self> {
+        Self::selection(app, false)
+    }
+
+    pub fn for_spacing(app: &DesktopApp) -> Result<Self> {
+        Self::selection(app, true)
+    }
+
+    fn selection(app: &DesktopApp, allow_mixed: bool) -> Result<Self> {
         ensure(
             (1..=256).contains(&app.selected_ids.len()),
             "Select 1–256 doors or windows",
@@ -185,7 +129,7 @@ impl Scope {
             })?;
             let resolved = model.resolve_opening(&opening.parameters)?;
             ensure(
-                kind.is_none_or(|k| k == resolved.kind),
+                allow_mixed || kind.is_none_or(|k| k == resolved.kind),
                 "Select doors or windows, not mixed kinds",
             )?;
             kind = Some(resolved.kind);
@@ -206,10 +150,21 @@ impl Scope {
             }
         }
         let kind = kind.unwrap();
-        let plan = if let Some((context, _)) = local {
+        let plan = if let Some((context, drawing)) = local {
+            let hosts = drawing
+                .items(context)?
+                .iter()
+                .map(|item| item.entity)
+                .filter(|id| model.walls.contains_key(id))
+                .collect();
+            let symbols = drawing
+                .provider_lines(context)?
+                .iter()
+                .map(|line| line.entity)
+                .collect();
             Some(PlanScope {
                 context,
-                visible: None,
+                visible: VisibleTargets { hosts, symbols },
             })
         } else {
             app.plans
@@ -266,9 +221,16 @@ impl Scope {
         model: &Model,
         mut candidate: Model,
         commands: Vec<Command>,
-        hosts: BTreeSet<Id>,
+        mut hosts: BTreeSet<Id>,
     ) -> Result<Preview> {
-        candidate.settle_opening_clearances(model)?;
+        let moved = candidate.settle_opening_clearances(model)?;
+        hosts.extend(
+            moved
+                .iter()
+                .map(|id| candidate.openings[id].parameters.host),
+        );
+        let mut symbols = self.ids.clone();
+        symbols.extend(moved);
         // Diagnose affected instances before the authoritative whole-model check.
         for &host in &hosts {
             for opening in candidate
@@ -300,8 +262,31 @@ impl Scope {
         let plan = self
             .plan
             .as_ref()
-            .map(|plan| plan.preview(&candidate, &self.ids, &hosts))
+            .map(|plan| plan.preview(&candidate, &symbols, &hosts))
             .transpose()?;
-        Ok(Preview { commands, plan })
+        let mut equal_gap = None;
+        for command in &commands {
+            if let Command::SetOpeningClearance {
+                id,
+                clearance: Some(lock),
+            } = command
+                && let Some(member) = lock.gap_member()
+                && member.index == 0
+            {
+                let start = if let Some([first, _]) = member.anchors {
+                    let p = candidate.resolve_opening(&candidate.openings[&first].parameters)?;
+                    p.offset + p.width
+                } else {
+                    0.
+                };
+                equal_gap = Some(candidate.openings[id].parameters.offset - start);
+                break;
+            }
+        }
+        Ok(Preview {
+            commands,
+            plan,
+            equal_gap,
+        })
     }
 }

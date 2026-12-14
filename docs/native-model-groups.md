@@ -5,6 +5,20 @@ narrower than Revit: groups currently root at native straight walls on one
 level, with doors, windows, joins, wall-type assignments, clearance locks and
 active-plan opening tags carried as dependencies.
 
+Equal spacing within a captured wall assembly uses local opening slots for
+the first and last anchor. Each new instance maps them to its own member
+UUIDs. Missing anchor mappings reject the copy.
+
+For [locked opening centers](native-hosted-openings.md#lock-opening-alignment-schema-117),
+capture both walls when grouping the following opening. The reference uses
+a local slot in the definition and resolves to that instance's own opening.
+A missing reference rejects capture. `aligned_opening_group_copy_rebinds_reference_to_local_instance`
+checks the new mapping.
+
+A locked jamb, wall axis or wall face uses the same local identity mapping.
+Include the reference wall. Release building grid locks before capturing a
+group, as a shared grid is outside the local wall and opening slots.
+
 ## Model and transaction semantics
 
 A `GroupDefinition` owns a typed canonical template. Its wall, hosted opening,

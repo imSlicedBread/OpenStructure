@@ -3,8 +3,9 @@ use super::*;
 use os_core::ensure;
 use os_geometry::openings::{component_point, frame_offset, frame_thickness, pane_offset, world};
 use os_model::{
-    DoorHinge, DoorSwing, Opening, OpeningDefinition, OpeningKind, OpeningParams, OpeningType,
-    OpeningTypeParams, ResolvedOpening, WindowPanePosition,
+    AlignmentTarget, DoorHinge, DoorSwing, Opening, OpeningAlignment, OpeningAnchor,
+    OpeningDefinition, OpeningKind, OpeningParams, OpeningType, OpeningTypeParams, ResolvedOpening,
+    WindowPanePosition,
 };
 use os_render::plan::{PlanContext, PlanLine};
 
@@ -16,6 +17,55 @@ mod elevation_tests;
 #[cfg(test)]
 #[path = "opening_sill_tests.rs"]
 mod sill_tests;
+
+pub(super) fn anchor_name(anchor: OpeningAnchor) -> &'static str {
+    match anchor {
+        OpeningAnchor::Start => "Start jamb",
+        OpeningAnchor::Center => "Center",
+        OpeningAnchor::End => "End jamb",
+    }
+}
+
+pub(super) fn target_name(target: AlignmentTarget) -> &'static str {
+    match target {
+        AlignmentTarget::Opening(OpeningAnchor::Start) => "Opening start",
+        AlignmentTarget::Opening(OpeningAnchor::Center) => "Opening center",
+        AlignmentTarget::Opening(OpeningAnchor::End) => "Opening end",
+        AlignmentTarget::Grid => "Grid axis",
+        AlignmentTarget::WallAxis => "Wall centerline",
+        AlignmentTarget::LeftFace => "Left wall face",
+        AlignmentTarget::RightFace => "Right wall face",
+    }
+}
+
+pub(super) fn alignment_label(model: &Model, rule: OpeningAlignment) -> String {
+    let id = rule.reference;
+    let name = match rule.target {
+        AlignmentTarget::Opening(_) => {
+            let p = &model.openings[&id].parameters;
+            format!(
+                "{} on {}",
+                model.opening_mark(id).unwrap_or(&p.name),
+                model.walls[&p.host].parameters.name
+            )
+        }
+        AlignmentTarget::Grid => model.grids[&id].parameters.name.clone(),
+        _ => model.walls[&id].parameters.name.clone(),
+    };
+    let name = match rule.target {
+        AlignmentTarget::Grid => name,
+        _ => {
+            let host = model.openings.get(&id).map_or(id, |o| o.parameters.host);
+            let level = model.walls[&host].parameters.level;
+            format!("{name} · {}", model.levels[&level].parameters.name)
+        }
+    };
+    format!(
+        "{} aligned to {} · {name}",
+        anchor_name(rule.anchor),
+        target_name(rule.target)
+    )
+}
 
 pub(super) fn has_openings(model: &Model, host: Id) -> bool {
     model.openings.values().any(|o| o.parameters.host == host)
@@ -103,15 +153,19 @@ fn unphased_host_mesh_omits_temporally_disjoint_alternatives_and_rejects_live_co
 }
 
 /// Validate and derive a disposable endpoint-resize candidate for every hosted
-/// opening. Stored offsets remain relative to the wall Start; the complete
-/// opening set must still fit and satisfy its constraints after the host edit.
+/// opening, including followers on other walls. Only derived locks move jambs.
 pub(super) fn endpoint_resize_preview(
     model: &Model,
     wall_id: Id,
     parameters: &os_model::WallParams,
     context: PlanContext,
 ) -> Result<Vec<PlanLine>> {
-    if !has_openings(model, wall_id) {
+    if !has_openings(model, wall_id)
+        && !model
+            .opening_clearances
+            .values()
+            .any(|lock| lock.alignment() == Some(wall_id))
+    {
         return Ok(Vec::new());
     }
     let mut candidate = model.clone();
@@ -126,6 +180,25 @@ pub(super) fn endpoint_resize_preview(
         parameters.material = wall.parameters.material;
     }
     wall.parameters = parameters;
+    let moved = candidate.settle_opening_clearances(model)?;
+    let mut affected_hosts = std::collections::BTreeSet::from([wall_id]);
+    for &id in &moved {
+        affected_hosts.insert(candidate.openings[&id].parameters.host);
+        // Endpoint gestures retain the original offset for a fixed end lock.
+        ensure(
+            matches!(
+                candidate.opening_clearances[&id].end,
+                os_model::ClearanceEnd::Equal
+                    | os_model::ClearanceEnd::EqualGaps(_)
+                    | os_model::ClearanceEnd::AlignedTo(_)
+                    | os_model::ClearanceEnd::Align(_)
+            ) || (candidate.openings[&id].parameters.offset
+                - model.openings[&id].parameters.offset)
+                .abs()
+                <= 1e-8,
+            "Endpoint resize conflicts with an opening clearance lock",
+        )?;
+    }
     candidate.validate()?;
     let settings = candidate
         .views
@@ -139,29 +212,30 @@ pub(super) fn endpoint_resize_preview(
 
     // A valid model is not sufficient: preflight the host cut and every panel
     // mesh so commit and the transient symbols agree about geometric support.
-    validate_host_mesh(&candidate, wall_id)?;
     let (physical, diagnostics) =
         crate::viewport::physical_wall_membership(&candidate, target_phase);
     if let Some(message) = diagnostics.into_iter().next() {
         return Err(Error::Invalid(message));
     }
-    if physical.contains(&wall_id) {
-        os_geometry::walls::NativeWall::from_model_scoped(&candidate, wall_id, &physical)?
-            .mesh()?;
-    }
-    let resolved_wall = candidate.resolve_wall(wall_id)?;
-    let elevation = candidate.levels[&resolved_wall.parameters.level]
-        .parameters
-        .elevation;
-    let wall_status = candidate.phase_status(wall_id, target_phase)?;
-    let opening_ids: Vec<_> = candidate
-        .openings
-        .values()
-        .filter(|opening| opening.parameters.host == wall_id)
-        .map(|opening| opening.id())
-        .collect();
     let mut lines = Vec::new();
-    for id in opening_ids {
+    for &host in &affected_hosts {
+        validate_host_mesh(&candidate, host)?;
+        if physical.contains(&host) {
+            os_geometry::walls::NativeWall::from_model_scoped(&candidate, host, &physical)?
+                .mesh()?;
+        }
+    }
+    for instance in candidate.openings.values() {
+        let id = instance.id();
+        let host = instance.parameters.host;
+        if host != wall_id && !moved.contains(&id) {
+            continue;
+        }
+        let resolved_wall = candidate.resolve_wall(host)?;
+        let elevation = candidate.levels[&resolved_wall.parameters.level]
+            .parameters
+            .elevation;
+        let wall_status = candidate.phase_status(host, target_phase)?;
         panel_mesh(&candidate, id)?;
         let opening = candidate.resolve_opening(&candidate.openings[&id].parameters)?;
         let status = candidate.phase_status(id, target_phase)?;
@@ -187,23 +261,6 @@ pub(super) fn endpoint_resize_preview(
 }
 
 const SWING_SEGMENTS: usize = 16;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OpeningAnchor {
-    Center,
-    Start,
-    End,
-}
-
-impl OpeningAnchor {
-    fn fraction(self) -> f64 {
-        match self {
-            Self::Center => 0.5,
-            Self::Start => 0.0,
-            Self::End => 1.0,
-        }
-    }
-}
 
 /// A selected instance and the exact plan snapshot in which Rehost began.
 pub(super) struct OpeningRehost {
@@ -331,8 +388,7 @@ impl OpeningRehost {
             .parameters = parameters.clone();
         model.settle_opening_clearances(current)?;
         model.validate()?;
-        let preview =
-            opening_edit_preview(&model, self.id, &[self.original.host, host], self.context)?;
+        let preview = dependent_opening_preview(current, &model, self.id, self.context)?;
         Ok((parameters, preview))
     }
 }
@@ -355,6 +411,34 @@ pub(super) struct OpeningMove {
     width: f64,
     original_width: f64,
     moved: bool,
+}
+
+pub(super) fn locked_center(
+    lock: Option<&os_model::OpeningClearance>,
+    length: f64,
+    offset: f64,
+    width: f64,
+) -> Option<f64> {
+    let lock = lock?;
+    if lock.end == os_model::ClearanceEnd::Equal {
+        return Some(length * 0.5);
+    }
+    (lock.alignment_rule()?.anchor == OpeningAnchor::Center).then_some(offset + width * 0.5)
+}
+
+/// Mirror a dragged jamb about the station controlled by the lock.
+pub(super) fn centered_width(center: f64, target: f64, start: bool) -> Result<f64> {
+    let width = 2.
+        * if start {
+            center - target
+        } else {
+            target - center
+        };
+    ensure(
+        width.is_finite() && width > 0.,
+        "A jamb cannot cross the locked center",
+    )?;
+    Ok(width)
 }
 
 impl OpeningMove {
@@ -416,8 +500,24 @@ impl OpeningMove {
             .world_to_plane(world(wall, target, 0.0))?;
         let snapped = host_axis_snap(editor, self, drawing, query, projected)?;
         let target = station(self.context.basis.plane_to_world(snapped)?);
+        let lock = editor.document.model().opening_clearances.get(&self.id);
         if self.handle == OpeningAnchor::Center {
             self.offset = target - self.original_width * 0.5;
+        } else if let Some(member) = lock.and_then(|c| c.gap_member()) {
+            let start = self.handle == OpeningAnchor::Start;
+            self.width =
+                member.resized_width(self.original.offset, self.original_width, target, start)?;
+            self.offset = if start { target } else { target - self.width };
+            return Ok(());
+        } else if let Some(center) = locked_center(
+            lock,
+            wall.length(),
+            self.original.offset,
+            self.original_width,
+        ) {
+            self.width = centered_width(center, target, self.handle == OpeningAnchor::Start)?;
+            self.offset = center - self.width * 0.5;
+            return Ok(());
         } else if self.handle == OpeningAnchor::Start {
             self.offset = target;
             self.width = self.original.offset + self.original_width - target;
@@ -427,11 +527,12 @@ impl OpeningMove {
         // A jamb grip authors width. The persistent endpoint owns the resulting
         // offset; a center grip remains an explicit move and must conflict.
         if self.handle != OpeningAnchor::Center
-            && editor
-                .document
-                .model()
-                .opening_clearances
-                .contains_key(&self.id)
+            && lock.is_some_and(|c| {
+                matches!(
+                    c.end,
+                    os_model::ClearanceEnd::Start | os_model::ClearanceEnd::End
+                )
+            })
         {
             self.offset = self.original.offset;
         }
@@ -439,6 +540,22 @@ impl OpeningMove {
     }
 
     fn candidate(&self, editor: &Editor) -> Result<Model> {
+        if self.moved && self.handle != OpeningAnchor::Center {
+            ensure(
+                editor
+                    .document
+                    .model()
+                    .opening_clearances
+                    .get(&self.id)
+                    .and_then(|lock| lock.alignment_rule())
+                    .is_none_or(|rule| rule.anchor != self.handle),
+                "Unlock alignment before moving the aligned jamb",
+            )?;
+        }
+        ensure(
+            self.offset.is_finite() && self.width.is_finite(),
+            "Invalid opening drag",
+        )?;
         let mut model = editor.document.model().clone();
         let opening = model
             .openings
@@ -452,7 +569,7 @@ impl OpeningMove {
 
     pub fn preview(&self, editor: &Editor) -> Result<os_render::plan::PlanDrawing> {
         let model = self.candidate(editor)?;
-        opening_edit_preview(&model, self.id, &[self.original.host], self.context)
+        dependent_opening_preview(editor.document.model(), &model, self.id, self.context)
     }
 
     pub fn host(&self) -> Id {
@@ -490,6 +607,43 @@ impl OpeningMove {
     }
 }
 
+/// Repaint solved neighbors too. The canvas restores only symbols visible in
+/// the original view, so phase and category exclusions still apply.
+pub(super) fn dependent_opening_preview(
+    before: &Model,
+    candidate: &Model,
+    id: Id,
+    context: PlanContext,
+) -> Result<os_render::plan::PlanDrawing> {
+    let mut ids = vec![id];
+    let mut hosts = std::collections::BTreeSet::from([candidate.openings[&id].parameters.host]);
+    if let Some(original) = before.openings.get(&id) {
+        hosts.insert(original.parameters.host);
+    }
+    for &other in candidate.opening_clearances.keys() {
+        let opening = &candidate.openings[&other].parameters;
+        if other != id
+            && before
+                .openings
+                .get(&other)
+                .is_some_and(|old| old.parameters.offset != opening.offset)
+        {
+            panel_mesh(candidate, other)?;
+            ids.push(other);
+            hosts.insert(opening.host);
+        }
+    }
+    for &host in &hosts {
+        validate_host_mesh(candidate, host)?;
+    }
+    opening_batch_preview(
+        candidate,
+        &ids,
+        &hosts.into_iter().collect::<Vec<_>>(),
+        context,
+    )
+}
+
 /// Derive replacement host graphics and the selected symbol from a disposable model.
 pub(super) fn opening_edit_preview(
     model: &Model,
@@ -506,10 +660,27 @@ pub(super) fn opening_batch_preview(
     hosts: &[Id],
     context: PlanContext,
 ) -> Result<os_render::plan::PlanDrawing> {
+    let phase = model.views[&context.view_id]
+        .parameters
+        .plan
+        .and_then(|settings| settings.target_phase)
+        .or_else(|| model.latest_phase())
+        .ok_or_else(|| Error::Invalid("Plan phase missing".into()))?;
+    let (physical, diagnostics) = crate::viewport::physical_wall_membership(model, phase);
+    if let Some(error) = diagnostics.into_iter().next() {
+        return Err(Error::Invalid(error));
+    }
     let mut host_cells = std::collections::BTreeMap::new();
     let mut host_seams = std::collections::BTreeMap::new();
     for &host in hosts {
-        let wall = os_geometry::walls::NativeWall::from_model(model, host)?;
+        // A visible demolition host has an outline, but no physical apertures.
+        let mut members = &physical;
+        let ghost_scope;
+        if !physical.contains(&host) {
+            ghost_scope = std::collections::BTreeSet::from([host]);
+            members = &ghost_scope;
+        }
+        let wall = os_geometry::walls::NativeWall::from_model_scoped(model, host, members)?;
         let mut cells = Vec::new();
         for (layer, footprints) in
             wall.layer_plan_footprints(context.range, context.basis, context.crop)?
@@ -520,6 +691,7 @@ pub(super) fn opening_batch_preview(
             };
             cells.extend(footprints.into_iter().map(|footprint| (surface, footprint)));
         }
+        host_cells.insert(host, cells);
         let seams = wall
             .seams()
             .into_iter()
@@ -530,17 +702,14 @@ pub(super) fn opening_batch_preview(
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
-        host_cells.insert(host, cells);
         host_seams.insert(host, seams);
     }
     let mut lines = std::collections::BTreeMap::new();
     for &id in ids {
-        let resolved = model.resolve_opening(&model.openings[&id].parameters)?;
-        let wall = os_geometry::walls::NativeWall::from_model(model, resolved.host)?;
-        lines.insert(
-            id,
-            plan_symbol(id, &resolved, &wall.parameters, wall.elevation, context)?,
-        );
+        let p = model.resolve_opening(&model.openings[&id].parameters)?;
+        let wall = model.resolve_wall(p.host)?.parameters;
+        let elevation = model.levels[&wall.level].parameters.elevation;
+        lines.insert(id, plan_symbol(id, &p, &wall, elevation, context)?);
     }
     os_render::plan::PlanDrawing::from_layered_footprints(context, &host_cells, ids.to_vec())?
         .without_wall_seams(&host_seams)?
@@ -808,11 +977,14 @@ fn flip_rects(
         camera,
         canvas,
     )?;
-    if matches!(
-        model.resolve_wall(resolved.host).ok()?.parameters.path,
-        os_model::WallPath::CircularArc { .. }
-    ) {
-        let center = opening_grip(
+    let curved = !model
+        .resolve_wall(resolved.host)
+        .ok()?
+        .parameters
+        .path
+        .is_straight();
+    let center = if curved {
+        opening_grip(
             editor,
             id,
             None,
@@ -820,69 +992,46 @@ fn flip_rects(
             context,
             camera,
             canvas,
-        )?;
-        return arc_flip_rects(&resolved, [start, center, end], canvas);
-    }
-    let center = start.lerp(end, 0.5);
-    let row = egui::pos2(center.x, start.y.min(end.y) - 30.0);
-    let mut controls = if resolved.kind == OpeningKind::Window {
-        if DoorFlip::Pane.available(&resolved) {
-            vec![(
-                DoorFlip::Pane,
-                egui::Rect::from_center_size(row, egui::vec2(58.0, 24.0)),
-            )]
-        } else {
-            vec![]
-        }
+        )?
     } else {
-        vec![
-            (
-                DoorFlip::Hinge,
-                egui::Rect::from_center_size(row + egui::vec2(-32.0, 0.0), egui::vec2(58.0, 24.0)),
-            ),
-            (
-                DoorFlip::Swing,
-                egui::Rect::from_center_size(row + egui::vec2(32.0, 0.0), egui::vec2(58.0, 24.0)),
-            ),
-        ]
+        start.lerp(end, 0.5)
     };
-    if DoorFlip::Lite.available(&resolved) {
-        let position = if controls.is_empty() {
-            row
-        } else {
-            row + egui::vec2(0.0, -28.0)
-        };
-        controls.push((
-            DoorFlip::Lite,
-            egui::Rect::from_center_size(position, egui::vec2(68.0, 24.0)),
-        ));
-    }
-    (controls
-        .windows(2)
-        .all(|pair| !pair[0].1.intersects(pair[1].1))
-        && controls.iter().all(|(_, rect)| {
-            canvas.contains_rect(rect.expand(4.0))
-                && [start, center, end].iter().all(|p| {
-                    !rect
-                        .expand(4.0)
-                        .intersects(egui::Rect::from_center_size(*p, egui::vec2(20.0, 20.0)))
-                })
-        }))
-    .then_some(controls)
-}
-
-fn arc_flip_rects(
-    resolved: &ResolvedOpening,
-    anchors: [egui::Pos2; 3],
-    canvas: egui::Rect,
-) -> Option<Vec<(DoorFlip, egui::Rect)>> {
-    let [start, center, end] = anchors;
-    // Use the analytic center grip and clear every anchor, including the arc's
-    // bulge. Rows and padding are logical pixels, independent of display scale.
+    let anchors = [start, center, end];
+    let resolved = &resolved;
+    let size = [f64::from(canvas.width()), f64::from(canvas.height())];
+    // Use the painted badge bounds. Move the whole row just far enough
+    // to leave the tag clickable, including a second lite control.
+    let badges = drawing
+        .opening_tags(context)
+        .ok()?
+        .iter()
+        .map(|tag| tag.bounds(context, camera, size))
+        .chain(
+            drawing
+                .room_tags(context)
+                .ok()?
+                .iter()
+                .map(|tag| tag.bounds(context, camera, size)),
+        )
+        .filter_map(|bounds| {
+            let [a, b] = bounds.ok()??;
+            let rect = egui::Rect::from_min_max(
+                canvas.min + egui::vec2(a.x as f32, a.y as f32),
+                canvas.min + egui::vec2(b.x as f32, b.y as f32),
+            );
+            (rect.intersects(canvas)
+                && rect.left() <= center.x + 65.
+                && rect.right() >= center.x - 65.)
+                .then_some(rect.expand(3.))
+        });
+    let mut try_below = curved;
     for (y, outward) in [
         (start.y.min(center.y).min(end.y) - 30.0, -1.0),
         (start.y.max(center.y).max(end.y) + 30.0, 1.0),
     ] {
+        if outward > 0. && !try_below {
+            break;
+        }
         let row = egui::pos2(center.x, y);
         let mut controls = if resolved.kind == OpeningKind::Window {
             if DoorFlip::Pane.available(resolved) {
@@ -933,7 +1082,41 @@ fn arc_flip_rects(
                         .intersects(egui::Rect::from_center_size(*p, egui::vec2(20.0, 20.0)))
                 })
         }) {
-            return Some(controls);
+            // Limit displacement and retries in crowded drawings. Preserve
+            // the same screen rectangles for picking and temporary dimensions.
+            let mut distance = 0.;
+            for _ in 0..=3 {
+                let mut step = 0_f32;
+                for badge in badges.clone() {
+                    for (_, rect) in &controls {
+                        if badge.intersects(*rect) {
+                            let overlap = if outward < 0. {
+                                rect.bottom() - badge.top()
+                            } else {
+                                badge.bottom() - rect.top()
+                            };
+                            step = step.max(overlap + 1.);
+                        }
+                    }
+                }
+                if step == 0. {
+                    return Some(controls);
+                }
+                try_below = true;
+                distance += step;
+                if distance > 84. {
+                    break;
+                }
+                for (_, rect) in &mut controls {
+                    *rect = rect.translate(egui::vec2(0., outward * step));
+                }
+                if !controls
+                    .iter()
+                    .all(|(_, rect)| canvas.contains_rect(rect.expand(4.)))
+                {
+                    break;
+                }
+            }
         }
     }
     None
@@ -1169,6 +1352,7 @@ pub(super) fn move_input(
         && response.contains_pointer()
         && ctx.input(|i| i.pointer.primary_pressed())
         && let Some(id) = selected
+        && !editor.document.model().is_pinned(id)
         && drawing
             .provider_lines(context)
             .is_ok_and(|lines| lines.iter().any(|l| l.entity == id))
@@ -1253,7 +1437,7 @@ pub(super) fn paint_move_grip(
     allow: bool,
     error: Option<&str>,
 ) {
-    if !allow {
+    if !allow || selected.is_some_and(|id| editor.document.model().is_pinned(id)) {
         return;
     }
     if let Some(id) = selected
@@ -1315,8 +1499,13 @@ pub(super) fn paint_move_grip(
                 .hover_pos()
                 .is_some_and(|p| p.distance(pos) <= 10.0);
             let active = draft.is_some_and(|d| d.handle == handle);
+            let lock = editor.document.model().opening_clearances.get(&id);
+            let alignment = lock.and_then(|l| l.alignment_rule());
+            let pinned = alignment.is_some_and(|rule| rule.anchor == handle);
             let color = if error.is_some() {
                 theme::ERROR
+            } else if pinned {
+                theme::MUTED
             } else {
                 theme::ACCENT
             };
@@ -1335,11 +1524,26 @@ pub(super) fn paint_move_grip(
                 egui::Stroke::new(2.0, color),
             ));
             if active || hovered {
-                response.ctx.set_cursor_icon(cursor);
+                response.ctx.set_cursor_icon(if pinned {
+                    egui::CursorIcon::NotAllowed
+                } else {
+                    cursor
+                });
+                let hint = if pinned {
+                    "Aligned jamb · unlock in Edit opening"
+                } else if alignment.is_some_and(|rule| rule.anchor == OpeningAnchor::Center)
+                    || lock == Some(&os_model::OpeningClearance::EQUAL)
+                {
+                    "Resize opening · center fixed"
+                } else if lock.is_some_and(|l| l.gap_member().is_some()) {
+                    "Resize opening · keep equal gaps"
+                } else {
+                    "Resize opening · opposite jamb fixed"
+                };
                 painter.text(
                     pos + egui::vec2(0.0, -14.0),
                     egui::Align2::CENTER_BOTTOM,
-                    "Resize opening · opposite jamb fixed",
+                    hint,
                     egui::FontId::proportional(12.0),
                     theme::TEXT,
                 );
@@ -2036,6 +2240,21 @@ impl OpeningDraft {
     fn parameters(&self) -> Result<OpeningParams> {
         let mut values = [0.0; 4];
         for (i, text) in self.values.iter().enumerate() {
+            if i == 0
+                && matches!(
+                    self.clearance_end,
+                    Some(
+                        os_model::ClearanceEnd::Equal
+                            | os_model::ClearanceEnd::EqualGaps(_)
+                            | os_model::ClearanceEnd::AlignedTo(_)
+                            | os_model::ClearanceEnd::Align(_)
+                    )
+                )
+            {
+                // The solver owns the offset while the field is disabled.
+                values[i] = self.params.offset;
+                continue;
+            }
             if self.type_id.is_some()
                 && !match i {
                     0 => true,
@@ -2045,9 +2264,7 @@ impl OpeningDraft {
             {
                 continue;
             }
-            values[i] = text
-                .trim()
-                .parse()
+            values[i] = crate::length_input::metres(text)
                 .map_err(|_| Error::Invalid(format!("{} needs a number", LABELS[i])))?;
         }
         let mut p = self.params.clone();
@@ -2116,9 +2333,22 @@ impl OpeningDraft {
     fn clearance(&self) -> Result<Option<os_model::OpeningClearance>> {
         self.clearance_end
             .map(|end| {
-                let distance = self.clearance_value.trim().parse::<f64>().map_err(|_| {
-                    Error::Invalid("Clearance needs a finite number of metres".into())
-                })?;
+                if let os_model::ClearanceEnd::Align(rule) = end {
+                    return Ok(rule.clearance());
+                }
+                if let os_model::ClearanceEnd::AlignedTo(reference) = end {
+                    return Ok(os_model::OpeningClearance::aligned_to(reference));
+                }
+                if let os_model::ClearanceEnd::EqualGaps(member) = end {
+                    return Ok(member.clearance());
+                }
+                if end == os_model::ClearanceEnd::Equal {
+                    return Ok(os_model::OpeningClearance::EQUAL);
+                }
+                let distance =
+                    crate::length_input::metres(&self.clearance_value).map_err(|_| {
+                        Error::Invalid("Clearance needs a finite number of metres".into())
+                    })?;
                 ensure(
                     distance.is_finite() && distance >= 0.,
                     "Clearance must be finite and nonnegative",
@@ -2184,6 +2414,9 @@ impl OpeningDraft {
         if let Some(lock) = self.clearance()? {
             model.opening_clearances.insert(self.id, lock);
         } else {
+            for id in model.gap_members(self.id) {
+                model.opening_clearances.remove(&id);
+            }
             model.opening_clearances.remove(&self.id);
         }
         model.settle_opening_clearances(editor.document.model())?;
@@ -2235,19 +2468,28 @@ impl OpeningDraft {
             editor.command("Delete opening", Command::RemoveOpening(self.id))?;
         } else if self.editing {
             self.preview(editor, view, selected)?;
-            editor.document.execute(
-                "Edit opening",
-                vec![
-                    Command::UpdateOpening {
-                        id: self.id,
-                        parameters: self.parameters()?,
-                    },
-                    Command::SetOpeningClearance {
-                        id: self.id,
-                        clearance: self.clearance()?,
-                    },
-                ],
-            )?;
+            let clearance = self.clearance()?;
+            let mut commands = vec![
+                Command::UpdateOpening {
+                    id: self.id,
+                    parameters: self.parameters()?,
+                },
+                Command::SetOpeningClearance {
+                    id: self.id,
+                    clearance,
+                },
+            ];
+            if clearance.is_none() {
+                for id in editor.document.model().gap_members(self.id) {
+                    if id != self.id {
+                        commands.push(Command::SetOpeningClearance {
+                            id,
+                            clearance: None,
+                        });
+                    }
+                }
+            }
+            editor.document.execute("Edit opening", commands)?;
             editor.regenerate()?;
         } else {
             self.preview(editor, view, selected)?;
@@ -2459,10 +2701,10 @@ impl DesktopApp {
                                 && self.selected.is_some_and(|id| {
                                     self.editor.document.model().openings.contains_key(&id)
                                 }),
-                            egui::Button::new("Align opening center"),
+                            egui::Button::new("Align opening"),
                         )
                         .on_hover_text(
-                            "Project this opening center onto another native wall centerline",
+                            "Align a jamb or center with another opening, a grid or a straight wall",
                         )
                         .clicked()
                     {
@@ -2525,7 +2767,15 @@ impl DesktopApp {
                 egui::Grid::new("opening_fields").num_columns(2).show(ui, |ui| {
                     ui.label("Name"); ui.add(egui::TextEdit::singleline(&mut draft.params.name).char_limit(256).desired_width(170.0)); ui.end_row();
                     ui.label(LABELS[0]);
-                    ui.add_enabled(draft.clearance_end.is_none(), egui::TextEdit::singleline(&mut draft.values[0]).char_limit(64).desired_width(170.0));
+                    if matches!(draft.clearance_end, Some(os_model::ClearanceEnd::AlignedTo(_) | os_model::ClearanceEnd::Align(_))) {
+                        ui.label("Set by alignment");
+                    } else if matches!(draft.clearance_end, Some(os_model::ClearanceEnd::EqualGaps(_))) {
+                        ui.label("Set by equal spacing");
+                    } else if draft.clearance_end == Some(os_model::ClearanceEnd::Equal) {
+                        ui.label("Set by equal end gaps");
+                    } else {
+                        ui.add_enabled(draft.clearance_end.is_none(), egui::TextEdit::singleline(&mut draft.values[0]).char_limit(64).desired_width(170.0));
+                    }
                     ui.end_row();
                     match self.editor.document.model().resolve_opening(&draft.params) {
                         Ok(resolved) if resolved.type_id.is_some() => {
@@ -2545,7 +2795,7 @@ impl DesktopApp {
                                     ui.add_enabled(draft.dimension_overrides[index - 1],
                                         egui::TextEdit::singleline(&mut draft.values[index]).char_limit(64).desired_width(170.0));
                                     let effective = if draft.dimension_overrides[index - 1] {
-                                        draft.values[index].trim().parse::<f64>().ok()
+                                        crate::length_input::metres(&draft.values[index]).ok()
                                     } else { Some(default) };
                                     ui.label(effective.map_or_else(|| "Invalid value".into(), |v| format!("Effective {label}: {v:.3} m · default {default:.3} m")));
                                     if ui.button(format!("Reset {label} to type default")).clicked() {
@@ -2599,7 +2849,7 @@ impl DesktopApp {
                                     egui::TextEdit::singleline(&mut draft.values[3]).char_limit(64).desired_width(170.0));
                                 ui.end_row();
                                 ui.label("Effective sill");
-                                let effective = if draft.override_sill { draft.values[3].parse::<f64>().ok() } else { Some(default_sill) };
+                                let effective = if draft.override_sill { crate::length_input::metres(&draft.values[3]).ok() } else { Some(default_sill) };
                                 ui.label(effective.map_or_else(|| "Invalid value".into(), |v| format!("{v:.3} m (type default {default_sill:.3} m)")));
                                 ui.end_row();
                                 if ui.button("Reset sill to type default").clicked() {
@@ -2644,12 +2894,30 @@ impl DesktopApp {
                 });
                 if draft.editing {
                     ui.group(|ui| {
+                        let model = self.editor.document.model();
+                        if let Some(rule) = model.opening_clearances.get(&draft.id).and_then(|lock| lock.alignment_rule()) {
+                            ui.label(alignment_label(model, rule));
+                            let mut release = draft.clearance_end.is_none();
+                            if ui.checkbox(&mut release, "Unlock alignment").changed() {
+                                draft.clearance_end = (!release).then_some(rule.clearance().end);
+                            }
+                            return;
+                        }
+                        if let Some(member) = model.opening_clearances.get(&draft.id).and_then(|lock| lock.gap_member()) {
+                            ui.label(format!("EQ · {} equal clear gaps", member.count + 1));
+                            let mut release = draft.clearance_end.is_none();
+                            if ui.checkbox(&mut release, format!("Release equal spacing for {} opening(s)", member.count)).changed() {
+                                draft.clearance_end = (!release).then_some(os_model::ClearanceEnd::EqualGaps(member));
+                            }
+                            return;
+                        }
                         ui.label("Host-end clearance");
                         let previous = draft.clearance_end;
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut draft.clearance_end, None, "Unlocked");
                             ui.selectable_value(&mut draft.clearance_end, Some(os_model::ClearanceEnd::Start), "Lock Start");
                             ui.selectable_value(&mut draft.clearance_end, Some(os_model::ClearanceEnd::End), "Lock End");
+                            ui.selectable_value(&mut draft.clearance_end, Some(os_model::ClearanceEnd::Equal), "Keep centered");
                         });
                         if previous != draft.clearance_end
                             && let Some(end) = draft.clearance_end
@@ -2659,9 +2927,17 @@ impl DesktopApp {
                             draft.clearance_value = match end {
                                 os_model::ClearanceEnd::Start => resolved.offset,
                                 os_model::ClearanceEnd::End => host.length() - resolved.width - resolved.offset,
+                                os_model::ClearanceEnd::Equal | os_model::ClearanceEnd::EqualGaps(_) | os_model::ClearanceEnd::AlignedTo(_) | os_model::ClearanceEnd::Align(_) => 0.,
                             }.to_string();
                         }
-                        if draft.clearance_end.is_some() {
+                        if draft.clearance_end == Some(os_model::ClearanceEnd::Equal) {
+                            if let Ok(parameters) = draft.parameters()
+                                && let Ok(resolved) = self.editor.document.model().resolve_opening(&parameters)
+                                && let Ok(gap) = os_model::OpeningClearance::EQUAL.offset(host.length(), resolved.width)
+                            {
+                                ui.label(format!("EQ · {gap:.3} m clear at each wall end"));
+                            }
+                        } else if draft.clearance_end.is_some() {
                             ui.label("Centerline clearance (m)");
                             ui.add(egui::TextEdit::singleline(&mut draft.clearance_value).char_limit(64).desired_width(170.0));
                         }
@@ -2832,6 +3108,140 @@ mod tests {
         e.redo().unwrap();
         assert_eq!(e.document.model(), &after);
     }
+    #[test]
+    fn equal_gaps_single_member_properties_release_series_atomically() {
+        let mut editor = Editor::new().unwrap();
+        let level = *editor.document.model().levels.keys().next().unwrap();
+        let view = Some(editor.create_floor_plan("Plan", level).unwrap());
+        let mut parameters = default_wall(level);
+        parameters.path = os_model::WallPath::Straight {
+            start: Point2::default(),
+            end: Point2::new(8., 0.),
+        };
+        let wall = os_model::Wall::new(os_walls::WALL_TYPE, parameters);
+        let host = Some(wall.id());
+        editor.command("Host", Command::AddWall(wall)).unwrap();
+        let ids = [1., 3., 5.].map(|offset| {
+            let mut new =
+                OpeningDraft::begin(&editor, view, host, Some(OpeningKind::Door), None).unwrap();
+            new.values[0] = offset.to_string();
+            new.apply(&mut editor, view, host, false).unwrap()
+        });
+        let locks = editor
+            .document
+            .model()
+            .equal_gap_locks(&ids.into(), os_model::GapExtent::WallEnds)
+            .unwrap();
+        editor
+            .document
+            .execute(
+                "Space",
+                locks
+                    .into_iter()
+                    .map(|(id, lock)| Command::SetOpeningClearance {
+                        id,
+                        clearance: Some(lock),
+                    })
+                    .collect(),
+            )
+            .unwrap();
+        editor.regenerate().unwrap();
+        let before = editor.document.model().clone();
+        let mut edit = OpeningDraft::begin(&editor, view, Some(ids[1]), None, None).unwrap();
+        edit.clearance_end = None;
+        edit.preview(&editor, view, Some(ids[1])).unwrap();
+        assert_eq!(editor.document.model(), &before);
+        edit.apply(&mut editor, view, Some(ids[1]), false).unwrap();
+        assert!(editor.document.model().opening_clearances.is_empty());
+        assert_eq!(editor.document.model().openings, before.openings);
+        assert!(editor.document.undo());
+        assert_eq!(editor.document.model(), &before);
+    }
+
+    #[test]
+    fn aligned_opening_properties_preserve_and_release_without_repositioning() {
+        let mut editor = Editor::new().unwrap();
+        let level = *editor.document.model().levels.keys().next().unwrap();
+        let view = Some(editor.create_floor_plan("Plan", level).unwrap());
+        let [reference, id] =
+            [(OpeningKind::Door, 0.), (OpeningKind::Window, 4.)].map(|(kind, y)| {
+                let mut parameters = default_wall(level);
+                parameters.path = os_model::WallPath::Straight {
+                    start: Point2::new(0., y),
+                    end: Point2::new(8., y),
+                };
+                let wall = os_model::Wall::new(os_walls::WALL_TYPE, parameters);
+                let host = Some(wall.id());
+                editor.command("Host", Command::AddWall(wall)).unwrap();
+                let new = OpeningDraft::begin(&editor, view, host, Some(kind), None).unwrap();
+                new.apply(&mut editor, view, host, false).unwrap()
+            });
+        editor
+            .command(
+                "Align",
+                Command::SetOpeningClearance {
+                    id,
+                    clearance: Some(os_model::OpeningClearance::aligned_to(reference)),
+                },
+            )
+            .unwrap();
+        let before = editor.document.model().clone();
+        let mut edit = OpeningDraft::begin(&editor, view, Some(id), None, None).unwrap();
+        edit.clearance_value = "unused".into();
+        edit.values[0] = "disabled".into();
+        edit.preview(&editor, view, Some(id)).unwrap();
+        assert_eq!(
+            edit.clearance().unwrap(),
+            Some(before.opening_clearances[&id])
+        );
+        let mut release = OpeningDraft::begin(&editor, view, Some(id), None, None).unwrap();
+        release.clearance_end = None;
+        release.apply(&mut editor, view, Some(id), false).unwrap();
+        assert_eq!(editor.document.model().openings, before.openings);
+        assert!(editor.document.model().opening_clearances.is_empty());
+        assert!(editor.document.undo());
+        assert_eq!(editor.document.model(), &before);
+    }
+
+    #[test]
+    fn equal_clearance_properties_preview_apply_and_unlock() {
+        for kind in [OpeningKind::Door, OpeningKind::Window] {
+            let mut editor = Editor::new().unwrap();
+            let level = *editor.document.model().levels.keys().next().unwrap();
+            let view = Some(editor.create_floor_plan("Plan", level).unwrap());
+            let wall = os_model::Wall::new(os_walls::WALL_TYPE, default_wall(level));
+            let host = Some(wall.id());
+            editor.command("Host", Command::AddWall(wall)).unwrap();
+            let new = OpeningDraft::begin(&editor, view, host, Some(kind), None).unwrap();
+            let id = new.apply(&mut editor, view, host, false).unwrap();
+            let before = editor.document.model().clone();
+            let mut draft = OpeningDraft::begin(&editor, view, Some(id), None, None).unwrap();
+            draft.clearance_end = Some(os_model::ClearanceEnd::Equal);
+            draft.clearance_value = "unused".into();
+            draft.values[0] = "unfinished offset".into();
+            draft.preview(&editor, view, Some(id)).unwrap();
+            assert_eq!(editor.document.model(), &before);
+            draft.apply(&mut editor, view, Some(id), false).unwrap();
+            let centered = editor.document.model().clone();
+            let p = centered
+                .resolve_opening(&centered.openings[&id].parameters)
+                .unwrap();
+            assert!(
+                (p.offset * 2. + p.width - centered.walls[&p.host].parameters.length()).abs()
+                    < 1e-9
+            );
+            assert_eq!(
+                centered.opening_clearances[&id],
+                os_model::OpeningClearance::EQUAL
+            );
+            let mut edit = OpeningDraft::begin(&editor, view, Some(id), None, None).unwrap();
+            edit.clearance_end = None;
+            edit.apply(&mut editor, view, Some(id), false).unwrap();
+            assert_eq!(editor.document.model().openings, centered.openings);
+            assert!(!editor.document.model().opening_clearances.contains_key(&id));
+        }
+    }
+
     #[test]
     fn opening_state_disposable_preview_atomic_apply_history_and_stale() {
         for (kind, operation, value) in [

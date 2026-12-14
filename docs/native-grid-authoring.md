@@ -30,6 +30,16 @@ automated tests cover gesture history/reference-safe model deletion. Grid editin
 does not drive already-created wall coordinates: snapping here is acquisition,
 not a persistent alignment constraint or general solver.
 
+## Opening locks on grids
+
+In **Architecture → Align opening**, choose **Grid axis** as the target
+and check **Lock alignment**. A visible grid can drive a jamb or center
+where it crosses the opening host. Editing that grid updates linked
+openings across levels of its building. A missed or ambiguous crossing,
+collision or deletion of a referenced grid rejects the transaction.
+These checks use automated desktop and document tests. The earlier
+native inspection above covers wall snapping only.
+
 ## Independent archive assertions
 
 Read `model.json` directly from the resulting ZIP with the .NET ZIP reader;

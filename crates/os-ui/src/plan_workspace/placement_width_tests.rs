@@ -971,6 +971,73 @@ fn exact_position_rejects_opening_outside_crop_even_when_host_is_visible() {
 }
 
 #[test]
+fn display_units_placement_shows_width_and_preserves_plain_metric_input() {
+    for (size, scale) in PROFILES {
+        for kind in KINDS {
+            let mut h = Harness::new(size, scale);
+            let before = h.app.editor.document.model().clone();
+            h.text_click("Units");
+            h.frame(vec![]);
+            h.text_click("Feet and inches (1/16)");
+            h.frame(vec![]);
+            h.begin(kind);
+            enter_width(&mut h, "0.8255");
+            let at = h.width_point(5.5);
+            h.hover(at);
+            assert!(h.has_text(&format!("{kind:?} · 2'-8 1/2\" wide")));
+            assert_eq!(preview(&h, at).unwrap().unwrap().resolved.width, 0.8255);
+            assert_eq!(h.app.editor.document.model(), &before);
+        }
+    }
+}
+
+#[test]
+fn imperial_opening_width_and_locked_position_preview_commit_undo() {
+    for (size, scale) in PROFILES {
+        for kind in KINDS {
+            let mut h = Harness::new(size, scale);
+            let before = h.app.editor.document.model().clone();
+            let history = h.app.editor.document.history_stats();
+            h.begin(kind);
+            enter_width(&mut h, "2'-8 1/2\"");
+            h.text_click("Exact position");
+            h.text_click("From end");
+            enter_clearance(&mut h, "2.5 ft");
+            h.text_click("Lock clearance");
+            let at = h.width_point(5.5);
+            h.hover(at);
+            let p = preview(&h, at).unwrap().unwrap();
+            assert!(p.message.is_none(), "{:?}", p.message);
+            assert_eq!(p.resolved.width, 0.8255);
+            assert!(
+                (p.parameters.offset
+                    - (before.walls[&h.wall].parameters.length() - 0.8255 - 0.762))
+                    .abs()
+                    < 1e-12
+            );
+            assert_eq!(h.app.editor.document.model(), &before);
+            assert_eq!(h.app.editor.document.history_stats(), history);
+            h.click(at);
+            h.settle();
+            let id = h.app.selected.unwrap();
+            let after = h.app.editor.document.model().clone();
+            assert_eq!(after.openings[&id].parameters.width_override, Some(0.8255));
+            assert_eq!(after.opening_clearances[&id].distance, 0.762);
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.history(false);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &before);
+            h.app.history(true);
+            h.settle();
+            assert_eq!(h.app.editor.document.model(), &after);
+        }
+    }
+}
+
+#[test]
 fn exact_position_end_lock_is_opt_in_atomic_and_follows_width_edits() {
     use os_model::{ClearanceEnd, OpeningClearance};
 

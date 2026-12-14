@@ -1,5 +1,21 @@
 # Native wall dimensions
 
+## Dimension chains in a narrow plan
+
+On screen, a crowded chain reserves the middle measurement first, then
+places its neighbours on either side of the dimension line. Text remains
+in metres to three decimals. Each span selects the same live chain.
+The plan crop still governs label visibility. Single measurements,
+baselines, annotation-crop graphics and sheet text keep their layout.
+
+In the [Courtyard studios cutaway](native-selection-box.md), the seven
+street measurements share the entrance and window jambs. Click a lower
+label to inspect the live references. The renderer tests in
+`crates/os-render/tests/chain_labels.rs` check three widths, crop rejection,
+a centre marker and exact label hits. Spacing considers the spans of
+one chain. At extreme zoom or in crowded crops, labels may still overlap
+each other or unrelated graphics.
+
 ## Native Section dimensions (schema 69 / native API 50)
 
 Section views expose Horizontal dimension and Vertical dimension. Pick two

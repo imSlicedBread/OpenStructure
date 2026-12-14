@@ -302,6 +302,34 @@ fn groups_click_tab_marquee_member_locks_and_pan_both_dpis() {
 }
 
 #[test]
+fn wall_coordinates_duplicate_group_keeps_canvas_and_member_identity() {
+    for (size, scale) in PROFILES {
+        let (mut h, _) = setup(size, scale);
+        toolbar(&mut h, "Create group");
+        h.settle();
+        let before = h.app.editor.document.model().clone();
+        let rect = h.app.plans.canvas_rect;
+        toolbar(&mut h, "Duplicate group");
+        xy_control(&mut h, "X,Y");
+        xy_text(&mut h, "2,3");
+        xy_enter(&mut h);
+        xy_control(&mut h, "ΔXY");
+        xy_text(&mut h, "6,0");
+        assert_eq!(h.app.plans.canvas_rect, rect);
+        let draft = h.app.plans.wall_set_move.as_ref().unwrap();
+        let duplicate = draft.copied_group().unwrap();
+        let candidate = draft.candidate(Point2::new(8., 3.)).unwrap();
+        assert_eq!(h.app.editor.document.model(), &before);
+        xy_enter(&mut h);
+        h.settle();
+        assert_eq!(h.app.selected_group(), Some(duplicate), "{}", h.app.status);
+        assert_eq!(h.app.editor.document.model(), &candidate.model);
+        h.app.history(false);
+        assert_eq!(h.app.editor.document.model(), &before);
+    }
+}
+
+#[test]
 fn groups_cancel_stale_and_snap_safety_both_dpis() {
     for (size, scale) in PROFILES {
         for cause in 0..11 {
@@ -332,6 +360,9 @@ fn groups_cancel_stale_and_snap_safety_both_dpis() {
                         midpoints: false,
                         nearest: false,
                         axis_extensions: false,
+                        tangents: false,
+                        centers: false,
+                        quadrants: false,
                     },
                 )
                 .unwrap();

@@ -1,5 +1,44 @@
 # Native hosted doors and windows
 
+## Enter opening dimensions
+
+Choose [plan units](plan-wall-edit-gestures.md#choose-plan-units) to
+change door and window width, host offset and clear spacing readouts.
+For example, `0.8255` displays as `2'-8 1/2"` in feet and inches.
+
+For a door or window, enable **Exact width** and type `2'-8 1/2"`.
+Choose **Exact position → From end**, enter `2.5 ft` and enable
+**Lock clearance**. The opening is 0.8255 m wide with a 0.762 m gap
+from the far jamb to the wall end. Preview on a wall before clicking.
+Undo removes the opening and its lock together.
+
+[Feet and inches](plan-wall-edit-gestures.md#enter-feet-and-inches) also
+work in instance and type dimensions, batch size and station adjustments,
+editable spacing and array distances. Enter a plain number for metres.
+Swing angles, sliding fractions and array counts retain their existing units.
+
+## Locate an opening
+
+Press **Ctrl+F** and enter a mark to [locate a door or window](native-project-browser.md#from-a-mark-to-a-drawing).
+The opening result centers a visible symbol. If every floor plan on
+the host level hides it, the visibility review opens on that instance.
+Tag results open the owning drawing. Flip controls move clear of visible
+opening tags where space permits.
+
+Select an opening and type **BX** to [clip the surrounding wall and
+floor in 3D](native-selection-box.md#inspect-an-opening-with-its-surroundings).
+For a missing plan symbol, **Why hidden? → Selection box** works directly
+from the review.
+
+Use [Inspect in 3D](native-3d-visibility.md) to see an opening alone or
+with its wall, face either side and read the resolved dimensions. This
+also works from the review of a missing plan symbol.
+
+[Isolate a door or window](native-temporary-visibility.md#try-it-with-doors-and-windows)
+to edit it in a busy plan. For a missing symbol, **Hide/Isolate → Why hidden?**
+checks the active floor against the current drawing. To pick the missing
+symbol first, use [Reveal hidden openings](native-temporary-visibility.md#reveal-hidden-openings-on-the-plan).
+
 ## Direct linked-elevation head and sill handles
 
 Linked Elevations now offer an explicit **Move opening** button for one selected,
@@ -440,6 +479,102 @@ Implementation files for this increment (paths relative to the repository):
 This list identifies the shared-Length changes; the checkout also contains
 earlier uncommitted work in several of these files.
 
+## Equal spacing across multiple openings (schema 116)
+
+Select **2–256 doors or windows** on one straight or circular wall in a
+floor plan. The selection can mix doors and windows, typed and legacy
+instances, and different widths. In **Properties → Equal spacing…**, choose
+how to measure the span.
+
+| Choice | What moves | What stays fixed |
+| --- | --- | --- |
+| Include both wall ends | All selected openings | The two wall ends define the available length. |
+| Between outer openings | The selected openings inside the span | The first and last openings act as anchors. Select at least three openings. |
+| Release equal spacing | No geometry changes | The current positions remain when the selected series are released. |
+
+The preview shows the number and length of the equal gaps. **Apply spacing**
+saves the relationship in one undo step. Escape or a stale selection cancels
+the draft. Changes to the host length, effective widths or anchor positions
+then update the affected openings in the same transaction. An opening's
+identity, type, handing and existing tag reference remain intact. The 3D
+scene updates after commit.
+
+For example, two 1.2 m windows and a 0.9 m door occupy 3.3 m of a 9.3 m
+wall. **Include both wall ends** leaves four gaps of 1.5 m. A 1 m extension
+adds 0.25 m to each gap. On a circular wall the same measurement follows
+the signed centerline from Start to End, including major arcs.
+
+**Editing a series**
+
+- Drag a jamb in plan or on a supported elevation. The other openings
+  redistribute so the dragged jamb reaches the selected station.
+- For **Between outer openings**, move an anchor or select it and click
+  the temporary EQ dimension facing the adjacent member. Enter a clear
+  distance in metres and press Enter. A free anchor moves by the change
+  in gap multiplied by the number of gaps. The opposite anchor stays put.
+- Interior EQ dimensions are read-only. A reference to a hidden or
+  unrelated jamb does not qualify for an EQ label. Each member retains
+  its original position in the series when widths change.
+- To remove the relationship from one selection, open a driven member's
+  **Edit opening properties**, check **Release equal spacing** and apply.
+  This releases the entire series. A multi-selection can release several
+  series using **Equal spacing…**. Independent anchor locks remain.
+- **Edit selected instances → Space evenly along host** remains a one-time
+  operation. **Keep centered** handles a single opening.
+
+The model reserves at least 1 mm in each gap. An opening outside the
+selection stays where it was. Overlap, insufficient span, a conflicting lock,
+an incomplete series or an attempt to drive another series from a driven
+member rejects the edit. Release the series before moving its interior
+members independently, rehosting them or splitting their wall. Grouped
+members cannot be edited independently. Copying a complete wall assembly
+or capturing a group remaps the anchor identities.
+
+The `equal_gaps_` tests cover both span choices, conflict rollback, type and
+instance widths, host edits, typed anchor distances, group remapping,
+save/reopen and IFC metadata. Headless desktop cases use 1280×800 at 100%
+and 1000×650 at 150%. Arbitrary dimension chains, cross-host equality,
+a general constraint solver and native-window visual review remain open.
+
+## Keep centered on the wall (schema 115)
+
+A centered opening keeps equal clearances between its jambs and the two
+ends of its host. On an 8 m wall, a 1.2 m window has 3.4 m clear at each
+end. Lengthening that wall to 9 m gives 3.9 m on each side. Widening the
+window to 1.4 m leaves 3.8 m on each side.
+
+- During **Door**, **Window** or **Copy opening**, choose **Placement snap →
+  Keep centered**, then pick a visible wall. The EQ mark previews the lock.
+  The next placement returns to the previous snap settings.
+- For an existing opening, use **Edit opening properties → Host-end
+  clearance → Keep centered**, or click a temporary dimension measured to
+  a wall end, check **Keep centered (EQ)** and press Enter. The lock
+  replaces any previous fixed endpoint distance.
+- Drag either jamb in plan or straight-wall elevation to resize both sides
+  symmetrically. Crossing the midpoint cancels the resize. A center grip
+  move, rehost or split requires first releasing the lock.
+- Choose **Unlocked** in properties or clear **Keep centered (EQ)** on
+  either endpoint dimension and press Enter. The opening stays in place.
+
+The gap equals `(host length - effective opening width) / 2` in metres along
+the stored centerline. Clockwise and counterclockwise arcs use their full
+travel. Visible endpoint measurements show EQ. A neighboring jamb still
+shows the measured gap to that neighbor. Hidden openings participate in fit
+and overlap checks. A conflict rejects the entire initiating edit. Plan and
+elevation previews leave the live document and 3D scene unchanged.
+
+[Autodesk describes equality between dimension segments](https://help.autodesk.com/cloudhelp/2021/ENU/RevitLT-Model/files/GUID-08891DA1-73C1-45D3-9DE2-DAB016763AB6.htm).
+For more than one opening use [Equal spacing](#equal-spacing-across-multiple-openings-schema-116).
+Native files store the relationship. The supported
+straight-wall IFC subset also carries it in OpenStructure metadata.
+
+The `equal_clearance_` tests cover document rollback, save/reopen, IFC,
+properties, placement, plan and elevation grips, spacing labels, and wall
+endpoint changes in split view. The installed Wall guest test covers EQ
+resize and cancellation. The independent IFC4 validator checks the end
+gaps on reversed hosts for typed and legacy openings. Desktop tests use egui frames at 1280×800
+and 100% and at 1000×650 and 150%. Native-window visual review remains open.
+
 ## Persistent host-end clearance locks (schema 55)
 
 An opening may lock one clearance to its native host's stored Start or End.
@@ -463,10 +598,10 @@ associative references remain intact. Copy creates an unlocked placement by defa
 **Exact position → Lock clearance** can set a new lock on the copy.
 
 Type, property, batch and opening-grip candidate previews use the same settlement
-method. Wall gesture accent previews retain their existing limited display;
-dependent openings settle on commit. There is no neighbor constraint graph or
-general solver. Native `.osb` persists locks; schema 54→55 adds an empty lock map.
-Full-model native guests require API 39/schema 58; generic API 2 is unchanged.
+method. Direct wall endpoint previews solve equal end gaps and retain the
+existing offset check for fixed locks. Native `.osb` persists locks. Schema
+54→55 adds an empty lock map. See the [plugin protocols](plugin-api.md) for
+the current full-model version. Generic API 2 is unchanged.
 Bounded IFC4 preserves host-end locks for supported straight-wall openings.
 Reimport checks the lock against the placement and restores native settlement
 on later host or effective-width edits.
@@ -555,7 +690,8 @@ editor moves the openings between them to create equal jamb-to-jamb gaps.
 It uses the effective widths after any staged dimension edits and measures
 along the wall centerline, including on arcs. A locked opening that would need
 to move, an overlap with another opening, or insufficient clearance rejects
-the batch. **Apply instances** saves the spacing in one undo step.
+the batch. **Apply instances** saves the spacing in one undo step. To keep
+the gaps equal through later edits, use **Properties → Equal spacing…**.
 
 **Opening pose → Close openings** sets the operating leaf or sash to zero
 degrees or zero travel. Both leaves of a paired door and both sashes of a
@@ -626,6 +762,51 @@ the existing wall acquisition tolerance and visible crop at the final jamb.
 This is egui interaction evidence, not native-window screenshot or print QA.
 No schema, storage, plugin protocol, or 3D operation geometry changes are involved.
 
+## Centering a door or window in plan
+
+Choose **Door**, **Window** or **Copy opening**. Open **Placement snap** or
+type a shortcut with the pointer over the plan. For example, to center a new
+window in the gap between a door and the end of the wall, press **S2**, click
+the facing door jamb, then click the wall end. The first click only records
+a reference. The second click places the window with equal clearances.
+
+| Placement snap | Keys | Result |
+| --- | --- | --- |
+| Wall midpoint | SM | Pick a visible host to center the opening halfway along the entire wall. |
+| Keep centered | Menu | Attach an [equal-end lock](#keep-centered-on-the-wall-schema-115) to the centered opening. |
+| Between two points | S2 | Pick two distinct locations on the same host. The numbered marks identify the references. |
+| Use pointer | SO | Project the pointer directly onto the host, bypassing the exact-width station snaps for this placement. |
+| Restore settings | SS | Discard the temporary choice and any first reference. |
+
+The [Autodesk Snaps dialog](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-Customize/files/GUID-3C6FDBDC-8FCC-4CEA-A887-C1FDD189D81C.htm)
+describes SM for wall inserts and S2 for a midpoint between two picks.
+Here both picks stay on a single native wall. Circular walls use half the
+distance traveled along the signed arc between the two references. SM uses
+the entire modeled wall length even when the active plan shows only part of
+it. Placement requires the resulting center inside the visible plan.
+
+S2 uses the existing 10-logical-pixel host snapping settings for both picks.
+The center choices work with **Exact width**. **Exact position** and
+**Draw opening width** clear the temporary choice and own their input.
+The two keys must be pressed within two seconds. Text fields and popups retain
+keyboard input. A successful placement restores the previous snap settings
+for repeats. Escape cancels the tool. Changing the document or losing the
+pointer after the first pick invalidates the pending pair.
+
+Valid previews display read-only clearances to the nearest visible jamb or
+wall end when the witnesses and labels fit. Signed arc dimensions follow the
+wall. Select the placed instance to edit spacing or lock an end clearance.
+SM and S2 compute the placement once. Choose **Keep centered** to follow
+the host midpoint through later edits. The first pick and preview leave the
+model, history and 3D geometry unchanged.
+
+The cases in `crates/os-ui/src/plan_workspace/placement_snap_tests.rs`
+exercise both 1280×800/100% and 1000×650/150% egui frames. They include
+signed major arcs, copying from a reversed sloping wall, visible jamb and
+end picks, spacing feedback, same-wall checks, cropped centers, cancellation,
+keyboard focus, exact modes, repeat placement and history. Native-window
+inspection remains open.
+
 ## Exact width in placement and copy
 
 While Door or Window placement (including **Copy opening**) is active, enable
@@ -634,8 +815,9 @@ scientific-notation number in metres, up to 64 characters; unit suffixes,
 fractions and decimal commas are not parsed. Width must be finite and at least
 1 mm. Exact width is transient and starts from the effective base width: the
 selected type default for a new typed opening, or the source instance's current
-effective width for a copy. Clicking still centers the opening on the snapped
-host station. On circular walls, width is analytic centerline travel.
+effective width for a copy. The default click centers the opening on the snapped
+host station. The [placement snap choices](#centering-a-door-or-window-in-plan)
+can override this for one placement. Circular wall widths use centerline travel.
 
 With exact width off, typed placement inherits its type width and Copy retains
 the source's original nullable width override. Editing an exact typed width pins
@@ -880,6 +1062,33 @@ operation symbols. Generic API 2 and container 2 remain unchanged. Focused cover
 `crates/os-ui/src/plan_workspace/lite_handedness_tests.rs`, and the plan copy,
 rehost, and mirror tests.
 
+## Door and window schedule units
+
+Choose a format on the plan toolbar under **Units**. Reopen the menu and
+choose **Use for project**. The host project's format applies to opening
+dimensions on tags, schedule rows, quantity groups, calculated totals
+and sheets, including linked rows. A temporary screen preview leaves
+these published values alone.
+
+Open **View → Door/window schedule**. A saved schedule with an editable
+width, height or window sill accepts plain metres or explicit feet and
+inches. For example, enter `2'-8 1/2"` and press **Enter** to store
+0.8255 m. Reopening an editable cell shows its full metric value so that
+accepting an unchanged cell preserves precision. **Undo** restores the
+previous opening and its dependent labels in one step.
+
+- Decimal columns use their saved precision. Defaults are three decimal
+  places for metres and decimal feet, and whole millimetres. Feet and
+  inches round to the nearest 1/16 inch.
+- Comparisons, group membership, highlighting and calculations use the
+  underlying metric values. The formatter converts calculated results
+  after aggregation. Exact quantity keys that round to the same text
+  show the original metre measurement in brackets.
+- CSV reports retain their existing metric values, column headings and
+  precision rules. [Room Finish schedules](native-rooms.md#room-measurement-units) also follow project units. Review
+  sheet placement after switching units, since longer labels may need
+  wider columns.
+
 ## Phase-aware saved schedules (schema 48)
 
 Saved Door, Window and All opening schedules carry their own optional pinned
@@ -1015,8 +1224,9 @@ Other conditions match when every member of the group qualifies.
 Enable **Show conditional formatting on sheets** to print the fills in
 instance, itemized and collapsed tables. CSV exports carry the cell values. Paper retains the eight-column,
 10,000-row, rectangle/text/mark limits and reports overflow; long identity labels
-may require a larger placement. Rows are never silently dropped. No pagination,
-arbitrary subtotals or opening dimension sums. Room Finish schedules have their
+may require a larger placement. [Split & Place](native-sheet-preview.md#split-a-schedule-across-sheets)
+distributes live rows across paper frames. Arbitrary subtotals and opening
+dimension sums remain open. Room Finish schedules have their
 own [grouped totals](native-rooms.md#room-finish-schedules).
 
 Saved Door, Window and All schedules also show a read-only **Quantity summary**
@@ -1071,7 +1281,7 @@ Evidence: `cargo test -p os-ui --all-features opening_schedule -- --test-threads
 CSV tests in `crates/os-ui/src/opening_schedule/csv_export/tests.rs` cover parsing,
 Unicode, escaping, formula safety, units, empty results, category/filter/sort/report
 parity, committed values, stale/cancel guards and atomic filesystem behavior.
-Broader schedule coverage remains partial (no custom fields or pagination).
+Custom fields and automatic sheet creation remain open.
 
 Quantity increment validation: 37 focused schedule tests passed with
 `cargo test -p os-ui --all-features --locked --offline opening_schedule -- --test-threads=1`.
@@ -1374,10 +1584,223 @@ press ownership, overlap rejection, preview isolation, and single-step undo.
 This adds no schema/protocol changes or plugin-host support. Native manual
 visual qualification remains open.
 
+## Align jambs, centers and datums (schema 118)
+
+1. In a floor plan, select the door or window you want to move. Choose
+   **Architecture → Align opening**.
+2. Open **Align Center** and choose **Start jamb**, **Center** or **End jamb**.
+   Start and End follow this opening's host wall direction.
+3. Open **To Opening center** and choose the reference feature from the
+   table. Check **Lock alignment** to follow later edits, or leave it off to
+   reposition once.
+4. Hover over the reference to preview the guide and aperture. Click to
+   apply. Escape cancels. The default is center to center.
+
+| Reference | What to pick | How the station is determined |
+| --- | --- | --- |
+| Opening start, center or end | A door or window on a different host in the chosen plan | The chosen station on the reference wall projects onto the moving opening's host. The two feature choices are independent. |
+| Grid axis | A building grid, including where it crosses a wall | The finite grid must cross the host once. You can shorten a grid that crosses a circular host twice. |
+| Wall centerline | A different wall in the chosen plan | A straight axis may extend across a gap. A circular axis must cross the host within the drawn sweep. |
+| Left wall face or Right wall face | A different wall in the chosen plan | The outside face follows the straight or circular axis at half the effective wall thickness, including compound layers. Left and Right follow the reference wall's Start-to-End direction. |
+
+For example, on walls running in the same direction, use **Start jamb**
+and **Opening start** to line up the near edges of an 850 mm door and a
+1,200 mm window. If the reference wall runs the opposite way, choose
+**Opening end** to use the same physical side. With the window's Start
+jamb locked, widening the window by 100 mm moves only its End jamb.
+
+**After locking** the selected opening shows a guide when the reference is
+visible. Properties identifies the feature and reference. In plan or in a
+linked straight-wall elevation, drag the free jamb to change width. The
+pinned jamb stays fixed. A center lock resizes symmetrically. To release
+the lock, choose **Edit opening → Unlock alignment → Apply opening**.
+The last solved position stays in place.
+
+A straight reference wall can end across a corridor from the opening.
+Its extended axis or face must cross the host once. To align to an opening
+on another straight wall, the two straight hosts must run parallel or in
+opposite directions. A circular host projects a reference opening radially.
+
+### Align across floors
+
+To center an upstairs window over an entrance door, select the window in
+its plan and choose **Architecture → Align opening**. Keep **Align Center**
+and **To Opening center**. Open **From active plan** and choose the entrance
+plan by name, level and elevation. Its wall outlines and symbols appear over
+the current drawing. The darker teal lines identify the kind of reference
+you can pick. Check **Lock alignment** and click a visible jamb of the door.
+The window follows the door's center even if their widths differ.
+
+- Choose **Active plan** in the same menu to resume picking on the current
+  level. With a different plan selected, a click can only target that plan.
+  An active-floor window at the same coordinates cannot take its place.
+- Use the **To** menu to target a particular jamb, a wall axis or either
+  wall face. The same choices work above and below the active level.
+  **Grid axis** returns to the active plan because grids belong to the building.
+- The menu appears when there is another floor plan in this building on a
+  different level. Reflected ceiling plans, sections and linked documents
+  are excluded. The source view's phase, view range, categories, hidden
+  openings and crop apply. The current crop clips the result again. The
+  plans share building XY, including when their origins, rotations and
+  print scales differ.
+- The underlay lasts for this operation. Escape cancels. Applying an
+  unlocked alignment moves the opening once. A lock stores the element
+  reference and chosen features. Closing, renaming or removing the source
+  view leaves the lock intact. Properties shows the reference level.
+- Move the entrance door in its own plan. After release the window and
+  both wall cuts update in one undo step. A collision on either floor
+  rejects the edit. Unlock before copying a following opening separately
+  from its reference.
+
+Automated egui cases in [opening_align_level_tests.rs](../crates/os-ui/src/plan_workspace/opening_align_level_tests.rs)
+exercise both display profiles, overlapping picks, clipping, signed curved
+faces, hidden and future openings, stale drawing results and split-view
+regeneration. The document and storage tests cover cross-floor propagation,
+collision rollback, cycle and foreign-building rejection, and reopening
+a live wall reference. The [IFC check](ifc-roadmap.md) covers straight hosts.
+For a permanent gray reference on the plan and its sheet, use
+[Plan settings → Underlay base](native-plan-underlays.md). Only the teal
+reference in **Align opening** acquires a cross-floor target.
+
+### Try stacked bays
+
+The [two-storey example](../crates/os-app/examples/stacked_bays.rs)
+creates a project with an entrance, five framed paired windows, two
+floor plans, a street elevation and an A3 sheet. Run it with a new
+output filename.
+
+```sh
+cargo run -p os-app --example stacked_bays -- outputs/underlay-bays.osb
+```
+
+1. Open **Entry**. Move **D01** 350 mm to the right. **W12** in **Gallery**
+   follows the door center. The other four windows stay put. The left and
+   right pairs follow their Start and End jambs, respectively.
+2. Check the gray entry door swing under **W12** in **Gallery**. The
+   saved underlay follows **D01**. Check **Street elevation** and the
+   two dimension strings on **A102**. Undo once to restore both storeys.
+3. To try the picker, select **W12** in **Gallery**, then choose
+   **Edit opening → Unlock alignment → Apply opening**. Start **Align
+   opening** and choose **Entry** from **From active plan**. Keep the
+   center defaults, check **Lock alignment** and click the teal door swing.
+
+The generator reopens its file and checks the six elevation symbols, tags,
+dimension witnesses, mesh changes and undo. It leaves the saved project at
+the original position. The two-storey example demonstrates coordination of
+openings. It is a study model without stairs, roof or interior layout.
+
+### Align to a curved wall
+
+Choose **Wall centerline**, **Left wall face** or **Right wall face** and
+hover over the curved wall. The guide follows that curve within the plan
+crop. The opening moves to the crossing with its own host axis. The point
+you hover over identifies the reference wall. You can pick away from the
+crossing where the two walls are easier to distinguish.
+
+For a counterclockwise wall with a 2 m radius and a 400 mm thickness,
+the Left face has a radius of 1.8 m and the Right face has a radius of
+2.2 m. Clockwise travel swaps the two sides. With **Lock alignment**
+enabled, changing the radius or thickness updates the opening. Mirroring
+the reference wall swaps the stored face so the lock follows the reflected
+physical surface. Undo restores the wall, face and opening together.
+
+The chosen curve and the host must cross exactly once within their drawn
+extents. Tangent, coincident, disjoint and double crossings fail. A second
+intersection outside either sweep is harmless. Changing the crop cannot
+remove an ambiguous model intersection. If the new aperture hits another
+opening or no longer fits, the entire edit is rejected. Native files keep
+the curve and the lock. IFC export currently requires straight walls.
+
+A grid can drive openings on several levels in one building. **Copy to level**
+retains this grid when copying at the same plan position. Release grid
+locks before a displaced copy or group capture. For opening and wall
+references, include the reference wall in the copy. The new opening follows
+the copied reference. See [wall copies](native-wall-set-copy.md).
+
+The automated evidence includes `opening_align_tests.rs`,
+`elevation_resize_tests.rs`, `wall_level_copy_tests.rs` and the
+`opening_alignment_` model, document, storage and IFC tests. They cover
+the nine opening feature pairs, both signed arc directions, unequal widths,
+reversed hosts, changing a compound wall's thickness, cross-level grid
+propagation, invalid edits and independent IFC measurements on straight
+walls. The curved reference tests cover signed major arcs, clipped guides
+in a rotated view, native save and reopen, mirror and one-step history.
+
+### Try the curved lobby
+
+Run the [lobby example](../crates/os-app/examples/curved_lobby.rs) from the
+workspace root with a new output filename.
+
+```sh
+cargo run -p os-app --example curved_lobby -- outputs/curved-lobby-plan.osb
+```
+
+1. Open the saved project and select **Lobby** in the Project Browser. The
+   entrance door's Start jamb follows the Right face of the curved screen.
+   The garden window on the opposite wall follows the center of that door.
+2. Select a solid part of **Curved screen**. Set **Thickness** to **0.40 m**
+   and choose **Apply changes**. The radius stays at 2.35 m. The outside
+   face advances 100 mm, moving both the door and the garden window.
+3. The first entry dimension changes from **5.350 m** to **5.450 m**.
+   Check the updated dimensions and tags on sheet **A101**. One undo
+   restores the original face, both openings and the dimension chain.
+
+The example checks native save and reopen, the live tag and dimension
+counts, both changed 3D meshes and undo. The screen is an independent wall.
+The alignment controls opening position and creates no wall join.
+
+## Lock opening alignment (schema 117)
+
+Select the door or window that should move. In **Architecture → Align
+opening**, keep both center options, check **Lock alignment** and click the opening that
+should control it. Leave the checkbox off to align just once. The
+reference can be a different kind or width. Clicking an already aligned
+reference can add the lock without moving either opening. Applying the
+same lock again adds no history.
+
+For example, align a corridor window to a door across the hall. When
+the door moves 300 mm along the hall, the window follows its center.
+The two walls may run in opposite directions. Each offset is measured
+from its own wall's Start. A window width change moves both jambs by
+half the change. Its center stays aligned.
+
+- A guide with a lock appears when the following opening is selected
+  and both symbols and centers are visible in the plan. Properties shows
+  its reference and the reference's properties show how many openings follow it.
+  Hiding a reference leaves the relationship in force.
+- Drag the reference to preview the affected symbols and wall cuts. A
+  valid release updates the document and 3D in one undo step. Changes to
+  host geometry, resolved widths, fixed clearances or equal gaps also solve
+  connected centers in the same transaction.
+- Drag either jamb of the following opening in a plan or supported wall
+  elevation to resize about the aligned center. Its offset and temporary
+  gap dimensions are read-only. To position it independently, choose
+  **Edit opening**, check **Unlock alignment** and choose **Apply opening**.
+  Its last solved position is retained.
+- Each opening can have one positioning rule. Release a conflicting
+  clearance or spacing rule before locking the center. A reference can
+  drive several other openings. A chain can include an EQ member as a
+  reference or an aligned opening as an outer EQ anchor. Circular links,
+  missing references, invalid projections, collisions and inadequate wall
+  clearance reject the whole edit. Release dependent locks before deleting
+  a reference by itself.
+- Use different native walls in the same building. Straight hosts must stay
+  parallel or antiparallel. Circular hosts use the signed radial projection
+  described below. To copy or group a following opening, include its
+  reference wall. The new relationship uses the copied IDs.
+
+The automated cases in `opening_align_tests.rs` and
+`elevation_resize_tests.rs` exercise both display profiles. Model, document
+and storage tests in `opening_clearances.rs` cover dependency order,
+transaction failure, release, history and reopen. The [IFC contract](ifc-roadmap.md)
+covers the straight-wall subset. Whole-wall locks and arbitrary face or edge
+constraints remain open.
+
 ## Align opening centers across native walls
 
 Select one visible native door or window on its host-level floor plan and
-choose **Align opening center** from Architecture. Click a visible opening on a
+choose **Align opening** from Architecture. Keep the center defaults and
+click a visible opening on a
 different native wall. The reference is the other opening's analytic centerline
 station (`offset + effective width / 2`), not its leaf, pane, or symbol
 centroid. For two straight hosts, they must be parallel or antiparallel. The
@@ -1393,12 +1816,12 @@ bearing lies outside the selected finite sweep, the candidate is rejected; it
 does not clamp to an endpoint or choose the opposite radial point. When either
 host is curved, the operation is directional: it projects the reference center
 onto the selected host, without requiring tangent parallelism or concentricity.
-No persistent alignment constraint is created.
+The default action aligns once. **Lock alignment** saves the relationship.
 
 Hover previews the selected opening/aperture at the candidate station, with
 both center marks and their perpendicular guide. Preview leaves model, history,
 cached drawing, and 3D unchanged. A valid click revalidates host fit and overlap,
-then updates only the selected instance's offset in one transaction. A no-op
+then updates the station and any dependent positions in one transaction. A no-op
 does not add history. Invalid targets and candidates explain the rejection and
 leave the action active; Escape, pointer loss, stale document/view/provider/
 selection/drawing context, or outside release cancels without delayed selection
@@ -1412,8 +1835,8 @@ arc travel, mixed straight/arc pairs, exact center projection, preview
 immutability and regenerated plan/3D, field preservation, no-op, undo/redo,
 invalid/nonparallel/same-host/out-of-sweep/hidden/cropped/phase/level/fit/overlap
 cases, Escape/pointer loss/stale contexts, and pan/selection ownership.
-Nonparallel straight-to-straight alignment, multi-selection, persistent
-constraints, and native visual qualification remain outside this increment.
+Nonparallel straight-to-straight alignment, multi-selection, general
+constraints and native-window visual qualification remain open.
 
 A valid drag previews both the symbol and the host aperture using disposable
 native plan geometry. It does not change the document, history, cached drawing
@@ -1524,7 +1947,7 @@ tests, not manual native visual acceptance.
 The **View** ribbon's **Door/window schedule** button opens a live
 native schedule with separate Door and Window tables. Rows show instance name,
 resolved type (or legacy instance dimensions), host level and wall, width, height,
-sill in metres, and the complete stable instance ID. Rows sort by level name,
+sill in [project units](#door-and-window-schedule-units), and the complete stable instance ID. Rows sort by level name,
 kind, instance name, then ID. Values resolve from the current model every frame;
 type edits, undo/redo, and reopened projects require no stored schedule copies.
 Click a read-only cell to locate its opening on the host level. The schedule
@@ -1649,11 +2072,10 @@ case, exact boundaries, live source edits, history, visible rows and draft contr
 searchable PDF text, visible sheet rows, live dimensions, history and reopen).
 UI acceptance runs at 1280×800/100% and 1000×650/150% using headless egui.
 
-Remaining schedule scope: OR/nested predicates, custom fields,
-totals beyond the bounded opening group counts/subtotals, styles/conditional formatting,
-RoomFinish CSV and pagination. One live saved
-table can already be placed on a sheet. This increment does not complete S01 or
-claim native-window visual or physical-print qualification.
+OR/nested predicates, custom fields, further totals and automatic sheet creation
+remain open. See [sheet schedules](native-sheet-preview.md#live-saved-schedules)
+for multiple placements, split tables and reflow. Native-window visual and
+physical-print qualification remain open.
 
 ## Circular-arc hosted openings (no schema change)
 
@@ -1941,8 +2363,50 @@ host's clearance checks cannot apply.
 
 Each copy receives a new UUID, the same host, and source offset plus or minus
 its index times spacing. Name, typed or legacy definition, type/family references,
-dimension overrides, hinge and swing are preserved. These are independent
-instances; there is no persistent array relationship.
+dimension overrides, hinge and swing are preserved. By default each copy
+can move independently.
+
+Two optional controls keep the layout coordinated after placement.
+
+- **Keep equal gaps** requires at least three openings including the source.
+  Moving either outer opening or changing widths redistributes the interior
+  copies to maintain equal clear distances between adjacent jambs. With
+  different widths, center spacing can vary. The source retains its existing
+  constraints. Use the opening spacing controls to release the series.
+- **Lock last jamb clearance** is available in **Fit to wall end**, including
+  for a single copy. It holds the requested distance from the selected end
+  through host and width changes. Switching back to **Fixed spacing** before
+  applying clears this choice.
+
+For example, select a window, choose a count of four and fit toward **End**
+with 0.5 m clearance. Enable both controls. Extending that end keeps the
+last window 0.5 m from it and spreads the two interior windows evenly.
+The constraints survive save and reopen.
+
+### Change the number of linked openings
+
+1. Select a visible door or window in an equal-gap series. An outer anchor
+   also works. Choose **Architecture → Array along wall → Edit array count**.
+   If an anchor belongs to two spans, choose the span by its wall stations.
+2. Set the total to 2–256, including both anchors where present. **Start**
+   and **End** refer to the host's stored direction. Existing openings retain
+   their IDs and order. The preview recalculates clear distances along
+   straight and circular walls.
+3. Increasing the count adds copies of the selected opening on the chosen
+   side, inside the outer anchors. **Copy tag in this plan** adds matching
+   tags for new openings if the selected opening already has one.
+4. Decreasing the count highlights removals in red. Review the marks, names,
+   stations and number of related tags across all plans. Check **Confirm
+   listed removals**. Changing the count or side clears confirmation.
+5. Choose **Apply count**. Undo restores the previous openings, tags and
+   constraints together. **Cancel array** or Escape discards the preview.
+
+With two outer anchors, reducing to two keeps both anchors and ends their
+spacing relationship. For a series measured to the wall ends, all members
+participate in equal spacing, including when only two remain. All members
+must be visible in the plan. A dimension referencing a proposed removal
+blocks that edit. Group members require group editing. Independent copies
+and a lone end lock do not define an equal-gap series.
 
 **Copy tag in this plan** is off by default and offered only when the source has
 an active-plan tag. New tags receive new IDs and opening targets, retain the
@@ -1956,7 +2420,7 @@ Preview changes neither model, history nor 3D. Apply rebuilds the batch from the
 current document, checks host end/head clearances, family fit and at least 1 mm
 separation from existing and proposed openings, and preflights native wall and
 opening meshes. The existing native document command path submits all openings
-and optional tags in one transaction. Validation failure leaves the document,
+and optional tags and locks in one transaction. Validation failure leaves the document,
 history and scene unchanged; a successful commit regenerates plan and 3D and
 can be undone or redone in one step.
 
@@ -1993,8 +2457,12 @@ Validation for this increment:
 - `cargo fmt --all -- --check`: passed.
 - `git diff --check`: passed (existing line-ending warnings only).
 
-Limits: one native straight or circular-arc host and one selected source; no
-multi-host, persistent, constrained or general entity arrays. Preview remains clipped to the active
+The linked array checks cover both display profiles, wall extension, moving
+the source, resizing the final copy, arc placement, lock combinations,
+history, storage, regenerated panel geometry and collision rejection.
+
+Arrays use one native straight or circular host and one selected source.
+Multi-host arrays, count formulas and general entity arrays remain open. Preview remains clipped to the active
 plan/canvas. Automated evidence is headless egui, not native-window visual or
 physical-print acceptance. Independent installed-provider acceptance is not
 newly exercised by these array tests.
@@ -2116,9 +2584,9 @@ precedence. A spacing press remains consumed through release even when cancelled
 so it cannot become a pan or selection. Escape, pointer loss, selection,
 document session/revision, view/settings, drawing identity, provider activation
 or signature, camera/canvas, and reference changes cancel stale edits. The
-installed-provider bounded command path is unchanged. These values create no
-persisted dimension or constraint and require no schema, storage or plugin
-protocol change.
+installed-provider bounded command path is unchanged. Measuring and entering
+a spacing value creates no persistent dimension. An explicit endpoint lock
+or **Keep centered (EQ)** saves the constraint with the opening.
 
 Automated evidence lives in
 `crates/os-ui/src/plan_workspace/opening_spacing_tests.rs`. Headless egui frames

@@ -15,6 +15,35 @@ pub struct RoomTagParams {
 }
 pub type RoomTag = Entity<RoomTagParams>;
 
+const SHOW_AREA: &str = "core.room_tag.show_area";
+
+impl Entity<RoomTagParams> {
+    /// Area is derived from the owning plan. Only the display choice is persisted.
+    pub fn shows_area(&self) -> bool {
+        self.header
+            .properties
+            .get(SHOW_AREA)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    pub fn set_show_area(&mut self, show: bool) -> Result<()> {
+        ensure(
+            self.header
+                .properties
+                .get(SHOW_AREA)
+                .is_none_or(|v| v.is_boolean()),
+            "Unknown room tag area setting",
+        )?;
+        if show {
+            self.header.properties.insert(SHOW_AREA.into(), true.into());
+        } else {
+            self.header.properties.remove(SHOW_AREA);
+        }
+        Ok(())
+    }
+}
+
 impl RoomTagParams {
     pub fn validate(&self, model: &Model) -> Result<()> {
         ensure(!self.room.0.is_nil(), "room tag target must not be nil")?;

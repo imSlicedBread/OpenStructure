@@ -150,6 +150,7 @@ impl Draft {
         }
         let mut candidate = model.clone();
         candidate.openings.get_mut(&self.id).unwrap().parameters = parameters.clone();
+        candidate.settle_opening_clearances(model)?;
         candidate.validate()?;
         crate::opening_tools::validate_host_mesh(&candidate, r.host)?;
         for opening in candidate

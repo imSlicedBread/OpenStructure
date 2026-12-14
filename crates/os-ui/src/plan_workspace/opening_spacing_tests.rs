@@ -13,6 +13,162 @@ fn key(key: egui::Key) -> egui::Event {
 }
 
 #[test]
+fn equal_gaps_typed_anchor_gap_drives_all_intervals_and_interiors_are_read_only() {
+    for profile in 0..2 {
+        for start in [true, false] {
+            let (mut h, middle) = fixture(profile, OpeningKind::Window, false, true, false, true);
+            let mut openings: Vec<_> = h
+                .app
+                .editor
+                .document
+                .model()
+                .openings
+                .keys()
+                .copied()
+                .collect();
+            openings.sort_by(|a, b| {
+                let model = h.app.editor.document.model();
+                model.openings[a]
+                    .parameters
+                    .offset
+                    .total_cmp(&model.openings[b].parameters.offset)
+            });
+            let [first, id, last]: [Id; 3] = openings.try_into().unwrap();
+            assert_eq!(middle, id);
+            let selected = if start { first } else { last };
+            let model = h.app.editor.document.model();
+            let locks = model
+                .equal_gap_locks(
+                    &[first, id, last].into(),
+                    os_model::GapExtent::OuterOpenings,
+                )
+                .unwrap();
+            let mut linked = model.clone();
+            linked.opening_clearances = locks;
+            linked.settle_opening_clearances(model).unwrap();
+            refresh(&mut h, linked.clone(), middle);
+            let gap = controls(&h, id)
+                .into_iter()
+                .find(|d| d.end == start)
+                .unwrap();
+            assert!(h.has_text("EQ 1.750 m"));
+            h.click(gap.rect.center());
+            h.frame(vec![]);
+            assert!(h.has_text("Release equal spacing"));
+            h.frame(vec![escape()]);
+            assert_eq!(h.app.editor.document.model(), &linked);
+            h.app.select(Some(selected));
+            h.settle();
+            let gap = controls(&h, selected)
+                .into_iter()
+                .find(|d| d.end == start)
+                .unwrap();
+            assert!(h.has_text("EQ 1.750 m"));
+            h.click(gap.rect.center());
+            h.frame(vec![]);
+            assert!(h.has_text("Move this anchor"));
+            let history = h.app.editor.document.history_stats();
+            for gap in ["0.0001", "9.0"] {
+                h.app.plans.opening_spacing.as_mut().unwrap().value = gap.into();
+                h.frame(vec![key(egui::Key::Enter)]);
+                assert_eq!(h.app.editor.document.model(), &linked);
+                assert_eq!(h.app.editor.document.history_stats(), history);
+            }
+            h.app.plans.opening_spacing.as_mut().unwrap().value = "1.55".into();
+            h.frame(vec![key(egui::Key::Enter)]);
+            h.settle();
+            let placed = h.app.editor.document.model();
+            let station = |id| placed.openings[&id].parameters.offset;
+            assert!((station(id) - station(first) - 1.05 - 1.55).abs() < 1e-9);
+            assert!((station(last) - station(id) - 1.05 - 1.55).abs() < 1e-9);
+            assert!(
+                (station(selected)
+                    - linked.openings[&selected].parameters.offset
+                    - if start { 0.4 } else { -0.4 })
+                .abs()
+                    < 1e-9
+            );
+            assert_eq!(placed.opening_clearances, linked.opening_clearances);
+            assert_eq!(
+                h.app.editor.document.history_stats().undo_entries,
+                history.undo_entries + 1
+            );
+            h.app.history(false);
+            assert_eq!(h.app.editor.document.model(), &linked);
+        }
+    }
+}
+
+#[test]
+fn equal_clearance_spacing_locks_both_ends_and_unlocks_without_moving() {
+    for profile in 0..2 {
+        for kind in KINDS {
+            for sweep in [0., -4.1, 4.1] {
+                let (mut h, id) = if sweep == 0. {
+                    fixture(profile, kind, false, true, false, false)
+                } else {
+                    arc_fixture(profile, kind, false, sweep, false)
+                };
+                let before = h.app.editor.document.model().clone();
+                let history = h.app.editor.document.history_stats();
+                if sweep == 0. {
+                    begin(&mut h, id, true);
+                } else {
+                    begin_arc(&mut h, id, true);
+                }
+                h.text_click("Keep centered (EQ)");
+                assert_eq!(h.app.editor.document.model(), &before);
+                h.frame(vec![key(egui::Key::Enter)]);
+                h.settle();
+                let centered = h.app.editor.document.model().clone();
+                assert_eq!(
+                    centered.opening_clearances[&id],
+                    os_model::OpeningClearance::EQUAL
+                );
+                let p = centered
+                    .resolve_opening(&centered.openings[&id].parameters)
+                    .unwrap();
+                assert!(
+                    (p.offset * 2. + p.width - centered.walls[&h.wall].parameters.length()).abs()
+                        < 1e-9
+                );
+                assert_eq!(
+                    h.app.editor.document.history_stats().undo_entries,
+                    history.undo_entries + 1
+                );
+                let dimensions = controls(&h, id);
+                let gap = dimensions.iter().find(|d| !d.end).unwrap();
+                let label = if sweep == 0. {
+                    format!("EQ {:.3} m", gap.distance)
+                } else {
+                    format!("EQ Arc {:.3} m", gap.distance)
+                };
+                assert!(h.has_text(&label));
+                h.click(gap.rect.center());
+                h.frame(vec![]);
+                assert!(!h.app.plans.opening_spacing.as_ref().unwrap().lock_endpoint);
+                h.text_click("Keep centered (EQ)");
+                h.frame(vec![key(egui::Key::Enter)]);
+                h.settle();
+                assert!(
+                    !h.app
+                        .editor
+                        .document
+                        .model()
+                        .opening_clearances
+                        .contains_key(&id)
+                );
+                assert_eq!(h.app.editor.document.model().openings, centered.openings);
+                h.app.history(false);
+                assert_eq!(h.app.editor.document.model(), &centered);
+                h.app.history(false);
+                assert_eq!(h.app.editor.document.model(), &before);
+            }
+        }
+    }
+}
+
+#[test]
 fn clearance_lock_spacing_ui_geometry_history_unlock_and_neighbor_guard() {
     for profile in 0..2 {
         for kind in KINDS {

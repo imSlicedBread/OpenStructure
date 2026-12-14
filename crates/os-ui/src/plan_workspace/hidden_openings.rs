@@ -3,6 +3,8 @@ use super::*;
 use os_core::ensure;
 use std::collections::BTreeSet;
 
+mod reveal;
+mod review;
 #[cfg(test)]
 mod tests;
 
@@ -13,6 +15,7 @@ pub(crate) struct Draft {
     hidden: BTreeSet<Id>,
     selected: BTreeSet<Id>,
     error: Option<String>,
+    review: Option<review::Review>,
 }
 
 impl DesktopApp {
@@ -37,7 +40,7 @@ impl DesktopApp {
         )?;
         // Resolve a fresh drawing, not the asynchronously cached canvas snapshot.
         let context = self.editor.native_plan_context(view)?;
-        let drawing = self.editor.native_drawing(view)?;
+        let drawing = self.interactive_plan(view)?;
         let visible: BTreeSet<_> = drawing
             .provider_lines(context)?
             .iter()
@@ -91,7 +94,24 @@ impl DesktopApp {
                 .unwrap_or_default(),
             selected: BTreeSet::new(),
             error: None,
+            review: None,
         });
+    }
+
+    pub(super) fn review_hidden_openings(&mut self, view: Id, reveal: bool) {
+        self.review_missing_symbol(view, reveal, None);
+    }
+
+    pub(super) fn review_missing_symbol(&mut self, view: Id, reveal: bool, requested: Option<Id>) {
+        match review::Review::capture(self, view, reveal, requested) {
+            Ok(review) => {
+                self.begin_hidden_openings();
+                if let Some(draft) = &mut self.plans.hidden_openings {
+                    draft.review = Some(review);
+                }
+            }
+            Err(error) => self.report(Err(error), ""),
+        }
     }
 
     pub(super) fn hidden_opening_controls(&mut self, ui: &mut egui::Ui) {
@@ -123,6 +143,12 @@ impl DesktopApp {
             || self.editor.document.revision() != draft.revision
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
+            return;
+        }
+        if let Some(review) = &mut draft.review {
+            if !review.ui(ctx, self, draft.view) {
+                self.plans.hidden_openings = Some(draft);
+            }
             return;
         }
         let mut close = false;

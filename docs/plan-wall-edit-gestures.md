@@ -1,5 +1,199 @@
 # Wall move and endpoint resize checkpoint
 
+## Choose plan units
+
+On the plan toolbar, open **Units** beside **Split 2D / 3D**. Select a
+format to preview it across views of the current project. A preview leaves
+the document, zoom, undo history and sheet output alone.
+
+| Setting | How a 2 m wall appears |
+| --- | --- |
+| Metres | `2.000 m` |
+| Millimetres | `2000 mm` |
+| Decimal feet | `6.562 ft` |
+| Feet and inches (1/16) | `6'-6 3/4"` |
+
+The rounding applies to labels only. Plan dimensions, live wall lengths,
+rectangular spans, offsets, opening placement and temporary spacing use
+the chosen units. Room area readouts use square metres or square feet.
+Read-only dimensions in Properties follow the setting. Editable fields
+retain their labelled units. A selection remains clickable across the
+width of its dimension label.
+
+## Save project units
+
+Reopen **Units** after choosing a format. **Use for project** makes it the
+project default and updates linear and arc length dimensions on sheets
+and in PDF output. Save the project to keep this preference. One undo
+restores the previous format. Geometry and numeric coordinates stay in
+metres. Older projects without a stored preference open in metres.
+
+To discard a temporary preview, choose **Units → Restore project units**.
+Opening another project also resets the preview. With an annotation crop,
+the plan uses the preview format while sheet labels use the project format.
+The crop still clips individual characters. Opening tags,
+[door/window schedules](native-hosted-openings.md#door-and-window-schedule-units),
+[Room Finish schedules and room areas on sheets](native-rooms.md#room-measurement-units)
+use the saved project format. Angular dimensions, schedule CSV and IFC
+units keep their existing formats.
+
+## Enter feet and inches
+
+Plain lengths use metres in every display mode. To enter decimal or
+fractional imperial values, include a unit on each imperial length.
+
+| Input | Interpreted length |
+| --- | --- |
+| `3.5 ft` | 1.0668 m |
+| `32 in` | 0.8128 m |
+| `2'-8 1/2"` or `2 ft 8 1/2 in` | 0.8255 m |
+| `-1' 6"` | −0.4572 m |
+
+Use one leading sign for the whole distance. For compound measurements,
+use whole feet and fewer than 12 inches. Fractions need a numerator smaller
+than the denominator. Enter `1/2"` for half an inch. A bare `1/2` is ambiguous
+and rejected. Use a comma between X and Y if either value includes units.
+For example, `8'-2 1/2", 0` in **ΔXY** moves 2.5019 m along plan X.
+
+This works for wall points, lengths and offsets, split stations, fillet
+radii, wall dimensions in Properties and [opening measurements](native-hosted-openings.md#enter-opening-dimensions).
+Click a draggable dimension to type. Press **Enter** to apply it to the
+draft or **Escape** to abandon the text. Angles retain their labelled units.
+
+## Draw a wall chain
+
+Choose **Draw wall in plan → Chain** with the bundled Wall provider. Click
+the start and the end of the first wall. The pointer follows the nearer
+plan axis. Each subsequent wall turns 90° from the previous one. These
+axes rotate with the floor plan. With endpoint snapping on, **Align to start**
+shows where to turn to return to the first corner.
+
+- **Undo side** removes the last accepted wall from the preview.
+- **Finish chain** commits the accepted walls. If the final point is the
+  first corner, it joins those ends too.
+- **Close chain** adds a final perpendicular wall back to the start and
+  commits. If the points do not line up, adjust the draft with **Undo side**.
+- **Escape** drops the entire draft. A completed chain takes one undo step.
+
+For a six-wall L-shaped enclosure, pick the first corner and choose
+**X,Y → ΔXY**. Enter each pair in metres and press **Enter** after each one.
+Use `6,0`, `0,2`, `-2,0`, `0,3`, then `-4,0`. Choose **Close chain**.
+With room bounding on, this encloses 24 m² between wall axes in an empty plan.
+
+A chain accepts up to 256 straight walls. Each side must exceed the wall
+thickness. The chain cannot cross itself. Exact input must lie on the
+allowed axis. All accepted sides stay in the plan preview until commit.
+The resulting individual walls support hosted doors and windows.
+
+## Draw a wall rectangle
+
+In a floor plan, choose **Draw wall in plan → Rectangle** with the bundled
+Wall provider. Pick two opposite corners. The preview shows the spans
+between wall axes along the current plan axes, including in a rotated plan.
+For a 4 m by 3 m perimeter, pick the first corner, choose **X,Y → ΔXY**,
+enter `4, 3` and press **Enter**. Negative offsets draw in the other direction.
+
+Both spans must exceed the wall thickness. Retry a narrow second pick or
+press **Escape** to discard the preview. Corner conflicts and coordinates
+that cannot preserve perpendicular joins prevent the whole edit.
+
+A successful pick selects four straight walls with four corner joins.
+They share the current wall settings, including room bounding. Undo removes
+the perimeter in one step. The walls can host doors and windows individually.
+With room bounding enabled, place a room inside to use the enclosure.
+Drawing the perimeter alone creates no room record. The rectangle option
+is specific to bundled straight wall creation.
+
+## Enter exact wall coordinates
+
+Start **Wall**, **Arc wall**, **Move wall**, **Resize start** or **Resize end**
+in a floor plan. Choose **X,Y** in the wall toolbar. Enter a pair of signed
+metre values such as `2.5, -1` or `2.5 -1`. Use a decimal point. Press
+**Enter** or choose **Set point** for an intermediate pick and **Apply XY**
+for the final point. The field takes focus again for the next point.
+
+- **Plan XY** measures from the plan origin along its rotated axes.
+- **World XY** uses absolute model coordinates. The picked world endpoint
+  is retained directly, including in plans with a rotated basis.
+- **ΔXY** becomes available after the first pick. Enter a displacement on
+  the plan axes from the previous point. For a resize, the opposite endpoint
+  is the base. For a three-point arc the final offset starts at the point
+  on the curve.
+
+For example, snap the first point to a wall end, choose **X,Y → ΔXY**,
+enter `0, 3` and press **Enter** to draw three metres along plan Y. To move
+a wall by a known displacement, pick a base, then enter the offset with
+**ΔXY**. For a fully typed move you can enter `0, 0` as the plan base.
+
+The plan previews the typed point while the pointer is over the toolbar.
+A canvas click accepts the typed point even over a snap target. Incomplete
+or invalid pairs cannot fall back to a pointer pick. Toggle **X,Y** off to
+resume picking. Turning it on clears length and angle overrides. Escape or
+**Cancel wall** discards the gesture. The model and 3D view change on commit.
+
+Use the toolbar resize tools for numeric endpoint placement. Direct handle
+drags retain their pointer workflow. Trim and offset use their own reference
+and distance controls. Installed Wall providers retain their bounded worker
+route for supported straight edits. Three-point arcs require the native provider.
+
+For [wall assemblies](native-wall-set-copy.md#exact-points-for-wall-assemblies),
+the same field supports linear moves, copies, repeat spacing and radial pivots.
+
+## Pinned endpoints
+
+Choose **Pin** in Properties. The wall's endpoint handles disappear. A press at
+the former handle cannot start a resize. **Unpin** restores the handles.
+A [pinned door or window](native-position-pins.md) can independently prevent
+an edit that would move its jambs.
+
+## Check a hosted wall in isolation
+
+Open the [Courtyard studios inspection](native-3d-visibility.md) for D03.
+Choose **Show host walls**, then **Fit plan**. Pick the horizontal foyer
+partition on the plan. Drag its right endpoint a short distance beyond
+the outer wall. The right pane should keep showing the committed wall
+until release. Undo once to restore the partition. Reset the 3D pane
+separately. See the [recorded result](native-wall-edits.md#foyer-partition-in-split-view).
+
+## Opening alignment
+
+In a floor plan, select a door or window and choose **Architecture → Align
+opening**. Choose the moving jamb or center, then select an opening feature,
+grid, wall centerline or wall face in the **To** menu. Select **Lock alignment**
+to keep the relationship. Toolbar clicks leave the tool active. A canvas
+press owns the pointer until release or cancellation.
+
+When another level has a floor plan, use **From active plan** to choose
+a [reference floor](native-hosted-openings.md#align-across-floors). The
+native drawing worker prepares the overlay while keeping the active
+drawing and camera in place. Picks use the selected floor's visible symbols
+and wall outlines within both crops. A canceled request cannot replace the
+active drawing or a newer reference. Changing the plan, document or provider
+during a claimed press cancels the draft.
+
+Moving a reference previews its affected openings and visible wall cuts.
+Wall endpoint edits check linked openings on other hosts and draw affected
+symbols using the active view's phase and visibility. The scene updates
+after commit. An incompatible host angle, invalid sweep or aperture
+collision cancels the edit. See [lock behavior and test coverage](native-hosted-openings.md#align-jambs-centers-and-datums-schema-118).
+
+**Align opening** also accepts a circular reference wall. Hover over any
+visible part of the wall to preview its selected axis or outer face.
+The guide follows the curve through the plan crop. The underlying crossing
+uses both finite paths. A second crossing remains ambiguous even when
+cropped out. Mirroring the reference preserves the physical face in the
+same transaction. See [curved references](native-hosted-openings.md#align-to-a-curved-wall).
+
+## Circular reference geometry
+
+In **Snaps**, centers, tangents and quadrants are independent switches.
+A straight wall grip uses its fixed endpoint as the anchor. **ST** while
+dragging requests the tangent for this release. **SS** restores the usual
+priority. The grip can also acquire both finite intersections of two
+circular axes or a straight and a circular axis. Each accepted edit uses the
+existing wall transaction. See [snap controls](plan-snap-controls.md) for
+keyboard scope, missed picks and geometry limits.
+
 Implemented 2026-09-12. This extends the bundled-provider two-point wall tool;
 it does not complete milestone D or the production editing capability group.
 
@@ -124,10 +318,9 @@ listed above.
 ## Hosted door/window endpoint preview — 2026-10-06
 
 Start/end handle and toolbar resizes now build a disposable candidate when the
-host has doors or windows. Existing host-relative offsets and opening instance
-parameters remain unchanged, so openings follow the edited wall axis rather
-than being silently moved, resized, detached or rehosted. Candidate opening
-symbols are overlaid in the plan during drag. Before preview or commit, the
+host has doors or windows. A door or window with **Keep centered** follows the
+new midpoint during preview and commit. Other openings retain their original
+host-relative offsets. Candidate opening symbols are overlaid in the plan during drag. Before preview or commit, the
 whole candidate model, wall cut mesh and every hosted component mesh are
 validated, including openings hidden in the current plan. A host-fit,
 overlap, geometry or clearance-lock conflict marks the preview invalid and
@@ -143,6 +336,15 @@ regressions verify that category- or phase-hidden symbols stay hidden while
 those openings still participate in fit validation.
 `endpoint_resize_rejects_fit_and_clearance_conflicts_for_hosted_openings`
 covers clearance locks and hidden opening fit failure without mutation.
+`equal_clearance_endpoint_preview_and_commit_follow_the_host_in_split_view`
+checks the centered opening, both grips and split-view scene restoration.
+`equal_gaps_wall_drag_resolves_all_openings_and_rejects_insufficient_length`
+checks a pair of openings, the changed wall cut and both meshes. If the
+new wall cannot accommodate all gaps, the entire resize is discarded.
+`endpoint_installed_drag_submits_and_worker_owns_completion` exercises
+**Keep centered** with the installed independent Wall guest. It verifies
+both endpoint modes, deferred worker commit, cancellation, and history at
+both display scales.
 This remains native straight-wall endpoint editing: no automatic constraint
 settlement or annotation/join repair is added, and native-window visual
 qualification remains open.
@@ -335,8 +537,8 @@ the translated endpoints, one-step undo/redo, split regeneration, ordinary pan,
 stale cancellation, rejected targets, angular tolerance and rotated plan basis
 at large coordinates. The installed Align test was added but not executed in
 this pass. Touched Rust files passed `rustfmt --check` with `skip_children=true`.
-E01.16 remains partial: persistent locked alignment, a constraint solver, native
-visual acceptance and Revit parity are not implemented.
+E01.16 remains partial. Wall-to-wall locks, general constraints and native
+visual acceptance remain open.
 
 ## Native wall Split — 2026-09-27 automated evidence
 
@@ -354,8 +556,10 @@ The isolated candidate validates the complete Document transaction. Openings
 before the cut stay unchanged; openings after it retain their UUID and parameters
 except for the new host and local offset. An End lock follows an opening onto
 the end segment, and a Start lock stays with an opening on the start segment.
-Cuts through openings, their 1 mm end clearance, or between an opening and its
-locked end are rejected. Opening tags retain their UUID target
+Release **Keep centered**, **Equal spacing** or a following opening's
+**Lock alignment** before splitting its wall.
+Wall-wide spacing otherwise uses the original two ends. Cuts through openings, their 1 mm
+end clearance, or between an opening and its locked end are rejected. Opening tags retain their UUID target
 and independent world position. Every source-End dimension reference, including
 additional chain/baseline anchors, maps to new-wall End; source-Start references
 remain. Affected dimensions must resolve before and after, retain physical

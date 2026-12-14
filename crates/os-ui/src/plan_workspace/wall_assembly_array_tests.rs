@@ -313,6 +313,9 @@ fn wall_assembly_array_bounds_collision_snap_cancel_and_pan() {
                 midpoints: false,
                 nearest: false,
                 axis_extensions: false,
+                tangents: false,
+                centers: false,
+                quadrants: false,
             },
         )
         .unwrap();

@@ -59,6 +59,9 @@ separately. Old-package fixture setup removes the newer nullable formula field
 and explicitly verifies that prepopulating it is still rejected. No source
 strictness or older package dispatch was relaxed.
 
-V02.24/V02.25 remain partial. Other categories/view kinds, temporary hide/isolate,
-canvas reveal overlays, graphic overrides and rule/filter hiding are excluded.
-This is not a full-workspace, native-window visual or physical-print qualification.
+For a missing door or window, use [Hide/Isolate → Why hidden?](native-temporary-visibility.md#finding-a-missing-opening).
+It can identify other causes even when this list is empty. **Review saved
+hides** returns here with the opening selected. V02.24 and V02.25 remain
+partial. [Reveal hidden openings](native-temporary-visibility.md#reveal-hidden-openings-on-the-plan)
+lets you pick a highlighted symbol for inspection. Reveal and permanent
+individual exclusions outside native floor-plan openings remain open.

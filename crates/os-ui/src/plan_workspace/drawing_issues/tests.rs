@@ -130,6 +130,7 @@ fn title_only_and_schedule_only_sheets_publish_without_view_references() {
         .push(os_model::SheetSchedulePlacement {
             id: Id::new(),
             schedule: schedule.id(),
+            segment: None,
             paper_rect_mm: os_model::SheetPaperRect {
                 min_mm: Point2::new(18., 20.),
                 max_mm: Point2::new(402., 100.),

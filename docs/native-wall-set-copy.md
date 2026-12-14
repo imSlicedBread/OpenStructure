@@ -1,5 +1,26 @@
 # Native wall-set copy
 
+## Exact points for wall assemblies
+
+Choose **Move walls**, **Copy walls** or **Array walls**, then **X,Y**.
+You can also use this field when moving a curved wall, positioning a pasted
+assembly or duplicating a group. Type signed metre pairs such as `2.5, -1`.
+**Plan XY** follows the drawing axes and origin. **World XY** uses model axes.
+
+For a translation, enter a base point and press **Enter** or **Set point**.
+Choose **ΔXY** to enter an offset along the plan axes, or enter an absolute
+destination. A linear array repeats this displacement for each copy.
+For example, a count of three with base `0, 0` and offset `0, 1.5` produces
+two copies at 1.5 m and 3 m along plan Y. The plan previews the result before
+**Apply XY** or Enter commits the whole operation. You can also snap the base
+first, then enable **X,Y** for the destination.
+
+For **Radial**, enter the count and signed angular step, then use **X,Y** to
+enter the pivot in plan or world coordinates. Inspect the preview and choose
+**Apply array** or press Enter in the coordinate field. Switching Linear and
+Radial clears the previous point. Typed points must be inside the active crop.
+Correct invalid input in place or press Escape to discard the operation.
+
 ## Workflow
 
 On a floor plan, select 1–64 visible native straight or circular walls on the same level and
@@ -11,8 +32,21 @@ single undoable commit, not during preview.
 On circular walls, the copy translates the center while retaining radius, start
 angle and signed sweep. Each hosted opening keeps its station and local
 orientation. Its active-plan tag translates with the wall, and clearance locks
-follow the new opening IDs. Desktop tests cover a mixed straight and clockwise
+follow the new opening IDs. If the wall carries an equal-spacing series, its
+anchors map to the new opening IDs in the same copy. Desktop tests cover a mixed straight and clockwise
 major-arc copy with a typed window, a tag and a lock at both DPI settings.
+
+A wall with an opening that follows a reference on another wall requires
+that reference wall in the same copy. The copied lock points to the new
+reference. To copy the following wall alone, first unlock the alignment in
+the opening properties. Copying the reference alone creates no followers.
+
+This also applies to locked jambs and references to a wall centerline
+or finished face. A same-position **Copy to level** preserves the original
+building grid for a grid-aligned opening. A subsequent grid edit updates
+both levels. Displaced and rotated copies require releasing the grid lock.
+The test `opening_alignment_copy_rebinds_wall_face_and_preserves_grid_on_level_transfer`
+covers partial selections, complete copies and shared grid updates.
 
 ### Move aligned to another level
 
